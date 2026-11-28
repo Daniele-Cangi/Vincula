@@ -340,6 +340,29 @@ def reconcile_completed(runtime, ticket):
         if row["definition"]["purpose"] == "copy":
             evidence["relay"] = {"run_id": row["run_id"], "context_sha256": ticket["claim"]["context_sha256"], "proof": "relay-quiescent"}
         state.reconcile_run(db, row["run_id"], evidence)
+        if row["definition"]["purpose"] == "copy":
+            # The original copy, its actual endpoint cleanup ACKs and local
+            # guardian are now reconciled. Retire only that metadata intent,
+            # atomically, so completed copies do not exhaust enrollment slots.
+            original = row["definition"]
+            current = metadata._row(db, row["controller_id"])
+            if (current["runtime_run_id"] is not None or current["worker_generation"] != ticket["claim"]["generation"]
+                    or current["intent_sha256"] != original["intent_sha256"]
+                    or current["definition"]["authority_state_id"] != original["authority_state_id"]):
+                raise ValueError("A successor or another runtime cannot be retired by an old copy.")
+            if current["phase"] == "enrolling" and current["epoch"] == original["controller_epoch"]:
+                metadata.control(db, row["controller_id"], "stop", expected_controller_epoch=current["epoch"],
+                    expected_authority_state_id=original["authority_state_id"])
+                current = metadata._row(db, row["controller_id"])
+            if (current["phase"] not in {"stopping", "stopped"} or current["stopped_from_epoch"] != original["controller_epoch"]
+                    or current["epoch"] != original["controller_epoch"] + 1):
+                raise ValueError("Retire only the exact cleanup-confirmed original metadata epoch.")
+            if current["phase"] != "stopped" or current["cleanup_epoch"] != current["epoch"]:
+                metadata.confirm_cleanup(db, row["controller_id"], {
+                    "controller_id": row["controller_id"], "controller_epoch": current["epoch"],
+                    "previous_controller_epoch": current["stopped_from_epoch"], "worker_generation": current["worker_generation"],
+                    "runtime_run_id": None}, expected_controller_epoch=current["epoch"],
+                    expected_authority_state_id=original["authority_state_id"])
     return True
 
 

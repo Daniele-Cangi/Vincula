@@ -171,5 +171,92 @@ class CopyResultTests(unittest.TestCase):
             controller.load_result(self.runtime, self.ticket)
 
 
+class CompletedMetadataTests(unittest.TestCase):
+    """SQL retirement only; trusted proof gates are seams, not OS qualification."""
+    def setUp(self):
+        self.guards = ExitStack()
+        self.addCleanup(self.guards.close)
+        self.guards.enter_context(patch.object(subprocess, "Popen", side_effect=AssertionError("No process")))
+        self.guards.enter_context(patch.object(socket, "create_connection", side_effect=AssertionError("No network")))
+        self.f = fixtures.CopyIOStateTests("runTest")
+        self.f.setUp(); self.addCleanup(self.f.doCleanups)
+        self.db = self.f.db
+        self.key, self.value, self.context, self.ticket = self.f.start(True)
+        handle = state.begin_call(self.db, self.ticket, 1, self.f.descriptor(self.key, self.context), self.f.now)
+        state.record_call_result(self.db, handle, result_kind="ack", result={"job": None}, now=self.f.now)
+        evidence = self.f.evidence(self.key, self.ticket, True)
+        self.result = {"endpoint_proofs": evidence["endpoints"]}
+        state.finish_local(self.db, self.f.receipt(self.ticket), "completed", self.f.now)
+        self.db.commit()
+        @contextmanager
+        def transaction():
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                yield self.db
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
+        self.runtime = SimpleNamespace(transaction=transaction)
+
+    def reconcile(self):
+        # Actual receipt/WAL validation has its own negative tests above and
+        # three-worker integration. Here isolate only the final SQL lifecycle.
+        with patch.object(controller, "load_result", return_value=self.result), \
+                patch.object(controller, "_authenticated_result", return_value=self.result):
+            return controller.reconcile_completed(self.runtime, self.ticket)
+
+    def test_completed_copy_retires_once_and_frees_the_enrollment_limit(self):
+        with self.runtime.transaction() as db:
+            metadata.set_policy(db, dict(metadata.DEFAULT_POLICY, enabled=True, max_pending_enrollments=1))
+            with self.assertRaisesRegex(ValueError, "Too many"):
+                self.f.controller()
+        self.assertTrue(self.reconcile())
+        with self.runtime.transaction() as db:
+            row = metadata._row(db, self.value["controller_id"])
+            self.assertEqual((row["phase"], row["epoch"], row["stopped_from_epoch"], row["cleanup_epoch"]), ("stopped", 2, 1, 2))
+            self.assertIsNone(row["runtime_run_id"])
+            self.assertTrue(state.status(db, self.key)["reconciled"])
+            other, _ = self.f.controller()
+            self.assertNotEqual(other["controller_id"], row["id"])
+        with patch.object(metadata, "control", wraps=metadata.control) as stop, \
+                patch.object(metadata, "confirm_cleanup", wraps=metadata.confirm_cleanup) as cleanup:
+            self.assertTrue(self.reconcile())
+            stop.assert_not_called(); cleanup.assert_not_called()
+
+    def test_preexisting_original_stop_is_confirmed_without_another_epoch(self):
+        with self.runtime.transaction() as db:
+            metadata.control(db, self.value["controller_id"], "stop", expected_controller_epoch=1,
+                expected_authority_state_id=self.f.state)
+        with patch.object(metadata, "control", wraps=metadata.control) as stop:
+            self.assertTrue(self.reconcile())
+            stop.assert_not_called()
+        with self.runtime.transaction() as db:
+            row = metadata._row(db, self.value["controller_id"])
+            self.assertEqual((row["phase"], row["epoch"], row["cleanup_epoch"]), ("stopped", 2, 2))
+
+    def test_another_runtime_or_successor_cannot_be_retired_by_the_old_copy(self):
+        foreign = str(uuid4())
+        with self.runtime.transaction() as db:
+            # Counterfactual old-version/concurrent-owner metadata must fail
+            # closed even when its original completion proofs are still valid.
+            db.execute("UPDATE large_copy_controllers SET runtime_run_id=? WHERE id=?", (foreign, self.value["controller_id"]))
+        with self.assertRaises(ValueError):
+            self.reconcile()
+        with self.runtime.transaction() as db:
+            self.assertEqual(metadata._row(db, self.value["controller_id"])["runtime_run_id"], foreign)
+            self.assertFalse(state.status(db, self.key)["reconciled"])  # Same-TX rollback.
+            db.execute("UPDATE large_copy_controllers SET runtime_run_id=? WHERE id=?", (self.key, self.value["controller_id"]))
+        self.assertTrue(self.reconcile())
+        with self.runtime.transaction() as db:
+            metadata.control(db, self.value["controller_id"], "resume", expected_controller_epoch=2,
+                expected_authority_state_id=self.f.state, endpoint_epochs={side:self.context["endpoints"][side]["epoch"] for side in state.SIDES})
+            successor = metadata._row(db, self.value["controller_id"])
+        with self.assertRaises(ValueError):
+            self.reconcile()
+        with self.runtime.transaction() as db:
+            self.assertEqual(metadata._row(db, self.value["controller_id"]), successor)
+
+
 if __name__ == "__main__":
     unittest.main()

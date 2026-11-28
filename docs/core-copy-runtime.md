@@ -125,3 +125,12 @@ controllata riproduce la corsa, senza allentare custody o prove di cleanup.
 Il fixture del pool misto osserva separatamente rilascio del primo posto,
 ammissione della capability e avvio del suo programma, mantenendo la prova
 di concorrenza effettiva. Timeout del prodotto e freshness restano invariati.
+
+La [verifica del limite metadata](collaudi/2026-11-28-core-copy-completed-capacity.json)
+registra 196 test mirati passati. Il fixture reale imposta un solo enrollment
+pendente ammesso: dopo la copia verificata il metadata originale viene
+fermato e confermato nella stessa transazione della riconciliazione, e un
+nuovo intento viene accettato mantenendo entrambi i record nella storia.
+Questo ritiro riguarda soltanto la copia completata, dopo tutte le prove
+precedenti; il solo enrollment, i runtime stranieri e i successori restano
+protetti. Non introduce cancellazioni di storia, TTL o nuove operazioni remote.

@@ -71,7 +71,8 @@ class CopyNodeRuntimeTests(unittest.TestCase):
                         max_file_bytes=128 * 1024 * 1024, max_reserved_bytes=512 * 1024 * 1024, margin_bytes=0))
                     jobs.copy_endpoint_bindings.set_policy(db, dict(jobs.copy_endpoint_bindings.DEFAULT_POLICY, enabled=True))
                     if side == "authority":
-                        jobs.large_copy_state.set_policy(db, dict(jobs.large_copy_state.DEFAULT_POLICY, enabled=True))
+                        jobs.large_copy_state.set_policy(db, dict(jobs.large_copy_state.DEFAULT_POLICY,
+                            enabled=True, max_pending_enrollments=1))
                         jobs.copy_io_state.set_policy(db, dict(jobs.copy_io_state.DEFAULT_POLICY, enabled=True))
             identity, known = self.homes[side] / "identity-not-a-key", self.homes[side] / "known-not-a-host"
             identity.touch(); known.touch()
@@ -255,6 +256,25 @@ class CopyNodeRuntimeTests(unittest.TestCase):
         self.assertTrue(result["receipt"]["published"])
         self.assertEqual(result["receipt"]["sha256"], self.digest)
         self.assertEqual(result["progress"]["blocks_copied"], 17)
+        with jobs.transaction() as db:
+            original = jobs.large_copy_state.status(db, self.controller["controller_id"])
+            self.assertEqual(original["phase"], "stopped")
+            self.assertEqual(jobs.large_copy_state.policy(db)["max_pending_enrollments"], 1)
+            request = dict(self.manifest["request"])
+            request["destination"] = dict(request["destination"], path="next-copy.bin")
+            next_manifest = jobs.large_transfer_plans.make_manifest(str(uuid4()), self.ids["authority"], request,
+                self.states["source"], self.states["destination"], time.time())
+            saved = jobs.plan_journal.store(db, next_manifest)
+        # This is metadata admission only: no new endpoints, jobs, reservations
+        # or fabricated remote observations are needed to test the bound.
+        prepared = jobs.large_copy_runtime.dispatch(jobs.LOCAL_RUNTIME, "prepare", transfer_id=next_manifest["id"],
+            expected_authority_state_id=self.states["authority"], expected_manifest_sha256=saved["sha256"],
+            proposed_endpoint_epochs={"source": 1, "destination": 1}, relay_budget_bytes=8 * 1024 * 1024)
+        self.assertEqual(prepared["phase"], "enrolling")
+        with jobs.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM large_copy_controllers").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM large_copy_controllers WHERE phase='enrolling'").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
 
     def cleanup(self):
         try:

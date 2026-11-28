@@ -335,7 +335,12 @@ def emergency_stop(db, key, now=None):
 
 
 def confirm_cleanup(db, key, evidence, *, expected_controller_epoch, expected_authority_state_id, now=None):
-    """LOCAL proof of quiescent metadata enrollment; runtime cleanup is not implemented."""
+    """LOCAL metadata retirement after no launch or verified runtime completion.
+
+    The trusted caller verifies original process and endpoint cleanup before
+    clearing a runtime link. This ledger cannot establish those proofs; a
+    remaining runtime_run_id always refuses the abbreviated metadata step.
+    """
     row = _bound(db, key, expected_authority_state_id, expected_controller_epoch)
     expected = {"controller_id": key, "controller_epoch": row["epoch"],
                 "previous_controller_epoch": row["stopped_from_epoch"], "worker_generation": row["worker_generation"],
