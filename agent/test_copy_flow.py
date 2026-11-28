@@ -37,7 +37,10 @@ class CopyFlowTests(unittest.TestCase):
         with jobs.transaction() as db:
             db.executescript(state.SCHEMA)
         fixture.start_worker()
-        self.export, self.target, self.size, self.digest = fixture.request_pair(size=4 * 1024 * 1024 + 257)
+        if getattr(self, "co_located_destination", False):
+            fixture.authority = fixture.target_node
+        self.export, self.target, self.size, self.digest = fixture.request_pair(size=4 * 1024 * 1024 + 257,
+            bind_destination=getattr(self, "bind_destination", True))
         with jobs.transaction() as db:
             spec = jobs.transfer_state.details(db, self.export["id"])["spec"]
             self.manifest = jobs.large_transfer_plans.make_manifest(spec["transfer_id"], spec["authority_node_id"],
@@ -63,7 +66,7 @@ class CopyFlowTests(unittest.TestCase):
         registry = self.f.home / "flow-endpoint-registry.json"
         registry.write_text(json.dumps({"local": node, "nodes": [
             {"id": value, "label": value, "family": "linux"}
-            for value in (self.f.source_node, self.f.target_node, self.f.authority)]}))
+            for value in dict.fromkeys((self.f.source_node, self.f.target_node, self.f.authority))]}))
         (self.f.root / "large-copy-controller.json").write_text(json.dumps(
             {"version": 1, "node_id": node, "registry_path": str(registry)}))
 

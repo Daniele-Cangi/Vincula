@@ -248,7 +248,9 @@ def _scope(db, row):
     return controller
 
 
-def _data(db, row, now, generation=None):
+def _data(db, row, now, generation=None, *, endpoint_permission=True):
+    if type(endpoint_permission) is not bool:
+        raise ValueError("Use an explicit trusted local endpoint-permission mode.")
     controller = _scope(db, row)
     definition, context = row["definition"], row["definition"]["runtime_context"]
     if (row["phase"] not in {"queued", "claimed", "running"} or controller["phase"] != "enrolling"
@@ -278,6 +280,10 @@ def _data(db, row, now, generation=None):
                 raise ValueError("Copy needs both captured active bindings.")
     elif controller["runtime_run_id"] is not None:
         raise ValueError("Enrollment cannot replace a runtime link.")
+    # Polling may wait for an endpoint's exact content consent. It checks all
+    # controller/worker gates above but does not authorize any endpoint effect.
+    if not endpoint_permission:
+        return controller, worker
     # Remote endpoints perform their own authoritative grant checks. For a
     # co-located endpoint, repeat its current SQL authorization here as well.
     for side in SIDES:
@@ -389,6 +395,19 @@ def guard_run(db, ticket, now=None, *, control=False):
         _scope(db, row)
     else:
         _data(db, row, _clock(now), ticket["claim"]["generation"])
+    return details(db, row["run_id"])
+
+
+def guard_poll(db, ticket, now=None):
+    """Trusted local wait guard, never permission to send a data RPC.
+
+    A pending co-located content decision must not fence the controller while
+    waiting for the owner. Stop, intent consent, policy, history, lifetime and
+    current feature-aware worker checks remain mandatory. Transport continues
+    to use guard_call with full endpoint authorization for data operations.
+    """
+    row, _ = _ticket(db, ticket)
+    _data(db, row, _clock(now), ticket["claim"]["generation"], endpoint_permission=False)
     return details(db, row["run_id"])
 
 

@@ -28,7 +28,7 @@ class CopyIOStateTests(unittest.TestCase):
         # Each fixture is an independent immutable transfer/controller.
         self.base.transfer = str(uuid4())
         import large_transfer_plans as plans
-        self.base.manifest = plans.make_manifest(self.base.transfer,self.base.authority,self.base.manifest['request'],self.state if self.base.manifest['request']['source']['node_id']==self.base.authority else str(uuid4()),str(uuid4()),self.now)
+        self.base.manifest = plans.make_manifest(self.base.transfer,self.base.authority,self.base.manifest['request'],self.state if self.base.manifest['request']['source']['node_id']==self.base.authority else str(uuid4()),self.state if self.base.manifest['request']['destination']['node_id']==self.base.authority else str(uuid4()),self.now)
         value = self.base.enroll(mode=mode)
         if ready:
             for side in io.SIDES:self.base.confirm(value,self.base.proposal(value,side))
@@ -356,5 +356,60 @@ class CopyIOStateTests(unittest.TestCase):
                 self.assertEqual(self.db.execute('SELECT COUNT(*) FROM copy_io_reconciliations').fetchone()[0],0)
         io.reconcile_run(self.db,key,evidence,self.now)
         self.assertTrue(io.status(self.db,key)['reconciled'])
+
+
+    def pending_local_content(self):
+        self.db.executescript(files.SCHEMA+'CREATE TABLE file_roots(alias TEXT PRIMARY KEY,directory TEXT,writable INTEGER);')
+        self.db.execute('BEGIN IMMEDIATE');files.set_policy(self.db,dict(files.DEFAULT_POLICY,enabled=True,margin_bytes=0))
+        files.worker_seen(self.db,self.generation,now=self.now)
+        self.base.manifest['request']['destination']['node_id']=self.base.authority;self.base.epochs['destination']=1
+        value,context=self.controller(True)
+        import large_transfer_plans as plans
+        source_digest='e'*64
+        spec=plans.endpoint_spec(value['manifest'],'import',source_digest)
+        grant=dict(directory='/synthetic/ask-incoming',writable=True)
+        alias=spec['destination']['root'];self.db.execute('INSERT INTO file_roots VALUES(?,?,?)',(alias,grant['directory'],1))
+        endpoint=files.request(self.db,spec,grant,None,[],'full',self.now)
+        reserved=files.reserve(self.db,endpoint['id'],1,[dict(role='spool',id='sql-spool',free_bytes=files.MAX_FILE_BYTES),dict(role='target',id='sql-target',free_bytes=files.MAX_FILE_BYTES)],self.now)
+        self.assertTrue(reserved['reserved'])
+        binding=context['endpoints']['destination']['binding'];binding['preview']['request_sha256']=endpoint['request_sha256'];binding['intent_sha256']=io.digest(binding['preview'])
+        self.db.execute("UPDATE policy SET mode='ask'")
+        metadata.decide(self.db,value['controller_id'],True,value['intent_sha256'],expected_controller_epoch=1,expected_authority_state_id=self.state,now=self.now)
+        files.decide(self.db,endpoint['id'],True,expected_sha256=endpoint['request_sha256'],now=self.now)
+        key=self.enqueue(value,context,'copy');ticket=io.launch_ticket(io.claim_io(self.db,key,self.generation,io.digest(context),self.now));io.authorize_launch(self.db,ticket,self.now)
+        # Commit the original data call before a new endpoint content decision
+        # appears; a later guard must still refuse to send this saved request.
+        descriptor=self.descriptor(key,context,side='destination',operation='reserve',cls='data',extra=dict(epoch=1,binding_token=binding['token'],binding_revision=1))
+        handle=io.begin_call(self.db,ticket,1,descriptor,self.now)
+        header=dict(version=2,export_id=value['manifest']['plan']['source_id'],request_sha256=source_digest,size=16,sha256='a'*64,block_size=plans.BLOCK_SIZE,block_count=1,blocks_sha256='b'*64)
+        status=files.bind_manifest(self.db,endpoint['id'],header,'ask',self.now)
+        self.assertEqual(status['approval_stage'],'content')
+        return key,value,context,ticket,handle,status
+
+    def test_poll_waits_for_real_colocated_ask_content_without_authorizing_data(self):
+        key,_,context,ticket,handle,status=self.pending_local_content()
+        self.assertEqual(io.guard_poll(self.db,ticket,self.now)['run_id'],key)
+        for callback in (lambda:io.guard_run(self.db,ticket,self.now),lambda:io.guard_call(self.db,ticket,handle,self.now)):
+            with self.assertRaisesRegex(ValueError,'approval'):callback()
+        self.assertEqual(io.calls(self.db,key)[0]['phase'],'possibly_sent')
+        self.assertEqual(io.status(self.db,key)['phase'],'running')
+        files.decide(self.db,status['id'],True,expected_sha256=status['approval_sha256'],now=self.now)
+        io.guard_poll(self.db,ticket,self.now);io.guard_run(self.db,ticket,self.now)
+        self.assertEqual(io.guard_call(self.db,ticket,handle,self.now),io.calls(self.db,key)[0]['descriptor'])
+
+    def test_poll_still_rejects_stop_policy_revocation_and_old_worker(self):
+        key,value,_,ticket,_,_=self.pending_local_content()
+        changes=(lambda:io.set_policy(self.db,io.DEFAULT_POLICY),
+                 lambda:metadata.decide(self.db,value['controller_id'],False,value['intent_sha256'],expected_controller_epoch=1,expected_authority_state_id=self.state,now=self.now),
+                 lambda:self.stop(key),lambda:resource_policy.worker_stopped(self.db,self.generation,now=self.now))
+        for index,change in enumerate(changes):
+            self.db.execute('SAVEPOINT gate')
+            try:
+                change()
+                with self.subTest(gate=index),self.assertRaises(ValueError):io.guard_poll(self.db,ticket,self.now)
+                self.assertTrue(io.status(self.db,key)['local_slot_held'])
+            finally:
+                self.db.execute('ROLLBACK TO gate');self.db.execute('RELEASE gate')
+        self.assertEqual(io.guard_poll(self.db,ticket,self.now)['run_id'],key)
 
 if __name__=='__main__':unittest.main()

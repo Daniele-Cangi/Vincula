@@ -57,7 +57,7 @@ class Flow:
 
     def wait(self):
         with self.runtime.transaction() as db:
-            state.guard_run(db, self.ticket)
+            state.guard_poll(db, self.ticket)
         remaining = self.manifest["plan"]["expires_at"] - time.time()
         if remaining <= 0:
             raise ValueError("The original immutable transfer expired.")

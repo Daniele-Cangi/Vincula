@@ -7,6 +7,7 @@ Owns one original process, not a process tree. Unconfirmed requires the caller
 to retain/reconcile its attempt; never treat it as permission to drop custody.
 """
 from dataclasses import dataclass, field
+from contextlib import AbstractContextManager
 import math
 import subprocess
 from threading import Lock, Thread
@@ -39,7 +40,7 @@ class Attempt:
     slots: list = field(default_factory=list)
     buffers: dict = field(default_factory=lambda: {"stdout": bytearray(), "stderr": bytearray()})
     issue: object = None
-    lock: object = field(default_factory=Lock)
+    lock: AbstractContextManager = field(default_factory=Lock)
     returncode: object = None
     reaped: bool = False
     wait_error: object = None

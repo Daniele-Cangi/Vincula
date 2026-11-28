@@ -11,9 +11,11 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
+import sysconfig
 from tempfile import TemporaryDirectory
 import time
 import unittest
@@ -30,6 +32,7 @@ class CopyNodeRuntimeTests(unittest.TestCase):
         self.home = Path(self.temp.name)
         self.quiescent, self.preserve, self.workers, self.handles = False, False, [], ExitStack()
         self.addCleanup(self.cleanup)
+        self.python = self.private_python()
         self.ids = {side: str(uuid4()) for side in ("authority", "source", "destination")}
         self.homes = {side: self.home / side for side in self.ids}
         self.roots = {side: folder / ".local/share/vincula-jobs" for side, folder in self.homes.items()}
@@ -39,7 +42,7 @@ class CopyNodeRuntimeTests(unittest.TestCase):
         # This is not an SSH client: it execs the fixed receiver CLI locally.
         # There is no listening socket, key read, system config or network edit.
         fake = self.bin / "ssh"
-        fake.write_text("#!" + sys.executable + "\nimport os,sys,json,time\nfrom pathlib import Path\n"
+        fake.write_text("#!" + str(self.python) + " -B\nimport os,sys,json,time\nfrom pathlib import Path\n"
             "routes=json.loads(os.environ['VINCULA_QA_ROUTES'])\n"
             "host,command=sys.argv[-2:]\n"
             "assert host in routes\n"
@@ -51,7 +54,7 @@ class CopyNodeRuntimeTests(unittest.TestCase):
             "env=dict(os.environ,HOME=routes[host])\n"
             "os.execve('/bin/sh',['sh','-c',command],env)\n")
         fake.chmod(0o700)
-        self.path = str(self.bin) + os.pathsep + os.environ.get("PATH", "")
+        self.path = os.pathsep.join((str(self.python.parent), str(self.bin), os.environ.get("PATH", "")))
         self.env = self.handles.enter_context(patch.dict(os.environ, {
             "PATH": self.path, "VINCULA_QA_GATE": str(self.home / "copy-hold"),
             "VINCULA_QA_ROUTES": json.dumps({side: str(folder) for side, folder in self.homes.items()})}))
@@ -83,7 +86,9 @@ class CopyNodeRuntimeTests(unittest.TestCase):
             (root / "large-copy-controller.json").chmod(0o600)
         root = self.roots["authority"]
         self.handles.enter_context(patch.multiple(jobs, ROOT=root, DATABASE=root / "jobs.sqlite3"))
-        self.registry, self.pins = jobs.copy_controller.load_profile(jobs.LOCAL_RUNTIME)
+        # Parent CI Python may legitimately be group-writable. Only the real
+        # protected children perform provider validation; parent needs catalog.
+        self.registry = jobs.large_copy_runtime.catalog(jobs.LOCAL_RUNTIME)
         self.client = jobs.copy_transport.Client(self.registry, jobs.LOCAL_RUNTIME)
         self.size = 64 * 1024 * 1024 + 257
         digest = sha256()
@@ -96,10 +101,34 @@ class CopyNodeRuntimeTests(unittest.TestCase):
         self.digest = digest.hexdigest()
         for side, root in self.roots.items():
             output = self.handles.enter_context((self.homes[side] / "worker.log").open("wb"))
-            child = subprocess.Popen([sys.executable, "-I", "-B", str(root / "jobs.py"), "worker"], cwd=root,
+            child = subprocess.Popen([str(self.python), "-I", "-B", str(root / "jobs.py"), "worker"], cwd=root,
                 env=dict(os.environ, HOME=str(self.homes[side])), stdout=output, stderr=output)
             self.workers.append((side, child))
         self.wait(lambda: self.ready())
+
+    def private_python(self):
+        prefix = self.home / "python-prefix"
+        binary, library = prefix / "bin", prefix / "lib"
+        binary.mkdir(parents=True); library.mkdir()
+        executable = Path(sys.executable).resolve(strict=True)
+        python = binary / "python"
+        shutil.copyfile(executable, python)
+        python.chmod(0o700)
+        (binary / "python3").symlink_to(python.name)
+        stdlib = Path(sysconfig.get_path("stdlib"))
+        private_stdlib = library / ("python" + ".".join(map(str, sys.version_info[:2])))
+        private_stdlib.mkdir()
+        for entry in stdlib.iterdir():
+            if entry.name != "site-packages":
+                (private_stdlib / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+        (private_stdlib / "site-packages").symlink_to(Path(sysconfig.get_path("purelib")), target_is_directory=True)
+        for shared in (Path(sys.base_prefix) / "lib").glob("libpython*.so*"):
+            (library / shared.name).symlink_to(shared.resolve(strict=True))
+        # Retain the actual base stdlib while making the private prefix a venv;
+        # this also selects site-packages on Debian's patched site.py.
+        (prefix / "pyvenv.cfg").write_text("home = " + str(executable.parent) + "\ninclude-system-site-packages = false\n")
+        self.assertEqual(python.stat().st_mode & 0o777, 0o700)
+        return python
 
     def ready(self):
         for side, root in self.roots.items():
@@ -155,10 +184,15 @@ class CopyNodeRuntimeTests(unittest.TestCase):
 
     def enqueue(self, purpose):
         run_id = str(uuid4())
-        result = jobs.dispatch("copy-runtime", operation="enqueue", run_id=run_id,
-            controller_id=self.controller["controller_id"], purpose=purpose,
+        request = dict(operation="enqueue", run_id=run_id, controller_id=self.controller["controller_id"], purpose=purpose,
             expected_controller_epoch=self.controller["controller_epoch"], expected_authority_state_id=self.states["authority"],
             expected_intent_sha256=self.controller["intent_sha256"])
+        path = self.homes["authority"] / ("enqueue-" + run_id + ".json")
+        path.write_text(json.dumps(request)); path.chmod(0o600)
+        reply = subprocess.run([str(self.python), "-I", "-B", str(self.roots["authority"] / "jobs.py"), "copy-runtime", str(path)],
+            cwd=self.roots["authority"], env=dict(os.environ, HOME=str(self.homes["authority"])),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=15)
+        result = json.loads(reply.stdout)
         self.assertEqual(result["run_id"], run_id)
         return run_id
 
@@ -185,8 +219,8 @@ class CopyNodeRuntimeTests(unittest.TestCase):
             from mcp import Client, StdioServerParameters
             env = dict(os.environ, HOME=str(self.homes["authority"]),
                        VINCULA_NODE_REGISTRY=str(self.homes["authority"] / "nodes.json"))
-            params = StdioServerParameters(command=sys.executable,
-                args=[str(Path(jobs.__file__).with_name("server.py"))], env=env)
+            params = StdioServerParameters(command=str(self.python),
+                args=["-B", str(Path(jobs.__file__).with_name("server.py"))], env=env)
             async with Client(params, read_timeout_seconds=20) as client:
                 reply = await client.call_tool("start_large_copy_run", {
                     "run_id": copying, "authority_node_id": self.ids["authority"],

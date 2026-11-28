@@ -101,3 +101,18 @@ La suite completa precedente agli ultimi due fix del pool passa 841 test,
 con 21 esclusioni di piattaforma; la ricevuta distingue questa baseline dalla
 qualificazione finale mirata. Lo smoke SDK verifica 39 tool e cataloghi isolati.
 CI Windows/Linux e collaudo fisico del nuovo runtime restano verifiche separate.
+
+La [qualificazione dopo review](collaudi/2026-11-28-core-copy-review-fixes.json)
+aggiorna i digest e registra 190 test mirati passati con warning come errori.
+Include l'autorità coincidente con la destinazione in `ask`: tre attese sul
+nuovo contenuto non inviano dati; la decisione esatta consente la copia e Stop
+durante l'attesa conserva il blocco sui dati e le prenotazioni. L'attesa
+mantiene consenso e policy del controller, storia, generazione e scadenza;
+le operazioni dati mantengono tutti i controlli locali dell'endpoint.
+
+Il fixture usa un interprete privato `0700` con librerie del runner, senza
+allentare i controlli del prodotto o dichiarare una toolchain ermetica. Il
+test CAS copia le pagine SQLite e verifica il timestamp esatto, evitando la
+conversione attraverso testo SQL. L'annotazione del lock descrive il suo
+context manager reale; il corpo operativo del pump resta identico alla
+qualificazione storica, che conserva i propri digest separati.
