@@ -131,6 +131,7 @@ class Runtime:
             with self.runtime.transaction() as db:
                 self.ledger.authorize_launch(db, ticket)
             process = None
+            local_stop_observed = False
             try:
                 # The fixed helper writes only its bounded result packet. Its
                 # standard streams are discarded: no unbounded disk log spool.
@@ -140,6 +141,9 @@ class Runtime:
                         with self.runtime.transaction() as db:
                             status = self.ledger.status(db, claim["run_id"])
                         if self.stopping or status["phase"] == "stopping":
+                            # stop() fences admission before committing each
+                            # ticket; remember why this owner ended its guardian.
+                            local_stop_observed = self.stopping
                             break
                         time.sleep(.05)
                 receipt = process.io_owner["receipt"]
@@ -147,7 +151,7 @@ class Runtime:
                     stopped = self.ledger.status(db, claim["run_id"])["stop_reason"] is not None
                 if process.returncode == 0:
                     outcome = "completed"
-                elif stopped:
+                elif local_stop_observed or stopped:
                     outcome = "cancelled"
                 else:
                     outcome = "failed"

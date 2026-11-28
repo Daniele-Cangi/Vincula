@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Executor/SQL lifecycle tests; fake guardians are not OS cleanup qualification."""
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -44,6 +45,7 @@ class WorkerTests(unittest.TestCase):
         self.generation = self.fixture.generation
         self.entries, self.receipts, self.events, self.reconciled = [], {}, {}, []
         self.prepare_hook, self.unknown, self.positive_unknown = None, False, False
+        self.guardian_cancel_code = 1
         self.ready_factory = io.BytesIO
         self.last_owner = None
         @contextmanager
@@ -107,7 +109,7 @@ class WorkerTests(unittest.TestCase):
                 yield process
             finally:
                 if process.returncode is None:
-                    process.returncode = 1
+                    process.returncode = test.guardian_cancel_code
                 owner["receipt"] = test.receipt(claim, intent_sha256)
                 owner["guardian_waited"] = True
                 test.receipts[key] = owner["receipt"]
@@ -204,6 +206,41 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.status(key)["outcome"], "cancelled")
         self.assertEqual(self.reconciled, [])
         self.assertFalse(self.status(key)["reconciled"])
+
+    def stop_before_ticket_commit(self, code, expected_outcome):
+        key = self.enqueue(); self.pulse()
+        self.wait(lambda: bool(self.entries))
+        self.guardian_cancel_code = code
+        entered, release = Event(), Event()
+        original = self.owner._stop_ticket
+        def delayed(ticket):
+            entered.set()
+            if not release.wait(12):
+                raise TimeoutError("The isolated Stop commit barrier was not released")
+            return original(ticket)
+        with patch.object(self.owner, "_stop_ticket", side_effect=delayed), ThreadPoolExecutor(max_workers=1) as executor:
+            stopping = executor.submit(self.owner.stop)
+            try:
+                self.assertTrue(entered.wait(12))
+                self.wait(lambda: self.status(key)["local_finished"])
+                self.assertFalse(stopping.done())
+                status = self.status(key)
+                self.assertIsNone(status["stop_reason"])
+                self.assertEqual(status["outcome"], expected_outcome)
+                self.assertEqual(self.last_owner["process"].returncode, code)
+                self.assertFalse(status["local_slot_held"])
+                self.assertFalse(status["reconciled"])
+            finally:
+                release.set()  # Always unblock Stop before joining its owner.
+            stopping.result(timeout=12)
+        self.assertEqual(self.status(key)["stop_reason"], "stop")
+        self.assertEqual(self.reconciled, [key] if code == 0 else [])
+
+    def test_locally_observed_stop_is_cancelled_before_delayed_ticket_commit(self):
+        self.stop_before_ticket_commit(1, "cancelled")
+
+    def test_zero_exit_remains_completed_before_delayed_stop_ticket_commit(self):
+        self.stop_before_ticket_commit(0, "completed")
 
     def test_policy_change_during_ticket_io_prevents_launch_and_drains_original_executor(self):
         key = self.enqueue()

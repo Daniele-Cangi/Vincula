@@ -116,3 +116,12 @@ test CAS copia le pagine SQLite e verifica il timestamp esatto, evitando la
 conversione attraverso testo SQL. L'annotazione del lock descrive il suo
 context manager reale; il corpo operativo del pump resta identico alla
 qualificazione storica, che conserva i propri digest separati.
+
+La [verifica dello stop del worker](collaudi/2026-11-28-core-copy-stop-outcome.json)
+registra 193 test mirati passati sul successivo fix: un helper interrotto per
+shutdown locale resta `cancelled` anche se la registrazione SQL dello Stop è
+ritardata; un'uscita zero conserva la priorità come `completed`. Una barriera
+controllata riproduce la corsa, senza allentare custody o prove di cleanup.
+Il fixture del pool misto osserva separatamente rilascio del primo posto,
+ammissione della capability e avvio del suo programma, mantenendo la prova
+di concorrenza effettiva. Timeout del prodotto e freshness restano invariati.
