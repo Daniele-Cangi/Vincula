@@ -122,26 +122,7 @@ def default_directory():
 def default_registry_path(*, configured=True):
     # Match nodes.registry_path without acquiring the edit mutex just to locate
     # the file. Emergency stop must not queue behind a GUI registry writer.
-    override = os.environ.get("VINCULA_NODE_REGISTRY") if configured else None
-    if override:
-        return registry_argument_path(override)
-    if configured:
-        # An operator-selected Core catalog may differ from the desktop default.
-        # This immutable local selection is separate from the mutable catalog.
-        selection = default_directory().parent / "catalog.json"
-        if selection.exists() or selection.is_symlink():
-            info = selection.lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, "st_file_attributes", 0) & 0x400:
-                raise ValueError("Invalid operator desktop catalog file.")
-            desktop_security.private_file(selection)
-            value = decode(bounded_file(selection, 16384))
-            if not isinstance(value, dict) or set(value) != {"registry"} or not isinstance(value["registry"], str) \
-                    or not Path(value["registry"]).is_absolute():
-                raise ValueError("Invalid operator desktop catalog selection.")
-            return registry_argument_path(value["registry"])
-    if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Vincula/nodes.json"
-    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vincula/nodes.json"
+    return nodes.selected_registry_path(default_directory().parent / "catalog.json", configured=configured)
 
 
 def registry_argument_path(path):

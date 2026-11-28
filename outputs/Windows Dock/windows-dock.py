@@ -1045,7 +1045,7 @@ class DockWindow(Gtk.ApplicationWindow):
         add(page, invitations)
         self.node_desktop = action_button("Layout desktop e prerequisiti", lambda *_: self.edit_desktop())
         add(page, self.node_desktop)
-        guide = label("Catalogo e layout: le altre schede usano ancora il profilo a due PC.", "muted")
+        guide = label("Per condividere mouse, tastiera e appunti usa «Avvia gruppo».", "muted")
         guide.set_line_wrap(True)
         add(page, guide)
         self.catalog_buttons()

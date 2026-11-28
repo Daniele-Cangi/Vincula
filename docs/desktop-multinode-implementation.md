@@ -200,3 +200,23 @@ Prima del rilascio restano:
 2. Completare la review finale e autorizzare il merge della PR, ancora in bozza.
 
 Questa qualificazione non ha richiesto riavvii o cambiamenti alle identità Core.
+
+## Catalogo comune nell'aggiunta dei nodi
+
+Le due GUI ora invocano `nodes.py --desktop-catalog`. Scheda Nodi e
+controller del gruppo condividono la risoluzione della selezione privata,
+con precedenza all'override esplicito. Prima, senza override nell'ambiente,
+il controller poteva leggere il catalogo Core selezionato dal servizio mentre
+la scheda Nodi modificava quello standard. La regressione usa due cataloghi
+temporanei distinti: aggiunge un peer tramite il vero CLI e verifica che il
+controller lo ritrovi, lasciando invariato l'altro file. Anche il bridge GTK
+esegue il vero subprocess nella fixture. Selezioni non valide o collegate non
+producono fallback; il CLI headless senza argomento mantiene la scelta precedente.
+Questa correzione non è ancora distribuita sui PC e non completa il bootstrap
+dell'autenticazione o l'installazione automatica di un nuovo nodo.
+
+Verifica locale: suite catalogo/enrollment/SSH con 55 test (52 passati,
+tre esclusi perché Windows); suite desktop con 190 test (183 passati,
+sette esclusioni native). Le sei nuove fixture includono CLI e bridge reali
+con profili temporanei, precedenza dell'override, selezione invalida o
+collegata e compatibilità del runtime minimo. Non aprono connessioni ai PC.

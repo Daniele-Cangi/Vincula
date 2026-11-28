@@ -861,7 +861,7 @@ internal static class NodeCatalog
         string interpreter = Environment.GetEnvironmentVariable("VINCULA_PYTHON");
         bool launcher = String.IsNullOrWhiteSpace(interpreter);
         var info = new ProcessStartInfo(launcher ? "py.exe" : interpreter,
-            (launcher ? "-3 " : "") + "\"" + RuntimeScript(action.StartsWith("enrollment_", StringComparison.Ordinal), action == "enrollment_check") + "\"") {
+            (launcher ? "-3 " : "") + "\"" + RuntimeScript(action.StartsWith("enrollment_", StringComparison.Ordinal), action == "enrollment_check") + "\" --desktop-catalog") {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false)
@@ -1364,7 +1364,7 @@ internal sealed class DockWindow : Form
         nodeDesktop = ActionButton("Layout desktop e prerequisiti", EditDesktop, false);
         nodeDesktop.Anchor = AnchorStyles.Left;
         desktopActions.Controls.Add(nodeDesktop, 0, 0);
-        desktopActions.Controls.Add(new Label { Text = "Catalogo e layout: le altre schede usano ancora il profilo a due PC.", Dock = DockStyle.Fill,
+        desktopActions.Controls.Add(new Label { Text = "Per condividere mouse, tastiera e appunti usa «Avvia gruppo».", Dock = DockStyle.Fill,
             ForeColor = Muted, TextAlign = ContentAlignment.MiddleLeft }, 0, 1);
         content.Controls.Add(desktopActions, 0, 4);
         SetCatalogButtons();
