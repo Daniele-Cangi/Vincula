@@ -28,7 +28,9 @@ HELPERS = ("jobs.py", "direct_execution.py", "plan_journal.py", "vincula_capabil
            "resource_policy.py", "worker_resources.py", "execution_plans.py", "transfer_state.py", "transfer_storage.py",
            "transfer_wire.py", "large_transfer_plans.py", "large_files.py",
            "node_registry.py", "large_copy_state.py", "large_copy_runtime.py",
-           "copy_endpoint_bindings.py", "copy_endpoint_runtime.py")
+           "copy_endpoint_bindings.py", "copy_endpoint_runtime.py", "node_ssh.py",
+           "copy_io_state.py", "copy_io_exchange.py", "copy_transport.py", "copy_flow.py",
+           "copy_controller.py", "copy_io_worker.py", "copy_runtime_api.py")
 UNIT = "vincula-core-worker.service"
 OLD_UNIT = "vincula-agent-worker.service"
 ACTIVE = ("pending", "queued", "running", "stopping")

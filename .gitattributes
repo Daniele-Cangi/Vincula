@@ -1,0 +1,2 @@
+# Keep the qualified binary I/O helper identical on Windows and Linux.
+agent/copy_io_exchange.py text eol=lf

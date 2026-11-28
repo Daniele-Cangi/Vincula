@@ -1,7 +1,10 @@
 # Controller Core per le copie autonome
 
-Questo documento descrive gli incrementi del [piano dei dataset
-grandi](large-file-transfers.md). Il controller resta da realizzare: nel protocollo 2 attuale la
+Questo documento conserva la storia degli incrementi del [piano dei dataset
+grandi](large-file-transfers.md). Il nuovo runtime Linux è descritto in
+[Core copy runtime](core-copy-runtime.md): le qualificazioni storiche qui sotto
+non lo qualificano e non rappresentano un aggiornamento dei PC installati.
+Nella modalità manuale del protocollo 2 la
 consegna e il coordinamento dei blocchi dipendono dalle chiamate del client a
 `advance_large_transfer`. Preparazione dell'export e pubblicazione finale sono
 già job Core autonomi. Non esiste ancora un controller dell'intera copia
@@ -12,7 +15,7 @@ Un agente su un altro computer deve ritrovare lo stesso trasferimento, leggerne
 progresso ed esito e poterlo fermare. Non deve mantenere un ciclo di avanzamento
 né gestire credenziali SSH.
 
-## Incremento implementato: preparazione dei metadati
+## Incremento storico: preparazione dei metadati
 
 Questo branch introduce il ledger additivo di intenti, decisioni e outbox,
 il loader esplicito del catalogo Core e una facade locale. Non lancia controller,
@@ -81,7 +84,7 @@ autonomo, le credenziali dei servizi, una migrazione fra client fisici o un
 rollout produttivo. Le ricevute separano queste prove dai trasferimenti SSH
 del protocollo 2 già documentati.
 
-## Incremento implementato: binding sul destinatario
+## Incremento storico: binding sul destinatario
 
 Il destinatario ora conserva intenti e revisioni del binding, separati dal
 ledger dell'autorità. La policy `copy-binding-policy` parte disabilitata, anche
@@ -168,7 +171,13 @@ Ogni client e worker MCP di questa prova vive sullo stesso host fisico:
 non è una migrazione tra client Windows e Ubuntu, né un trasferimento SSH di
 payload tra nodi. Il controller autonomo e il rollout restano da qualificare.
 
-## Autorità e processo
+## Requisiti e direzione successiva
+
+Le sezioni seguenti descrivono il progetto completo, compresi requisiti ancora
+da implementare. La prima corsia I/O Linux usa una finestra RAM senza cache
+relay su disco; il rate limiter e il recupero automatico non sono implementati.
+
+### Autorità e processo
 
 Il Core sull'autorità immutabile del manifest possiede controller, ledger e cache
 relay. Un'altra origine comanda quel controller usando lo stesso UUID e la stessa

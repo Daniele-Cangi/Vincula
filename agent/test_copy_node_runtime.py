@@ -1,0 +1,254 @@
+# SPDX-FileCopyrightText: 2026 Daniele Cangi
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Real three-worker Core flow, with a disposable local SSH-process substitute.
+
+This qualifies fixed helper/guardian/ledger/endpoint interaction, not network,
+OpenSSH authentication, physical machines, Windows or production installation.
+"""
+from contextlib import ExitStack, closing
+import asyncio
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+import jobs
+
+
+@unittest.skipUnless(sys.platform == "linux", "Initial Core copy authority is Linux only")
+class CopyNodeRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory(prefix="vincula-copy-nodes-")
+        self.home = Path(self.temp.name)
+        self.quiescent, self.preserve, self.workers, self.handles = False, False, [], ExitStack()
+        self.addCleanup(self.cleanup)
+        self.ids = {side: str(uuid4()) for side in ("authority", "source", "destination")}
+        self.homes = {side: self.home / side for side in self.ids}
+        self.roots = {side: folder / ".local/share/vincula-jobs" for side, folder in self.homes.items()}
+        self.states = {}
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        # This is not an SSH client: it execs the fixed receiver CLI locally.
+        # There is no listening socket, key read, system config or network edit.
+        fake = self.bin / "ssh"
+        fake.write_text("#!" + sys.executable + "\nimport os,sys,json,time\nfrom pathlib import Path\n"
+            "routes=json.loads(os.environ['VINCULA_QA_ROUTES'])\n"
+            "host,command=sys.argv[-2:]\n"
+            "assert host in routes\n"
+            "assert command.endswith((' large-files-stdin',' copy-binding-framed-stdin'))\n"
+            "gate=Path(os.environ['VINCULA_QA_GATE'])\n"
+            "if command.endswith(' large-files-stdin') and gate.exists():\n"
+            " gate.with_suffix('.entered').touch()\n"
+            " while gate.exists(): time.sleep(.02)\n"
+            "env=dict(os.environ,HOME=routes[host])\n"
+            "os.execve('/bin/sh',['sh','-c',command],env)\n")
+        fake.chmod(0o700)
+        self.path = str(self.bin) + os.pathsep + os.environ.get("PATH", "")
+        self.env = self.handles.enter_context(patch.dict(os.environ, {
+            "PATH": self.path, "VINCULA_QA_GATE": str(self.home / "copy-hold"),
+            "VINCULA_QA_ROUTES": json.dumps({side: str(folder) for side, folder in self.homes.items()})}))
+        for side, root in self.roots.items():
+            with patch.multiple(jobs, ROOT=root, DATABASE=root / "jobs.sqlite3"):
+                jobs.initialize()
+                data = self.homes[side] / "data"
+                data.mkdir()
+                with jobs.transaction() as db:
+                    jobs.set_mode(db, "full")
+                    jobs.files.grant(db, "data", str(data), side == "destination")
+                    self.states[side] = jobs.resource_policy.state_id(db)
+                    jobs.transfer_state.set_policy(db, dict(jobs.transfer_state.DEFAULT_POLICY, enabled=True,
+                        max_file_bytes=128 * 1024 * 1024, max_reserved_bytes=512 * 1024 * 1024, margin_bytes=0))
+                    jobs.copy_endpoint_bindings.set_policy(db, dict(jobs.copy_endpoint_bindings.DEFAULT_POLICY, enabled=True))
+                    if side == "authority":
+                        jobs.large_copy_state.set_policy(db, dict(jobs.large_copy_state.DEFAULT_POLICY, enabled=True))
+                        jobs.copy_io_state.set_policy(db, dict(jobs.copy_io_state.DEFAULT_POLICY, enabled=True))
+            identity, known = self.homes[side] / "identity-not-a-key", self.homes[side] / "known-not-a-host"
+            identity.touch(); known.touch()
+            document = {"local": self.ids[side], "nodes": [dict(id=node, label=peer, family="linux", **({} if peer == side else
+                {"ssh": {"host": peer, "user": "qa", "identity_file": str(identity), "known_hosts_file": str(known)}}))
+                for peer, node in self.ids.items()]}
+            catalog = self.homes[side] / "nodes.json"
+            catalog.write_text(json.dumps(document))
+            catalog.chmod(0o600)
+            (root / "large-copy-controller.json").write_text(json.dumps(
+                {"version": 1, "node_id": self.ids[side], "registry_path": str(catalog)}))
+            (root / "large-copy-controller.json").chmod(0o600)
+        root = self.roots["authority"]
+        self.handles.enter_context(patch.multiple(jobs, ROOT=root, DATABASE=root / "jobs.sqlite3"))
+        self.registry, self.pins = jobs.copy_controller.load_profile(jobs.LOCAL_RUNTIME)
+        self.client = jobs.copy_transport.Client(self.registry, jobs.LOCAL_RUNTIME)
+        self.size = 64 * 1024 * 1024 + 257
+        digest = sha256()
+        with (self.homes["source"] / "data/source.bin").open("xb") as output:
+            block = bytes(range(256)) * (4 * 1024 * 1024 // 256)
+            remaining = self.size
+            while remaining:
+                data = block[:min(remaining, len(block))]
+                output.write(data); digest.update(data); remaining -= len(data)
+        self.digest = digest.hexdigest()
+        for side, root in self.roots.items():
+            output = self.handles.enter_context((self.homes[side] / "worker.log").open("wb"))
+            child = subprocess.Popen([sys.executable, "-I", "-B", str(root / "jobs.py"), "worker"], cwd=root,
+                env=dict(os.environ, HOME=str(self.homes[side])), stdout=output, stderr=output)
+            self.workers.append((side, child))
+        self.wait(lambda: self.ready())
+
+    def ready(self):
+        for side, root in self.roots.items():
+            with closing(sqlite3.connect(root / "jobs.sqlite3")) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN IMMEDIATE")
+                value = jobs.resource_policy.status(db)
+                if not value["worker"] or not value["worker"]["fresh"]:
+                    return False
+                if side == "authority" and not jobs.copy_io_state.worker_info(db)["fresh"]:
+                    return False
+        return True
+
+    def wait(self, check, seconds=90):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            result = check()
+            if result:
+                return result
+            if any(child.poll() is not None for _, child in self.workers):
+                break
+            time.sleep(.025)
+        logs = {side: (self.homes[side] / "worker.log").read_text(errors="replace")[-4096:] for side in self.homes}
+        self.fail("Private Core flow timed out: " + json.dumps(logs))
+
+    def rpc(self, side, operation, **fields):
+        return self.client.rpc(self.ids[side], {"action": "large-files", "protocol_version": 2,
+            "operation": operation, **fields})[0]
+
+    def prepare(self):
+        self.transfer = str(uuid4())
+        request = {"source": {"node_id": self.ids["source"], "root": "data", "path": "source.bin"},
+            "destination": {"node_id": self.ids["destination"], "root": "data", "path": "received.bin"},
+            "max_bytes": self.size, "ttl_seconds": 600}
+        self.manifest = jobs.large_transfer_plans.make_manifest(self.transfer, self.ids["authority"], request,
+            self.states["source"], self.states["destination"], time.time())
+        self.endpoints = {}
+        for side, role in (("source", "export"), ("destination", "import")):
+            spec = jobs.large_transfer_plans.endpoint_spec(self.manifest, role,
+                self.endpoints["source"]["request_sha256"] if role == "import" else None)
+            endpoint = self.rpc(side, "request", spec=spec)
+            self.endpoints[side] = endpoint
+            if side == "source":
+                self.rpc(side, "reserve", request_id=endpoint["id"], expected_state_id=self.states[side], epoch=endpoint["epoch"])
+                self.rpc(side, "queue", request_id=endpoint["id"], expected_state_id=self.states[side], epoch=endpoint["epoch"])
+        with jobs.transaction() as db:
+            saved = jobs.plan_journal.store(db, self.manifest)
+        value = jobs.large_copy_runtime.dispatch(jobs.LOCAL_RUNTIME, "prepare", transfer_id=self.transfer,
+            expected_authority_state_id=self.states["authority"], expected_manifest_sha256=saved["sha256"],
+            proposed_endpoint_epochs={side: value["epoch"] for side, value in self.endpoints.items()}, relay_budget_bytes=8 * 1024 * 1024)
+        self.controller = value
+        return value
+
+    def enqueue(self, purpose):
+        run_id = str(uuid4())
+        result = jobs.dispatch("copy-runtime", operation="enqueue", run_id=run_id,
+            controller_id=self.controller["controller_id"], purpose=purpose,
+            expected_controller_epoch=self.controller["controller_epoch"], expected_authority_state_id=self.states["authority"],
+            expected_intent_sha256=self.controller["intent_sha256"])
+        self.assertEqual(result["run_id"], run_id)
+        return run_id
+
+    def finished(self, run_id):
+        with jobs.transaction() as db:
+            value = jobs.copy_io_state.status(db, run_id)
+        if value["local_finished"] and value["outcome"] != "completed":
+            self.preserve = True
+            self.fail("Failed private flow in " + self.temp.name + ": " + json.dumps(value))
+        return value if value["reconciled"] else None
+
+    def test_copy_continues_after_client_closed_with_cpu_slot_one_and_exact_receipt(self):
+        self.prepare()
+        enrollment = self.enqueue("enrollment")
+        bound = self.wait(lambda: self.finished(enrollment))
+        self.assertEqual(bound["outcome"], "completed")
+        with jobs.transaction() as db:
+            self.assertEqual(jobs.resource_policy.policy(db)["max_jobs"], 1)
+            self.assertFalse(jobs.copy_io_state.status(db, enrollment)["local_slot_held"])
+        gate = self.home / "copy-hold"
+        gate.touch()
+        copying = str(uuid4())
+        async def start_and_close_original_mcp():
+            from mcp import Client, StdioServerParameters
+            env = dict(os.environ, HOME=str(self.homes["authority"]),
+                       VINCULA_NODE_REGISTRY=str(self.homes["authority"] / "nodes.json"))
+            params = StdioServerParameters(command=sys.executable,
+                args=[str(Path(jobs.__file__).with_name("server.py"))], env=env)
+            async with Client(params, read_timeout_seconds=20) as client:
+                reply = await client.call_tool("start_large_copy_run", {
+                    "run_id": copying, "authority_node_id": self.ids["authority"],
+                    "controller_id": self.controller["controller_id"], "purpose": "copy",
+                    "expected_controller_epoch": self.controller["controller_epoch"],
+                    "expected_authority_state_id": self.states["authority"],
+                    "expected_intent_sha256": self.controller["intent_sha256"]})
+                self.assertFalse(reply.is_error, reply.content)
+                self.assertEqual(reply.structured_content["run_id"], copying)
+                deadline = time.monotonic() + 10
+                while not gate.with_suffix(".entered").exists():
+                    self.assertLess(time.monotonic(), deadline)
+                    await asyncio.sleep(.025)
+            # SDK context closes the original stdio client/server while Core is
+            # gated before its first data RPC. No fake journal/cursor reset.
+        asyncio.run(start_and_close_original_mcp())
+        self.assertFalse((self.homes["destination"] / "data/received.bin").exists())
+        gate.unlink()
+        final = self.wait(lambda: self.finished(copying))
+        self.assertEqual(final["outcome"], "completed")
+        target = self.homes["destination"] / "data/received.bin"
+        self.assertEqual(target.stat().st_size, self.size)
+        self.assertEqual(sha256(target.read_bytes()).hexdigest(), self.digest)
+        with jobs.transaction() as db:
+            row = db.execute("SELECT document FROM copy_io_claims WHERE run_id=?", (copying,)).fetchone()
+            ticket = jobs.copy_io_state.launch_ticket(json.loads(row[0]))
+            self.assertEqual(jobs.resource_policy.status(db)["claims"], [])
+            self.assertEqual(jobs.copy_io_state.info(db)["held_slots"], 0)
+        receipt = jobs.read_cleanup(ticket["claim"], intent_sha256=ticket["intent_sha256"])
+        self.assertEqual(receipt["proof"], "guardian-tree-quiescent")
+        result = jobs.copy_controller.load_result(jobs.LOCAL_RUNTIME, ticket)
+        self.assertTrue(result["receipt"]["published"])
+        self.assertEqual(result["receipt"]["sha256"], self.digest)
+        self.assertEqual(result["progress"]["blocks_copied"], 17)
+
+    def cleanup(self):
+        try:
+            (self.home / "copy-hold").unlink(missing_ok=True)
+            for root in self.roots.values():
+                if root.exists():
+                    (root / "worker.stop").touch()
+            codes = []
+            for side, child in self.workers:
+                try:
+                    codes.append((side, child.wait(timeout=30)))
+                except subprocess.TimeoutExpired:
+                    codes.append((side, None))
+            self.assertTrue(all(code == 0 for _, code in codes), "Private worker exits: " + repr(codes))
+            for root in self.roots.values():
+                with closing(sqlite3.connect(root / "jobs.sqlite3")) as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM resource_claims WHERE released IS NULL").fetchone()[0], 0)
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM copy_io_claims WHERE released IS NULL").fetchone()[0], 0)
+            self.quiescent = True
+        finally:
+            self.handles.close()
+            if self.quiescent and not self.preserve:
+                self.temp.cleanup()
+            else:
+                self.temp._finalizer.detach()
+                if not self.quiescent:
+                    self.fail("Preserved unconfirmed original TEMP owners: " + self.temp.name)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,103 @@
+# Copie autonome nel Core Linux
+
+Il nuovo runtime sposta nel worker Core il ciclo di consegna dei blocchi.
+Il server MCP accoda una richiesta immutabile e può chiudersi; non possiede il
+processo di copia. L'autorità di questo incremento è Linux. Windows resta
+utilizzabile come client e destinatario, con i permessi dell'account configurato.
+Il provider Windows in uscita completamente headless resta separato.
+
+Il codice è un incremento del branch di sviluppo: non implica merge, riavvii
+o aggiornamenti dei servizi già installati sui tre PC.
+
+## Uso da un agente
+
+I cinque tool aggiunti portano la discovery del branch a 39 strumenti:
+
+1. `get_copy_runtime_info` legge opt-in e presenza del worker. La disponibilità
+   locale non certifica i destinatari né il trasporto.
+2. `prepare_large_copy` prepara l'intento per un manifest esistente. Prima si
+   creano gli endpoint con `start_large_transfer` senza avanzare la copia; il
+   job originale di preparazione dell'export deve essere già accodato o concluso.
+3. `start_large_copy_run`, con `purpose="enrollment"`, accoda un run che ottiene
+   i due binding autenticati. In `ask` attende le decisioni owner-local esatte.
+4. Dopo che `get_large_copy_run` conferma la riconciliazione dell'enrollment,
+   `start_large_copy_run` con `purpose="copy"` e un nuovo UUID accoda la copia.
+   Riutilizzare lo stesso UUID e la stessa richiesta se si perde una risposta.
+5. `stop_large_copy_run` registra il fence e chiede l'arresto del guardian
+   originale. Non dichiara rollback o assenza di effetti remoti.
+
+L'agente non sceglie socket, credenziali, comandi SSH o percorsi di staging.
+Il Core legge esclusivamente il catalogo esplicito del servizio. La preparazione
+e la preflight sono fuori dalle transazioni SQLite; il controllo di consenso,
+storia, generazione e binding viene ripetuto prima degli effetti.
+
+## Configurazione e consenso
+
+La policy `copy-runtime-policy` parte disabilitata, con un solo controller I/O
+attivo ammesso. L'operatore può scegliere da uno a quattro controller. Questo
+limite è distinto da `max_jobs` dei calcoli: prepare e commit possono avanzare
+anche quando `max_jobs=1` e il controller sta aspettando i rispettivi esiti.
+
+Servono anche gli opt-in esistenti per file, metadati e binding, oltre ai grant
+delle cartelle. `full` preautorizza entro questi opt-in e i permessi OS; `ask`
+mantiene le decisioni esatte sul manifest, sui file e sui binding. Nessun tool
+MCP modifica policy, approva richieste o accetta prove di cleanup dal chiamante.
+
+`large-copy-controller.json` contiene esattamente `version: 1`, `node_id` e il
+percorso assoluto `registry_path`. Profilo e catalogo devono essere file regolari
+protetti da scritture di altri utenti, per esempio con permessi `0600`. Il Core
+fissa digest di profilo, catalogo, provider e 27 helper; una modifica impedisce
+di lanciare un run precedentemente ammesso. Questi digest rilevano cambiamenti:
+non sostituiscono l'installazione e la protezione OS del servizio.
+
+Le CLI owner-local sono `copy-runtime-policy FILE [--expected-revision DIGEST]`
+e `copy-runtime FILE` per info, enqueue, read e stop. Lo Stop di emergenza del
+controller invalida anche i suoi run I/O senza fermare i calcoli estranei.
+
+## Ownership, memoria e risultati
+
+Ogni chiamata conserva un descrittore completo nel ledger prima dell'invio.
+Un nuovo controllo nella transazione successiva verifica ancora il binding
+corrente. Il worker, il controller e il guardian mantengono lock distinti; lo
+slot locale viene liberato soltanto dopo la ricevuta originale e il drenaggio
+confermato del processo posseduto. Un PID assente o un heartbeat scaduto non
+sono prove di cleanup. Le quote dei destinatari restano indipendenti.
+
+L'intento deve autorizzare una finestra logica di almeno 4 MiB tramite
+`relay_budget_bytes`: budget più piccoli sono rifiutati prima dell'esecuzione.
+Il campo non misura RSS, copie interne dei frame o memoria totale del processo.
+Il controller consegna un blocco per volta, senza una terza copia completa su
+disco. La sorgente conserva l'export immutabile e la destinazione i propri
+blocchi durabili e l'assembly. Il pump limita input, output e stderr durante
+l'I/O; 4 MiB è la dimensione logica del blocco, non un limite RSS del processo.
+Una verifica dei blocchi esistenti precede le scritture. La ricevuta finale
+esatta deve essere osservata prima di pulire lo staging dei due endpoint.
+
+Il risultato privato del helper viene confrontato con le risposte registrate
+nel ledger. Il cleanup dell'albero locale e quello degli endpoint sono due
+prove separate. Una risposta persa conserva l'incertezza e il tentativo
+originale: non autorizza un retry di un job o una nuova acquisizione automatica.
+
+## Limiti della prima versione
+
+Non sono implementati rilancio automatico dopo crash, elezione di una nuova
+autorità, rate limiter, garanzie di banda o limiti OS rigidi di CPU/RAM. Un run
+incerto richiede riconciliazione esplicita; nessun TTL libera risorse incerte.
+La migrazione fra origini fisiche e il rollout sui PC reali richiedono un
+collaudo separato. Le prove locali con trasporto sostitutivo non certificano
+OpenSSH, le credenziali di servizio o la rete Wi-Fi.
+
+## Qualificazione locale
+
+La [ricevuta del collaudo](collaudi/2026-11-28-core-copy-local.json) registra i
+digest dei 27 helper e del fixture. Dopo le correzioni finali passano 161 test
+mirati con warning trattati come errori. La prova con tre worker effettivi usa
+64 MiB più 257 byte, 17 blocchi, un solo slot CPU per worker e chiude il vero
+client/server MCP stdio prima di lasciare avanzare la copia. Hash finale,
+ricevuta di pubblicazione, cleanup dei guardian e slot I/O liberi sono verificati.
+Il trasporto del fixture esegue i ricevitori locali e non prova SSH o la rete.
+
+La suite completa precedente agli ultimi due fix del pool passa 841 test,
+con 21 esclusioni di piattaforma; la ricevuta distingue questa baseline dalla
+qualificazione finale mirata. Lo smoke SDK verifica 39 tool e cataloghi isolati.
+CI Windows/Linux e collaudo fisico del nuovo runtime restano verifiche separate.
