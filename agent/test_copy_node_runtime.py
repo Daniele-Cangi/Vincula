@@ -35,8 +35,9 @@ def parent_sdk_package_roots():
     recognized = set()
     for value in site.getsitepackages():
         path = Path(value)
-        if not path.is_absolute() or any(ord(char) < 32 or ord(char) == 127 for char in value):
-            raise ValueError("SDK package roots must be absolute single-line paths.")
+        if (not path.is_absolute() or value.splitlines() != [value] or value.rstrip() != value
+                or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+            raise ValueError("SDK package roots must be absolute single-line paths without trailing whitespace.")
         if path.is_dir():
             recognized.add(path.resolve(strict=True))
     excluded = {Path.cwd().resolve(), Path(__file__).resolve().parent}
@@ -50,8 +51,9 @@ def parent_sdk_package_roots():
                 roots.append(resolved)
     if not roots:
         raise ValueError("The parent SDK has no active package roots outside source paths.")
-    if any(ord(char) < 32 or ord(char) == 127 for root in roots for char in str(root)):
-        raise ValueError("Resolved SDK package roots must be single-line paths.")
+    if (any(str(root).splitlines() != [str(root)] or str(root).rstrip() != str(root) for root in roots)
+            or any(ord(char) < 32 or ord(char) == 127 for root in roots for char in str(root))):
+        raise ValueError("Resolved SDK package roots must be single-line paths without trailing whitespace.")
     return roots
 
 
@@ -379,19 +381,57 @@ class PrivatePythonDependencyTests(unittest.TestCase):
             self.assertEqual(python.stat().st_mode & 0o777, 0o700)
             self.assertIn("include-system-site-packages = false", (python.parent.parent / "pyvenv.cfg").read_text())
 
-    def test_newline_in_recognized_or_resolved_root_cannot_inject_pth_code(self):
+    def test_line_separators_in_recognized_or_resolved_roots_cannot_inject_pth_code(self):
         with TemporaryDirectory(prefix="vincula-sdk-pth-") as directory:
             root = Path(directory)
-            unsafe = root / "packages\nimport injected"
-            unsafe.mkdir()
-            alias = root / "site-packages"
-            alias.symlink_to(unsafe, target_is_directory=True)
-            for candidate in (unsafe, alias):
-                with self.subTest(candidate=candidate), \
-                        patch.object(site, "getsitepackages", return_value=[str(candidate)]), \
-                        patch.object(sys, "path", [str(candidate)]):
-                    with self.assertRaisesRegex(ValueError, "single-line"):
-                        parent_sdk_package_roots()
+            for index, separator in enumerate(("\n", "\x85", "\u2028", "\u2029")):
+                unsafe = root / ("packages" + separator + "import injected")
+                unsafe.mkdir()
+                alias = root / ("site-packages-" + str(index))
+                alias.symlink_to(unsafe, target_is_directory=True)
+                for candidate in (unsafe, alias):
+                    with self.subTest(separator=separator, candidate=candidate), \
+                            patch.object(site, "getsitepackages", return_value=[str(candidate)]), \
+                            patch.object(sys, "path", [str(candidate)]):
+                        with self.assertRaisesRegex(ValueError, "single-line"):
+                            parent_sdk_package_roots()
+
+    def test_trailing_whitespace_cannot_select_a_different_package_directory(self):
+        with TemporaryDirectory(prefix="vincula-sdk-whitespace-") as directory:
+            root = Path(directory)
+            marker = root / "trimmed-package-executed"
+            for index, suffix in enumerate((" ", "\t", "\u00a0", "\u2007", "\u202f")):
+                trimmed = root / ("packages-" + str(index))
+                trimmed.mkdir()
+                (trimmed / "injected.py").write_text(
+                    "from pathlib import Path\nPath(" + repr(str(marker)) + ").touch()\n")
+                unsafe = root / (trimmed.name + suffix)
+                unsafe.mkdir()
+                alias = root / ("site-packages-" + str(index))
+                alias.symlink_to(unsafe, target_is_directory=True)
+                for candidate in (unsafe, alias):
+                    with self.subTest(suffix=suffix, candidate=candidate), \
+                            patch.object(site, "getsitepackages", return_value=[str(candidate)]), \
+                            patch.object(sys, "path", [str(candidate)]):
+                        with self.assertRaisesRegex(ValueError, "trailing whitespace"):
+                            parent_sdk_package_roots()
+                if suffix == " ":
+                    fixture = CopyNodeRuntimeTests("test_copy_continues_after_client_closed_with_cpu_slot_one_and_exact_receipt")
+                    fixture.home = root
+                    collect = parent_sdk_package_roots
+                    def invalid_roots(candidate=alias):
+                        # Limit the fake SDK paths to collection; stdlib
+                        # discovery keeps the actual interpreter's paths.
+                        with patch.object(site, "getsitepackages", return_value=[str(candidate)]), \
+                                patch.object(sys, "path", [str(candidate)]):
+                            return collect()
+                    with patch(__name__ + ".parent_sdk_package_roots", side_effect=invalid_roots), \
+                            patch.object(subprocess, "Popen", side_effect=AssertionError("Invalid roots must not start Python")) as start:
+                        with self.assertRaisesRegex(ValueError, "trailing whitespace"):
+                            fixture.private_python()
+                    start.assert_not_called()
+                    self.assertFalse(any(root.glob("python-prefix/lib/*/site-packages/parent-sdk.pth")))
+                self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":
