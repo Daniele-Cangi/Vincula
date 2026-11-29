@@ -13,9 +13,11 @@ in 17 blocchi verso Windows, ma il job di pubblicazione è uscito con codice 1
 prima di ottenere il lock dell’endpoint. Non esiste una ricevuta di pubblicazione:
 la presenza dei blocchi non certifica un file finale consegnato.
 
-La directory creata con `mkdir(0700)` dal ricevente SSH elevato concedeva
-`OWNER_RIGHTS` al proprietario Administrators. Il worker Interactive/Limited
-dello stesso account non poteva aprire il lock. La creazione usa ora il helper
+La directory creata con `mkdir(0700)` concedeva `OWNER_RIGHTS` al proprietario
+Administrators, senza un'ACE esplicita per l'account. Il task del worker è
+configurato Interactive/Limited; il token del job originale non è stato
+acquisito. Questa DACL è coerente con l'accesso negato osservato nel log,
+ma la ripresa effettiva rimane da verificare. La creazione usa ora il helper
 nativo dello storage, con ACE esplicite per account, SYSTEM e Administrators;
 prima di operare viene verificata anche la DACL del file di lock.
 

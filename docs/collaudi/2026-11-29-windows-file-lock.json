@@ -46,5 +46,11 @@
     "original transfer has not yet been resumed at this receipt",
     "six installed-runtime directions and autonomous I/O qualification remain incomplete"
   ],
-  "private_evidence_sha256": "ecd21333666ff6956543fa66f04fc632a1bd29ac98f57778e1cb4d84e10d1b58"
+  "private_evidence_sha256": "ecd21333666ff6956543fa66f04fc632a1bd29ac98f57778e1cb4d84e10d1b58",
+  "diagnosis_scope": {
+    "observed": "PermissionError before lock acquisition; directory and lock ACLs contain OWNER_RIGHTS for Administrators owner without explicit account ACE",
+    "configured_worker": "Interactive/Limited task",
+    "original_failed_job_token_captured": false,
+    "cross_token_end_to_end_resume_proven": false
+  }
 }
