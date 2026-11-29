@@ -131,6 +131,50 @@ public static class NativeEnrollmentQa
             editor.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
             image.Save(destination, System.Drawing.Imaging.ImageFormat.Png);
         }
+        CheckFooter(editor, destination);
+        Size originalSize = editor.Size;
+        try
+        {
+            editor.Size = editor.MinimumSize;
+            Application.DoEvents();
+            CheckFooter(editor, Path.Combine(Path.GetDirectoryName(destination),
+                Path.GetFileNameWithoutExtension(destination) + "-minimum.png"));
+        }
+        finally
+        {
+            editor.Size = originalSize;
+            Application.DoEvents();
+        }
+    }
+
+    private static void CheckFooter(Form editor, string destination)
+    {
+        var body = editor.Controls.OfType<TableLayoutPanel>().Single();
+        var footer = (FlowLayoutPanel)body.GetControlFromPosition(0, 2);
+        var viewport = body.GetControlFromPosition(0, 0);
+        Rectangle footerBounds = editor.RectangleToClient(footer.RectangleToScreen(footer.ClientRectangle));
+        Rectangle viewportBounds = editor.RectangleToClient(viewport.RectangleToScreen(viewport.ClientRectangle));
+        var buttons = footer.Controls.OfType<Button>().ToArray();
+        var geometry = new Dictionary<string, object> {
+            { "client", editor.ClientRectangle.ToString() }, { "footer", footerBounds.ToString() },
+            { "footer_client", footer.ClientRectangle.ToString() }, { "viewport", viewportBounds.ToString() },
+            { "row_heights", body.GetRowHeights() },
+            { "buttons", buttons.Select(button => new Dictionary<string, object> {
+                { "text", button.Text }, { "bounds", button.Bounds.ToString() }, { "visible", button.Visible }
+            }).ToArray() }
+        };
+        File.WriteAllText(Path.ChangeExtension(destination, ".geometry.json"),
+            new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(geometry));
+        Require(editor.ClientRectangle.Contains(footerBounds), "Footer outside editor client: " + footerBounds
+            + "; client=" + editor.ClientRectangle);
+        Require(footerBounds.Top >= viewportBounds.Bottom, "Footer overlaps the scrolling form viewport");
+        foreach (Button button in buttons)
+        {
+            Rectangle bounds = editor.RectangleToClient(button.RectangleToScreen(button.ClientRectangle));
+            Require(button.Visible && footer.ClientRectangle.Contains(button.Bounds)
+                && editor.ClientRectangle.Contains(bounds), "Footer button outside its visible viewport: " + button.Text
+                + "; bounds=" + button.Bounds + "; footer=" + footer.ClientRectangle + "; editor=" + bounds);
+        }
     }
 
     public static string Run(string assemblyPath, string runtimeRoot, string outputDirectory)
