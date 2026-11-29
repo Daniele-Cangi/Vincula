@@ -8,6 +8,7 @@ import hashlib
 import inspect
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -24,7 +25,8 @@ if sys.platform.startswith("linux"):
 else:
     fcntl = pwd = None
 
-HELPERS = ("jobs.py", "direct_execution.py", "plan_journal.py", "vincula_capabilities.py", "vincula_files.py", "wire_framing.py")
+HELPERS = ("jobs.py", "direct_execution.py", "plan_journal.py", "vincula_capabilities.py", "vincula_files.py", "wire_framing.py",
+           "resource_policy.py", "worker_resources.py", "execution_plans.py")
 UNIT = "vincula-core-worker.service"
 OLD_UNIT = "vincula-agent-worker.service"
 ACTIVE = ("pending", "queued", "running", "stopping")
@@ -50,11 +52,16 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 def table_digests(db):
-    """Canonical values for both tuple connections and the runtime's SQLite.Row."""
+    """Preserve durable rows; resource_worker is replaceable owner telemetry.
+
+    Retirement history, resource identity/policy, requests, claims and launch
+    tickets remain protected. Only a verified predecessor's new retirement is
+    admitted separately during its explicit drain, before starting a successor.
+    """
     import hashlib
     tables = {}
     for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
-        if name not in {"policy", "direct_execution_policy", "worker_environment"}:
+        if name not in {"policy", "direct_execution_policy", "worker_environment", "resource_worker"}:
             rows = [tuple(row) for row in db.execute('SELECT * FROM "' + name.replace('"', '""') + '"')]
             tables[name] = hashlib.sha256(repr(sorted(rows, key=repr)).encode()).hexdigest()
     return tables
@@ -377,6 +384,39 @@ class Installer:
             time.sleep(0.2)
         require(self.show(unit, user=user).get("ActiveState") != "active" and self.state_snapshot()["active"] == 0, "Graceful worker drain not confirmed; no forced stop")
 
+    def _resource_history(self):
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+            db.execute("BEGIN")
+            tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            history = dict(db.execute("SELECT generation,stopped FROM resource_worker_stops")) if "resource_worker_stops" in tables else {}
+            row = db.execute("SELECT generation FROM resource_worker WHERE id=1").fetchone() if "resource_worker" in tables else None
+        generation = row[0] if row is not None and row[0] not in history else None
+        if generation is not None:
+            require(isinstance(generation, str) and str(UUID(generation)) == generation, "Invalid predecessor worker generation")
+        return history, generation
+
+    def _drain_predecessor(self, before):
+        history, generation = self._resource_history()
+        if "resource_worker_stops" in before["tables"]:
+            require(sha(repr(sorted(history.items(), key=repr)).encode()) == before["tables"]["resource_worker_stops"],
+                    "Worker retirement history changed before drain")
+        self._drain(OLD_UNIT, user=True)
+        self.ctl("stop", OLD_UNIT, user=True)
+        retired, _ = self._resource_history()
+        expected_history = dict(history)
+        if generation is not None:
+            stopped = retired.get(generation)
+            require(type(stopped) in (int, float) and math.isfinite(stopped) and stopped >= 0,
+                    "Predecessor worker retirement not confirmed")
+            expected_history[generation] = stopped
+        require(retired == expected_history, "Worker retirement history changed outside the drained generation")
+        after = self.state_snapshot()
+        expected = dict(before, tables=dict(before["tables"]))
+        if generation is not None:
+            expected["tables"]["resource_worker_stops"] = sha(repr(sorted(expected_history.items(), key=repr)).encode())
+        require(after == expected, "Existing state changed during worker drain")
+        return expected
+
     def _rollback(self, plan):
         require(self.state_snapshot()["active"] == 0, "Rollback deferred: new work exists")
         for path in self.created:
@@ -427,18 +467,19 @@ class Installer:
         self._native_verify()
         self.ctl("daemon-reload")
         require(self.state_snapshot() == plan["before"], "State changed before worker cutover")
+        preserved = plan["before"]
         if plan["old_unit"].get("UnitFileState") in {"enabled", "enabled-runtime"}:
             self.user_disabled = True
             self.ctl("--no-reload", *(["--runtime"] if plan["old_unit"].get("UnitFileState") == "enabled-runtime" else []), "disable", OLD_UNIT, user=True)
         if plan["old_unit"].get("ActiveState") == "active":
             self.user_stopped = True
-            self._drain(OLD_UNIT, user=True)
-            self.ctl("stop", OLD_UNIT, user=True)
+            preserved = self._drain_predecessor(plan["before"])
         require(not self.lock_owners() and self.state_snapshot()["active"] == 0, "Previous worker/work still present")
         self.system_started = True
         self.ctl("enable", "--now", UNIT)
         self._wait_ready()
-        require(self.state_snapshot()["tables"] == plan["before"]["tables"], "Existing tables changed")
+        require(self.state_snapshot()["tables"] == preserved["tables"], "Existing tables changed")
+        return preserved
 
     def _install_failure(self, error, plan, policy_attempted, committed):
         if policy_attempted and not committed:
@@ -475,12 +516,12 @@ class Installer:
         committed = policy_attempted = False
         result = {"applied": False, "backup": str(backup), "desktop_ready": False}
         try:
-            self._cutover(plan)
+            preserved = self._cutover(plan)
             policy_attempted = True
-            self._policy(plan["before"])
+            self._policy(preserved)
             committed = True
             after = self.state_snapshot()
-            require(after["policy"] == plan["target_policy"] and after["tables"] == plan["before"]["tables"] and self.ready(), "Post-install state not confirmed")
+            require(after["policy"] == plan["target_policy"] and after["tables"] == preserved["tables"] and self.ready(), "Post-install state not confirmed")
             result.update(applied=True, worker_running=True, policy=after["policy"], reboot_verified=False)
         except Exception as error:
             result.update(self._install_failure(error, plan, policy_attempted, committed))
