@@ -77,6 +77,32 @@ CREATE TABLE IF NOT EXISTS worker_launches(
 """
 
 
+# Compatibility barrier, not a security boundary against owner-controlled SQL.
+# New request_stop creates/consumes a permit inside its hook transaction. Old
+# in-memory dispatchers cannot silently cancel a current protocol file job.
+FILE_STOP_SCHEMA = """
+CREATE TABLE IF NOT EXISTS file_job_stop_permits(
+    job_id TEXT NOT NULL, from_state TEXT NOT NULL, to_state TEXT NOT NULL,
+    PRIMARY KEY(job_id,from_state,to_state),
+    CHECK((from_state IN ('pending','queued') AND to_state='cancelled')
+          OR (from_state='running' AND to_state='stopping'))
+);
+CREATE TRIGGER IF NOT EXISTS file_job_stop_compatibility
+BEFORE UPDATE OF state ON jobs
+WHEN OLD.program='@file-v2' AND
+     ((OLD.state IN ('pending','queued') AND NEW.state='cancelled')
+      OR (OLD.state='running' AND NEW.state='stopping'))
+BEGIN
+    SELECT CASE WHEN NOT EXISTS(
+        SELECT 1 FROM file_job_stop_permits WHERE job_id=OLD.id
+        AND from_state=OLD.state AND to_state=NEW.state
+    ) THEN RAISE(ABORT,'File job Stop requires current protocol hooks') END;
+    DELETE FROM file_job_stop_permits WHERE job_id=OLD.id
+        AND from_state=OLD.state AND to_state=NEW.state;
+END;
+"""
+
+
 class _LocalRuntime:
     def __getattr__(self, name):
         # runpy-based private workers need not register their module name.
@@ -142,6 +168,7 @@ def initialize():
         db.executescript(WORKER_SCHEMA)
         db.executescript(transfer_state.SCHEMA)
         db.executescript(large_files.SCHEMA)
+        db.executescript(FILE_STOP_SCHEMA)
         db.executescript(large_copy_state.SCHEMA)
         # Older specialized jobs have no fixed argv or manifest the current worker can launch.
         with db:
@@ -214,14 +241,32 @@ def enqueue(db, job_id, program):
 
 
 def request_stop(db, job_id):
-    large_files.stop_job(db, job_id)
-    cancelled = db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE id=? AND state IN ('pending','queued')",
-                           (time.time(), job_id))
-    if cancelled.rowcount:
-        # A queued job has not crossed the Core claim/launch transition. No
-        # future run_one callable will finalize its endpoint attempt for us.
-        large_files.finish_job(db, job_id, True, "cancelled", None)
-    db.execute("UPDATE jobs SET state='stopping' WHERE id=? AND state='running'", (job_id,))
+    row = db.execute("SELECT program,state FROM jobs WHERE id=?", (job_id,)).fetchone()
+    file_job = row is not None and row[0] == large_files.PROGRAM
+    if file_job:
+        if not db.in_transaction:
+            raise ValueError("File Stop requires the caller's transaction.")
+        db.execute("SAVEPOINT file_job_stop")
+    try:
+        large_files.stop_job(db, job_id)
+        if file_job and row[1] in {"pending", "queued", "running"}:
+            target = "stopping" if row[1] == "running" else "cancelled"
+            db.execute("INSERT INTO file_job_stop_permits VALUES(?,?,?)", (job_id, row[1], target))
+        cancelled = db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE id=? AND state IN ('pending','queued')",
+                               (time.time(), job_id))
+        if cancelled.rowcount:
+            # No queued callable will finalize this never-claimed attempt.
+            large_files.finish_job(db, job_id, True, "cancelled", None)
+        db.execute("UPDATE jobs SET state='stopping' WHERE id=? AND state='running'", (job_id,))
+        if file_job and db.execute("SELECT 1 FROM file_job_stop_permits WHERE job_id=?", (job_id,)).fetchone():
+            raise ValueError("File Stop compatibility trigger did not consume its permit.")
+    except BaseException:
+        if file_job:
+            db.execute("ROLLBACK TO file_job_stop")
+        raise
+    finally:
+        if file_job:
+            db.execute("RELEASE file_job_stop")
 
 
 def rpc(action, job_id=None, program=None):
@@ -461,6 +506,10 @@ def decide(db, job_id, allowed, expected_sha256=None):
     job_id = str(UUID(job_id))
     if allowed and db.execute("SELECT 1 FROM direct_process_jobs WHERE id=?", (job_id,)).fetchone():
         direct_execution.approve(db, job_id, expected_sha256)
+        return
+    if not allowed and db.execute("SELECT 1 FROM jobs WHERE id=? AND program=? AND state='pending'",
+                                  (job_id, large_files.PROGRAM)).fetchone():
+        request_stop(db, job_id)
         return
     changed = db.execute("UPDATE jobs SET state=?,finished=? WHERE id=? AND state='pending'",
                          ("queued" if allowed else "cancelled", None if allowed else time.time(), str(UUID(job_id))))
