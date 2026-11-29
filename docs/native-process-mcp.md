@@ -56,6 +56,13 @@ An executable may be an absolute installed path or a bare name. Bare names resol
 
 `cwd` must be an existing absolute destination directory. Its default is the destination account home. The resolved executable and cwd are fixed at submission. Explicit environment overrides are immutable and are applied over the actual worker environment at launch; inherited base variables are not snapshotted in the request.
 
+`stdin_text` is literal text: JSON documents, whitespace, quotes and the string
+`"null"` retain their exact contents before UTF-8 encoding. An actual JSON `null`
+or an omitted parameter retains the existing no-input default. Nullable `cwd`
+also preserves literal text before normal destination-path validation. These
+fields keep their published nullable schema and defaults; the MCP parser does
+not reinterpret their strings as objects, numbers or null values.
+
 ## Approval, retry and results
 
 In `ask`, the destination displays the complete original/resolved manifest in a scrollable preview, including argv, cwd, explicit environment, input, timeout and digest. Approval is bound to that exact SHA-256. For owner CLI approval, inspect `pending`, then run:
