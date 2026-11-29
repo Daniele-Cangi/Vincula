@@ -1,0 +1,964 @@
+{
+  "audit_method": "Independent Python JSON and integer parsing, original artifact comparison, independent sieve, numerical recomputation; no MCP, transport, or live worker actions.",
+  "audit_status": "PASS",
+  "background_resource_observations": {
+    "kali": {
+      "capacity_cpu_millis": [
+        4000
+      ],
+      "cpu_percent_max": 28.57,
+      "cpu_percent_min": 0.0,
+      "final_job_counts": {
+        "completed": 118
+      },
+      "first_job_counts": {
+        "completed": 114
+      },
+      "memory_available_bytes_max": 6149103616,
+      "memory_available_bytes_min": 6074134528,
+      "policy_revision": "b4323304ef6b6814729cd9909b542c3dadd706c536a48970af84cb53a12c1750",
+      "samples": 11,
+      "worker_generation": "b5b57ef1-0368-43b9-ba37-0cb37ee9f60c"
+    },
+    "ubuntu": {
+      "capacity_cpu_millis": [
+        8000
+      ],
+      "cpu_percent_max": 33.33,
+      "cpu_percent_min": 7.5,
+      "final_job_counts": {
+        "cancelled": 1,
+        "completed": 100
+      },
+      "first_job_counts": {
+        "cancelled": 1,
+        "completed": 90
+      },
+      "memory_available_bytes_max": 11958743040,
+      "memory_available_bytes_min": 11817656320,
+      "policy_revision": "b4323304ef6b6814729cd9909b542c3dadd706c536a48970af84cb53a12c1750",
+      "samples": 11,
+      "worker_generation": "c993249d-221e-420d-83d6-44c9c523c272"
+    },
+    "windows": {
+      "capacity_cpu_millis": [
+        8000
+      ],
+      "cpu_percent_max": 61.29,
+      "cpu_percent_min": 3.45,
+      "final_job_counts": {
+        "completed": 109
+      },
+      "first_job_counts": {
+        "completed": 105
+      },
+      "memory_available_bytes_max": 3892031488,
+      "memory_available_bytes_min": 3394301952,
+      "policy_revision": "b4323304ef6b6814729cd9909b542c3dadd706c536a48970af84cb53a12c1750",
+      "samples": 11,
+      "worker_generation": "0f819ee4-0178-4e84-97a6-62c823b9fb2e"
+    }
+  },
+  "benchmark_source_sha256": "014621b47f9d81a936190211fa722b5e38a601cc4a6c3f33c22aaca9c74a0033",
+  "case_rows": [
+    {
+      "benchmark_compute_critical_s": 20.215418333999878,
+      "benchmark_compute_sum_s": 20.215418333999878,
+      "case_index": 0,
+      "critical_worker_wall_s": 20.218826980999893,
+      "dataset_transfer_bytes": 0,
+      "dataset_transfer_s": 0,
+      "execution_total_s": 20.923297743999683,
+      "jobs": [
+        {
+          "compute_critical_s": 20.215418333999878,
+          "compute_s": 20.215418333999878,
+          "cpu_s": 20.211610607999997,
+          "job_id": "4ea7fdfa-05bb-4ccb-a477-a775b497eb93",
+          "marker_program_envelope_s": 20.264744666,
+          "node": "ubuntu",
+          "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+          "python": "3.14.4",
+          "queue_and_launch_to_program_start_s": 0.2406449317932129,
+          "worker_wall_s": 20.218826980999893
+        }
+      ],
+      "mcp_coordination_residual_s": 0.7044707629997902,
+      "mode": "serial",
+      "poll_rpc_s": 0.8632600319992889,
+      "poll_sleep_s": 20.039291405000768,
+      "repetition": 1,
+      "submit_rpc_s": 0.016353580000213697,
+      "worker_cpu_sum_s": 20.211610607999997,
+      "worker_read_sum_s": 0.0028329540000413544
+    },
+    {
+      "benchmark_compute_critical_s": 9.425479184999858,
+      "benchmark_compute_sum_s": 21.20740364800031,
+      "case_index": 1,
+      "critical_worker_wall_s": 9.523702380000032,
+      "dataset_transfer_bytes": 0,
+      "dataset_transfer_s": 0,
+      "execution_total_s": 9.962734166000246,
+      "jobs": [
+        {
+          "compute_critical_s": 9.425479184999858,
+          "compute_s": 21.20740364800031,
+          "cpu_s": 21.193040685,
+          "job_id": "fd8f6723-385e-4e72-ad48-e4b201129f0d",
+          "marker_program_envelope_s": 9.523902262,
+          "node": "ubuntu",
+          "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+          "python": "3.14.4",
+          "queue_and_launch_to_program_start_s": 0.2190113067626953,
+          "worker_wall_s": 9.523702380000032
+        }
+      ],
+      "mcp_coordination_residual_s": 0.4390317860002142,
+      "mode": "parallel_local",
+      "poll_rpc_s": 0.42812092800022583,
+      "poll_sleep_s": 9.517605712000659,
+      "repetition": 1,
+      "submit_rpc_s": 0.01358701499975723,
+      "worker_cpu_sum_s": 21.193040685,
+      "worker_read_sum_s": 0.0032703780002520944
+    },
+    {
+      "benchmark_compute_critical_s": 9.10763525099901,
+      "benchmark_compute_sum_s": 18.446631019978213,
+      "case_index": 2,
+      "critical_worker_wall_s": 9.109430898999562,
+      "dataset_transfer_bytes": 0,
+      "dataset_transfer_s": 0,
+      "execution_total_s": 11.96769589700034,
+      "jobs": [
+        {
+          "compute_critical_s": 3.9926876690001336,
+          "compute_s": 3.9926876690001336,
+          "cpu_s": 3.985170118,
+          "job_id": "9f01dc0b-220a-4c4c-8bbe-7f47cf034581",
+          "marker_program_envelope_s": 4.034892489,
+          "node": "ubuntu",
+          "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+          "python": "3.14.4",
+          "queue_and_launch_to_program_start_s": 0.28291940689086914,
+          "worker_wall_s": 3.9939608339996084
+        },
+        {
+          "compute_critical_s": 5.346308099979069,
+          "compute_s": 5.346308099979069,
+          "cpu_s": 4.9375,
+          "job_id": "59c773f9-7083-42e7-b86e-7e92fac736cb",
+          "marker_program_envelope_s": 5.6539079,
+          "node": "windows",
+          "platform": "Windows-11-10.0.26300-SP0",
+          "python": "3.14.7",
+          "queue_and_launch_to_program_start_s": 0.6026647090911865,
+          "worker_wall_s": 5.403354700014461
+        },
+        {
+          "compute_critical_s": 9.10763525099901,
+          "compute_s": 9.10763525099901,
+          "cpu_s": 9.107359477000001,
+          "job_id": "13f8c02e-c97e-4990-89eb-a3c4125edcea",
+          "marker_program_envelope_s": 9.140338017,
+          "node": "kali",
+          "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43",
+          "python": "3.14.10",
+          "queue_and_launch_to_program_start_s": 0.454082727432251,
+          "worker_wall_s": 9.109430898999562
+        }
+      ],
+      "mcp_coordination_residual_s": 2.8582649980007773,
+      "mode": "distributed",
+      "poll_rpc_s": 7.342254098999092,
+      "poll_sleep_s": 2.2541417910001655,
+      "repetition": 1,
+      "submit_rpc_s": 2.362524453000333,
+      "worker_cpu_sum_s": 18.030029595000002,
+      "worker_read_sum_s": 0.05898321802897044
+    },
+    {
+      "benchmark_compute_critical_s": 9.136268011003267,
+      "benchmark_compute_sum_s": 18.016774374027136,
+      "case_index": 3,
+      "critical_worker_wall_s": 9.138224849994003,
+      "dataset_transfer_bytes": 0,
+      "dataset_transfer_s": 0,
+      "execution_total_s": 11.14179551899997,
+      "jobs": [
+        {
+          "compute_critical_s": 4.101363063000008,
+          "compute_s": 4.101363063000008,
+          "cpu_s": 4.102840265999999,
+          "job_id": "f5a1df3f-b1eb-4a68-9e6d-5cb8f10cff5c",
+          "marker_program_envelope_s": 4.14480155,
+          "node": "ubuntu",
+          "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+          "python": "3.14.4",
+          "queue_and_launch_to_program_start_s": 0.3002803325653076,
+          "worker_wall_s": 4.102784479000093
+        },
+        {
+          "compute_critical_s": 4.779143300023861,
+          "compute_s": 4.779143300023861,
+          "cpu_s": 4.515625,
+          "job_id": "5e28eed0-90f5-4e90-8a21-40883547500f",
+          "marker_program_envelope_s": 4.952888,
+          "node": "windows",
+          "platform": "Windows-11-10.0.26300-SP0",
+          "python": "3.14.7",
+          "queue_and_launch_to_program_start_s": 0.5283417701721191,
+          "worker_wall_s": 4.780221399967559
+        },
+        {
+          "compute_critical_s": 9.136268011003267,
+          "compute_s": 9.136268011003267,
+          "cpu_s": 9.134632544,
+          "job_id": "ccd27171-9494-46fa-a37c-113a141f3935",
+          "marker_program_envelope_s": 9.169749393,
+          "node": "kali",
+          "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43",
+          "python": "3.14.10",
+          "queue_and_launch_to_program_start_s": 0.5035207271575928,
+          "worker_wall_s": 9.138224849994003
+        }
+      ],
+      "mcp_coordination_residual_s": 2.003570669005967,
+      "mode": "distributed",
+      "poll_rpc_s": 8.010276880000674,
+      "poll_sleep_s": 2.0036068980007258,
+      "repetition": 2,
+      "submit_rpc_s": 1.118659110000408,
+      "worker_cpu_sum_s": 17.75309781,
+      "worker_read_sum_s": 0.003380420988833066
+    },
+    {
+      "benchmark_compute_critical_s": 19.17867596499991,
+      "benchmark_compute_sum_s": 19.17867596499991,
+      "case_index": 4,
+      "critical_worker_wall_s": 19.182179507,
+      "dataset_transfer_bytes": 0,
+      "dataset_transfer_s": 0,
+      "execution_total_s": 19.819231253999988,
+      "jobs": [
+        {
+          "compute_critical_s": 19.17867596499991,
+          "compute_s": 19.17867596499991,
+          "cpu_s": 19.137291859999998,
+          "job_id": "88683353-9373-4a18-8264-099543549312",
+          "marker_program_envelope_s": 19.221933738,
+          "node": "ubuntu",
+          "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+          "python": "3.14.4",
+          "queue_and_launch_to_program_start_s": 0.18448209762573242,
+          "worker_wall_s": 19.182179507
+        }
+      ],
+      "mcp_coordination_residual_s": 0.6370517469999868,
+      "mode": "serial",
+      "poll_rpc_s": 0.760248160998799,
+      "poll_sleep_s": 19.036882032999983,
+      "repetition": 2,
+      "submit_rpc_s": 0.016905569000300602,
+      "worker_cpu_sum_s": 19.137291859999998,
+      "worker_read_sum_s": 0.002945649000139383
+    },
+    {
+      "benchmark_compute_critical_s": 9.55113349300018,
+      "benchmark_compute_sum_s": 22.783392020000065,
+      "case_index": 5,
+      "critical_worker_wall_s": 9.652618638000149,
+      "dataset_transfer_bytes": 0,
+      "dataset_transfer_s": 0,
+      "execution_total_s": 10.194576130999849,
+      "jobs": [
+        {
+          "compute_critical_s": 9.55113349300018,
+          "compute_s": 22.783392020000065,
+          "cpu_s": 22.77983992,
+          "job_id": "34d616b0-109c-4169-a6e8-a6f7dc233162",
+          "marker_program_envelope_s": 9.652880974,
+          "node": "ubuntu",
+          "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+          "python": "3.14.4",
+          "queue_and_launch_to_program_start_s": 0.22997283935546875,
+          "worker_wall_s": 9.652618638000149
+        }
+      ],
+      "mcp_coordination_residual_s": 0.5419574929996998,
+      "mode": "parallel_local",
+      "poll_rpc_s": 0.40397221800003535,
+      "poll_sleep_s": 9.767452494999361,
+      "repetition": 2,
+      "submit_rpc_s": 0.017805007999868394,
+      "worker_cpu_sum_s": 22.77983992,
+      "worker_read_sum_s": 0.0035292499997012783
+    },
+    {
+      "benchmark_compute_critical_s": 9.420673734000047,
+      "benchmark_compute_sum_s": 23.66782532199977,
+      "case_index": 6,
+      "critical_worker_wall_s": 9.526900805999958,
+      "dataset_transfer_bytes": 0,
+      "dataset_transfer_s": 0,
+      "execution_total_s": 10.1566537839999,
+      "jobs": [
+        {
+          "compute_critical_s": 9.420673734000047,
+          "compute_s": 23.66782532199977,
+          "cpu_s": 23.511520003999998,
+          "job_id": "55979b67-9b9e-4e6f-bb7a-e6a14640c8b0",
+          "marker_program_envelope_s": 9.527153006,
+          "node": "ubuntu",
+          "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+          "python": "3.14.4",
+          "queue_and_launch_to_program_start_s": 0.22585630416870117,
+          "worker_wall_s": 9.526900805999958
+        }
+      ],
+      "mcp_coordination_residual_s": 0.6297529779999422,
+      "mode": "parallel_local",
+      "poll_rpc_s": 0.36485400599849527,
+      "poll_sleep_s": 9.76891355600128,
+      "repetition": 3,
+      "submit_rpc_s": 0.016918762999921455,
+      "worker_cpu_sum_s": 23.511520003999998,
+      "worker_read_sum_s": 0.0034986220002792834
+    },
+    {
+      "benchmark_compute_critical_s": 9.100077603994578,
+      "benchmark_compute_sum_s": 18.3187257340237,
+      "case_index": 7,
+      "critical_worker_wall_s": 9.101858850001008,
+      "dataset_transfer_bytes": 0,
+      "dataset_transfer_s": 0,
+      "execution_total_s": 11.095352630999969,
+      "jobs": [
+        {
+          "compute_critical_s": 4.196712729999945,
+          "compute_s": 4.196712729999945,
+          "cpu_s": 4.197880142,
+          "job_id": "5e32e8ea-745e-4d52-bdb9-2d8f72e92be5",
+          "marker_program_envelope_s": 4.238100862,
+          "node": "ubuntu",
+          "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+          "python": "3.14.4",
+          "queue_and_launch_to_program_start_s": 0.28893160820007324,
+          "worker_wall_s": 4.197969914999703
+        },
+        {
+          "compute_critical_s": 5.021935400029179,
+          "compute_s": 5.021935400029179,
+          "cpu_s": 4.546875,
+          "job_id": "2f060fca-ac36-4ef9-a9fa-7d573ecb982c",
+          "marker_program_envelope_s": 5.1676569,
+          "node": "windows",
+          "platform": "Windows-11-10.0.26300-SP0",
+          "python": "3.14.7",
+          "queue_and_launch_to_program_start_s": 0.6130790710449219,
+          "worker_wall_s": 5.023064900015015
+        },
+        {
+          "compute_critical_s": 9.100077603994578,
+          "compute_s": 9.100077603994578,
+          "cpu_s": 9.087485476,
+          "job_id": "6060f3f9-1c23-44d6-9549-4f91132d5513",
+          "marker_program_envelope_s": 9.133049674,
+          "node": "kali",
+          "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43",
+          "python": "3.14.10",
+          "queue_and_launch_to_program_start_s": 0.45377612113952637,
+          "worker_wall_s": 9.101858850001008
+        }
+      ],
+      "mcp_coordination_residual_s": 1.9934937809989606,
+      "mode": "distributed",
+      "poll_rpc_s": 7.650029982001342,
+      "poll_sleep_s": 2.2540937199992186,
+      "repetition": 3,
+      "submit_rpc_s": 1.181568975999653,
+      "worker_cpu_sum_s": 17.832240618,
+      "worker_read_sum_s": 0.003155635025450465
+    },
+    {
+      "benchmark_compute_critical_s": 19.601632598999913,
+      "benchmark_compute_sum_s": 19.601632598999913,
+      "case_index": 8,
+      "critical_worker_wall_s": 19.605189815999893,
+      "dataset_transfer_bytes": 0,
+      "dataset_transfer_s": 0,
+      "execution_total_s": 20.12683406000042,
+      "jobs": [
+        {
+          "compute_critical_s": 19.601632598999913,
+          "compute_s": 19.601632598999913,
+          "cpu_s": 19.604272289,
+          "job_id": "35b52415-6db7-448a-b06f-421afd03e434",
+          "marker_program_envelope_s": 19.645496191,
+          "node": "ubuntu",
+          "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+          "python": "3.14.4",
+          "queue_and_launch_to_program_start_s": 0.292755126953125,
+          "worker_wall_s": 19.605189815999893
+        }
+      ],
+      "mcp_coordination_residual_s": 0.5216442440005267,
+      "mode": "serial",
+      "poll_rpc_s": 0.8220666490001349,
+      "poll_sleep_s": 19.284953041002154,
+      "repetition": 3,
+      "submit_rpc_s": 0.015602969000156008,
+      "worker_cpu_sum_s": 19.604272289,
+      "worker_read_sum_s": 0.003006155000093713
+    }
+  ],
+  "cleanup_requested": false,
+  "controller_sha256": "c4a97259de3668b2f860eefbc1bee6cfae0bfdd0d9eae4cf02c9c0c3264cd407",
+  "dataset_transfer_bytes": 0,
+  "dataset_transfer_s": 0,
+  "execute_process_calls": 18,
+  "execution_ratios": {
+    "parallel_local_over_distributed": 0.9115814203087717,
+    "serial_over_distributed": 1.8064264440752273,
+    "serial_over_parallel_local": 1.9816402614517452
+  },
+  "independent_prime_counts": [
+    78498,
+    70435,
+    67883
+  ],
+  "input_files": [
+    {
+      "bytes": 262144,
+      "index": 0,
+      "sha256": "2b9958ceac22d5844cb4f17cbb1c09e28d2d5d869ea6271e9fabacb83dde4a49"
+    },
+    {
+      "bytes": 262144,
+      "index": 1,
+      "sha256": "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7"
+    },
+    {
+      "bytes": 262144,
+      "index": 2,
+      "sha256": "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+    }
+  ],
+  "input_locality": "Prepositioned by native synthetic generation on each node; preparation timed separately, not a cold-data transfer benchmark",
+  "interpretation": {
+    "conclusion": "Distributed execution beat serial execution in this scenario, but Ubuntu local parallel execution had the lowest median.",
+    "distributed_duration_percent_above_local_parallel": 9.699471459310693,
+    "local_parallel_to_distributed_ratio": 0.9115814203087717,
+    "serial_to_distributed_ratio": 1.8064264440752273,
+    "serial_to_local_parallel_ratio": 1.9816402614517452
+  },
+  "limitations": [
+    "Shared machines with background load; no controlled idle, affinity, frequency, thermal or cold-cache claim.",
+    "Dataset generated locally and prepositioned separately; zero transfer applies only to the measured cases.",
+    "Serial and local parallel run on Ubuntu; distributed uses heterogeneous Ubuntu, Windows and Kali.",
+    "Admission requests are declarations, not enforced operating-system CPU or memory caps.",
+    "Queue and launch-to-marker combines queueing, launch, interpreter startup and scheduling; it is not a pure queue metric.",
+    "Coordination residual is execution total minus maximum worker wall duration; includes launch staggering, waits, polling/RPC and timing boundaries, not pure network time.",
+    "Poll/RPC duration overlaps useful computation; columns are not additive with worker durations.",
+    "Three repetitions per mode provide a small scenario-specific sample, not a universal speedup guarantee."
+  ],
+  "local_parallel_child_processes_per_local_case": 3,
+  "measured_core_jobs": 15,
+  "medians_execution_total_s": {
+    "distributed": 11.14179551899997,
+    "parallel_local": 10.1566537839999,
+    "serial": 20.12683406000042
+  },
+  "native_database_verification": {
+    "all_single_launch_and_claim_released": true,
+    "explicit_process_cleanup_sql_columns_available": false,
+    "jobs": 18,
+    "new_core_jobs": 0,
+    "nodes": {
+      "kali": {
+        "active_resource_claims": 0,
+        "cleanup_scope": "No explicit per-process SQL cleanup column exists when explicit_sql_cleanup_fields is empty; confirmed resource-claim release and terminal outcome are observed, not an independent kernel process enumeration.",
+        "generation": "b5b57ef1-0368-43b9-ba37-0cb37ee9f60c",
+        "helper_count": 27,
+        "jobs": [
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "b5b57ef1-0368-43b9-ba37-0cb37ee9f60c",
+            "job_id": "5836ee58-438a-4308-8dbc-75bd11e461b3",
+            "manifest_sha256": "aba53ed155b6c1c3d285736de82d6bea56ef3a1f7253597035a4d793f4cf352a",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "b5b57ef1-0368-43b9-ba37-0cb37ee9f60c",
+            "job_id": "13f8c02e-c97e-4990-89eb-a3c4125edcea",
+            "manifest_sha256": "9528ab42264328b7f2a38f06c0bc7e971b2911825a05344769a776b8782dee8e",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "b5b57ef1-0368-43b9-ba37-0cb37ee9f60c",
+            "job_id": "ccd27171-9494-46fa-a37c-113a141f3935",
+            "manifest_sha256": "9528ab42264328b7f2a38f06c0bc7e971b2911825a05344769a776b8782dee8e",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "b5b57ef1-0368-43b9-ba37-0cb37ee9f60c",
+            "job_id": "6060f3f9-1c23-44d6-9549-4f91132d5513",
+            "manifest_sha256": "9528ab42264328b7f2a38f06c0bc7e971b2911825a05344769a776b8782dee8e",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          }
+        ],
+        "node": "kali",
+        "policy_and_grant_exact": true,
+        "saved_profile_sha256": "ca9befc6d502cbd1230701a3fbb4ecf6dfdf1b3db6c52268de058328c1c60ccd",
+        "source_files": 270,
+        "source_manifest_sha256": "2973ec3e07cc168a99acb500b3155b617012d967d9dfb0fa51689b1a21be2aa3",
+        "sql_mode": "read-only + query_only + rollback",
+        "state_id": "7f77a211-2359-0549-3560-482df866c916",
+        "success": true,
+        "writes": false
+      },
+      "ubuntu": {
+        "active_resource_claims": 0,
+        "cleanup_scope": "No explicit per-process SQL cleanup column exists when explicit_sql_cleanup_fields is empty; confirmed resource-claim release and terminal outcome are observed, not an independent kernel process enumeration.",
+        "generation": "c993249d-221e-420d-83d6-44c9c523c272",
+        "helper_count": 27,
+        "jobs": [
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "c993249d-221e-420d-83d6-44c9c523c272",
+            "job_id": "71ccfa94-521a-4e4d-a965-92b339f95e36",
+            "manifest_sha256": "73bb473775842ba8669e3a7f1f5cd0c7ece7279c2aac581502d1e2318187b72b",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "c993249d-221e-420d-83d6-44c9c523c272",
+            "job_id": "4ea7fdfa-05bb-4ccb-a477-a775b497eb93",
+            "manifest_sha256": "b11f34f171ad2699bf88eb73727c6c261a115d506113bc112080feb86f100277",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "c993249d-221e-420d-83d6-44c9c523c272",
+            "job_id": "fd8f6723-385e-4e72-ad48-e4b201129f0d",
+            "manifest_sha256": "5c65adba8890c5cc4d53f2a7e7c8c2a592b00ee53a94a2f5b9ac43c45f75fc69",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "c993249d-221e-420d-83d6-44c9c523c272",
+            "job_id": "9f01dc0b-220a-4c4c-8bbe-7f47cf034581",
+            "manifest_sha256": "58ad9125cf5da4ca9b8ecacd8fc9f67d38d7548f229cbfba5b8f2bedc42a0fe1",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "c993249d-221e-420d-83d6-44c9c523c272",
+            "job_id": "f5a1df3f-b1eb-4a68-9e6d-5cb8f10cff5c",
+            "manifest_sha256": "58ad9125cf5da4ca9b8ecacd8fc9f67d38d7548f229cbfba5b8f2bedc42a0fe1",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "c993249d-221e-420d-83d6-44c9c523c272",
+            "job_id": "88683353-9373-4a18-8264-099543549312",
+            "manifest_sha256": "b11f34f171ad2699bf88eb73727c6c261a115d506113bc112080feb86f100277",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "c993249d-221e-420d-83d6-44c9c523c272",
+            "job_id": "34d616b0-109c-4169-a6e8-a6f7dc233162",
+            "manifest_sha256": "5c65adba8890c5cc4d53f2a7e7c8c2a592b00ee53a94a2f5b9ac43c45f75fc69",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "c993249d-221e-420d-83d6-44c9c523c272",
+            "job_id": "55979b67-9b9e-4e6f-bb7a-e6a14640c8b0",
+            "manifest_sha256": "5c65adba8890c5cc4d53f2a7e7c8c2a592b00ee53a94a2f5b9ac43c45f75fc69",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "c993249d-221e-420d-83d6-44c9c523c272",
+            "job_id": "5e32e8ea-745e-4d52-bdb9-2d8f72e92be5",
+            "manifest_sha256": "58ad9125cf5da4ca9b8ecacd8fc9f67d38d7548f229cbfba5b8f2bedc42a0fe1",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "c993249d-221e-420d-83d6-44c9c523c272",
+            "job_id": "35b52415-6db7-448a-b06f-421afd03e434",
+            "manifest_sha256": "b11f34f171ad2699bf88eb73727c6c261a115d506113bc112080feb86f100277",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          }
+        ],
+        "node": "ubuntu",
+        "policy_and_grant_exact": true,
+        "saved_profile_sha256": "95108eb535500051277b9e5dd8ef3d3b97144a6c9f7c5b1d1b3a5bd3da90774c",
+        "source_files": 270,
+        "source_manifest_sha256": "2973ec3e07cc168a99acb500b3155b617012d967d9dfb0fa51689b1a21be2aa3",
+        "sql_mode": "read-only + query_only + rollback",
+        "state_id": "b7aac8bb-b59f-819c-fa09-44b3c66abca9",
+        "success": true,
+        "writes": false
+      },
+      "windows": {
+        "active_resource_claims": 0,
+        "cleanup_scope": "No explicit per-process SQL cleanup column exists when explicit_sql_cleanup_fields is empty; confirmed resource-claim release and terminal outcome are observed, not an independent kernel process enumeration.",
+        "generation": "0f819ee4-0178-4e84-97a6-62c823b9fb2e",
+        "helper_count": 27,
+        "jobs": [
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "0f819ee4-0178-4e84-97a6-62c823b9fb2e",
+            "job_id": "8bd19f18-3dc8-433c-9b1b-d041f40a0cc8",
+            "manifest_sha256": "765efcccf537c63b0501b4c29ee7bec398ec66a1ac5ca53592ed722525e77764",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "0f819ee4-0178-4e84-97a6-62c823b9fb2e",
+            "job_id": "59c773f9-7083-42e7-b86e-7e92fac736cb",
+            "manifest_sha256": "885a56f1ddbe5e0b7bd07f54fe67af97172e022d0b5e00331d64a14d1603c5ef",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "0f819ee4-0178-4e84-97a6-62c823b9fb2e",
+            "job_id": "5e28eed0-90f5-4e90-8a21-40883547500f",
+            "manifest_sha256": "885a56f1ddbe5e0b7bd07f54fe67af97172e022d0b5e00331d64a14d1603c5ef",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          },
+          {
+            "exit_code": 0,
+            "explicit_sql_cleanup_fields": {},
+            "generation": "0f819ee4-0178-4e84-97a6-62c823b9fb2e",
+            "job_id": "2f060fca-ac36-4ef9-a9fa-7d573ecb982c",
+            "manifest_sha256": "885a56f1ddbe5e0b7bd07f54fe67af97172e022d0b5e00331d64a14d1603c5ef",
+            "original_manifest_and_argv_equal": true,
+            "single_released_resource_claim": true,
+            "single_worker_launch": true,
+            "state": "completed"
+          }
+        ],
+        "node": "windows",
+        "policy_and_grant_exact": true,
+        "saved_profile_sha256": "5984ca9f7e53a4e08b143636bee00bfba6ae6fdd73673bb826cc9f4f8f4e558e",
+        "source_files": 270,
+        "source_manifest_sha256": "2973ec3e07cc168a99acb500b3155b617012d967d9dfb0fa51689b1a21be2aa3",
+        "sql_mode": "read-only + query_only + rollback",
+        "state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+        "success": true,
+        "writes": false
+      }
+    },
+    "qualification": "The database has no explicit cleanup_confirmed column for these process jobs; terminal outcomes and released claims were checked. This is not an independent OS process-tree enumeration.",
+    "readonly_snapshots": 3,
+    "receipt_hashes": {
+      "kali": {
+        "receipt_sha256": "538c0161539054c13057ec95c1e4621f18573061c3f30b832d7043b1b3e5dc9a",
+        "ssh_warning": null,
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256": "a733c5fd7013e74245bb5e55647d98d12256b1c88e848c97b7442f7f8fb5caf4"
+      },
+      "ubuntu": {
+        "receipt_sha256": "53c15ef26087f20b9a954cffa425e9f44f47fe72b9289d6764eae24dc0ec953e",
+        "ssh_warning": null,
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "stdout_sha256": "8829965e82abcbb3d22f584646abad04828a63fbfd74f0a4b63b42098929b0e1"
+      },
+      "windows": {
+        "receipt_sha256": "044d43471aed64ac8b5de9b79a006dbbc57aa56c743492e07cd9a72a66fc8eb8",
+        "ssh_warning": "OpenSSH post-quantum key-exchange advisory only",
+        "stderr_sha256": "048e2ba89ae430962e02f5341cf60c694fb7e131cb417790075a56b32ca09992",
+        "stdout_sha256": "0571f93cd6c3a190db06252793201b4b116558b714ce493c0d1d2e10f323ddde"
+      }
+    },
+    "success": true
+  },
+  "passes": 2,
+  "prime_total_per_case": 216816,
+  "read_only_audit_method": "Artifact verification first; then exactly one native read-only SQLite snapshot on each node via existing authenticated transport, no Core jobs, no policy/source/service changes.",
+  "read_process_calls": 405,
+  "resource_snapshot_calls": 33,
+  "resource_snapshots_all_idle_fresh": true,
+  "saved_config_unchanged_reported_by_controller": true,
+  "schema_version": 1,
+  "scope": "Nine measured cases, fifteen measured Core jobs plus three separately timed fixture jobs; the later Windows native QA campaign is excluded.",
+  "setup_and_session_seconds": {
+    "fixture_preparation_s": 4.0634416600000804,
+    "mcp_session_open_s": 1.1441284339998674,
+    "oracle_preparation_s": 0.034550984000361495,
+    "total_campaign_s": 150.74661103100016
+  },
+  "setup_jobs": 3,
+  "software_registrations": 0,
+  "source": "6badd90694c6820993fe849699fcffa0184f8f15",
+  "source_evidence_sha256": {
+    "benchmark-spec.json": "d502beeb05d5040060674adf984ce7b4485b2237e16b9b90f1103040052508cf",
+    "benchmark_native.py": "c4a97259de3668b2f860eefbc1bee6cfae0bfdd0d9eae4cf02c9c0c3264cd407",
+    "calls.private.json": "28e54ab188a2689fa1290d4dbcecdedaa1c0a83b48e5bb5fafa9928862d10d8e",
+    "case-0-observed.json": "e7e03e0416005b7d3e593c6cd34db2dfec9a758a6c5f2b317f1420a5aa91a27e",
+    "case-0-result.json": "de9b2cf08a58556611d2aa0b91e669fe925b4bd7224561064431ea3e04b9a144",
+    "case-1-observed.json": "714d8c86848504c5b03da027ff912638ee6b9e23b1f1e3b22ec814ea5ed5193f",
+    "case-1-result.json": "ed9229d6af7de811fdce2435ae6a8089f156b2feb0647b726462508864e57901",
+    "case-2-observed.json": "3563095a396ff9f7e3ebd216b617f7abaf0acc21ebb824aa6da5c1acb12f8ba9",
+    "case-2-result.json": "1e1ffa6eaf4736d4d34c9093bf1c9f47b68a88c7e39335cebd1a690635f162bd",
+    "case-3-observed.json": "573f6284f7f95ed2ff3506cbf05bb328a2baba480efae15da74e5ac7c0cea7c7",
+    "case-3-result.json": "02fcb7d26b8587b0a21b5a27308591cfd5a4f227e36948d48d980dfba2ffe07b",
+    "case-4-observed.json": "28ba11bee8e59f627eda9f11465817d80f12df0d1d5c4a400daa53bca94622c9",
+    "case-4-result.json": "6867186566b276862e7bd0c699ad0e6ace0a1443e2abcd5c348b2812381f1731",
+    "case-5-observed.json": "00714ec2d90c6710c92607d86a06135cab8ae12ba64393d2482120a467c9488e",
+    "case-5-result.json": "0465adc757b06ba2818ed2be906dd009679a18bbb2c733c4883e0a8173f39b10",
+    "case-6-observed.json": "e53004eb0b69637e72b4a37b627eca67ae602577f27a16b2e7bcef10e088a842",
+    "case-6-result.json": "fc23adeb8549958da1d9fba8ccbe4610a517c93e1efd6cce4f69d7e3a3f0eba4",
+    "case-7-observed.json": "56306e35f58b41bbf755fc1f825bbce9d4a56caf7fcdcf39bdd0d7a69163aea7",
+    "case-7-result.json": "203ef8143468881e848335da26c0b23f257282e5b445fb5ab8c75505c3d722a7",
+    "case-8-observed.json": "682ecb02d587498af763cbe947042c1cac341c4f9d5971961f888fd49924ffa7",
+    "case-8-result.json": "6fda4cf1166941ac0c2cb06fd7371e92ec1ea879772a1faf07ec49a8cda42197",
+    "independent-artifact-audit.json": "fa169f1f8c01b6f724a7752404b53d2091a3567e24bd5befdd8e873f8165b92b",
+    "kali.native-readonly.intent.json": "035774927d6026941593faed7af80ecb6fe0bf15302bb6daa62452d2e779f5e8",
+    "kali.native-readonly.receipt.json": "538c0161539054c13057ec95c1e4621f18573061c3f30b832d7043b1b3e5dc9a",
+    "kali.native-readonly.stderr.private": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "kali.native-readonly.stdout.private": "a733c5fd7013e74245bb5e55647d98d12256b1c88e848c97b7442f7f8fb5caf4",
+    "native-readonly-aggregate-verification.json": "be33a98e897209aa20ea45cb35cadf647dad63638c2dbd8497d432b5fbf76735",
+    "native-readonly-collector.py": "7cfb64db0ae200eb758195e0eaaa0a1654e063687eec1c307faa4022296b7123",
+    "result.json": "37ee48803b1def07a9914de7bc2464d9621c94845572ba85129f36bb8988ce5f",
+    "run-intent.json": "e2e9de5572a1da3c543b5e8e84ab888a1263c3785000ffd2daf826f446b81548",
+    "setup-kali-observed.json": "c990342c73ade809743c4cd1a1c0c9e025a7f2e1fef43ec71c7fc41ec5e24416",
+    "setup-ubuntu-observed.json": "0404b795f4a2a30b51cbf30e60171233ba189130d001d6bb45c2a6d28add2326",
+    "setup-windows-observed.json": "77cd44e980dde1a9b81ad8ea48dc74cb740a396c9827325ed6f2f4fe0034b33b",
+    "terminal-13f8c02e-c97e-4990-89eb-a3c4125edcea.json": "7ec96e0efd224fedbecc4a17be44698c4d4a9a4406efc7361bbf5b7adac3f270",
+    "terminal-2f060fca-ac36-4ef9-a9fa-7d573ecb982c.json": "31b384ef4a063200e43f71d8a7ab7f117a165f5b5dec9430efd4e58eaf504e6d",
+    "terminal-34d616b0-109c-4169-a6e8-a6f7dc233162.json": "100e3ad00244e47cbf3d2978500ccf051f1a07580815fd6bc91514a1bf09e2e4",
+    "terminal-35b52415-6db7-448a-b06f-421afd03e434.json": "babc17e978385e290f5b4d844fc77ed207d11bc64050a133fc37410797a73075",
+    "terminal-4ea7fdfa-05bb-4ccb-a477-a775b497eb93.json": "27743af9b964b520255c747c604fdd7e2e65ec3c2d4d50f793b8daf1a1a9f97b",
+    "terminal-55979b67-9b9e-4e6f-bb7a-e6a14640c8b0.json": "e2eefe03443d2a823fef1e1807e04db74e901db1319d18a162996f8cfa984bd7",
+    "terminal-5836ee58-438a-4308-8dbc-75bd11e461b3.json": "a61b0f24f62359d9bf2b1ed43609e5ecf400422b8ce074589c52016d407409bb",
+    "terminal-59c773f9-7083-42e7-b86e-7e92fac736cb.json": "ad2b5f4eccade58f0a2e35d50638a98da3193451016fd33bf38465fc115aaf6a",
+    "terminal-5e28eed0-90f5-4e90-8a21-40883547500f.json": "9c57568c46966ca0a47a082085879a5680af684c6108681ea607775ae6c85ba9",
+    "terminal-5e32e8ea-745e-4d52-bdb9-2d8f72e92be5.json": "231c7174a5e160e9a4efd8512b401ea4f70ddea5a802a0c754e74a4b0a100457",
+    "terminal-6060f3f9-1c23-44d6-9549-4f91132d5513.json": "6b9d8efc9101a3571fa48b393b471fd59b14085ab3dd125c1d0ac36f7fcd0535",
+    "terminal-71ccfa94-521a-4e4d-a965-92b339f95e36.json": "fdcbc970d29d6b132538b98a429b3708fb9ab7e679e9a56d64070a4ea234bf7f",
+    "terminal-88683353-9373-4a18-8264-099543549312.json": "bf4d27f0ee4f7aa2d9c88ad12f42e0aa89ccb55a216c461cce7b74e807c7705d",
+    "terminal-8bd19f18-3dc8-433c-9b1b-d041f40a0cc8.json": "89fb09eb5af1217e2dcb8503755c066dc2e92b56614967bd96c22ec18a2c2808",
+    "terminal-9f01dc0b-220a-4c4c-8bbe-7f47cf034581.json": "23f366cc2295d1224ecf8e3641e50edffa5fac87d869bf29ea85b2d9fde5804c",
+    "terminal-ccd27171-9494-46fa-a37c-113a141f3935.json": "7da1c7a90a59b5829e65a459878301c88d5e6b24ab3c093512fa4448c16eacfa",
+    "terminal-f5a1df3f-b1eb-4a68-9e6d-5cb8f10cff5c.json": "5c853b90a1a5b69e5eefd9c5e595fee2d7c2ced77a53618b0af73accc8bd14c0",
+    "terminal-fd8f6723-385e-4e72-ad48-e4b201129f0d.json": "9efbd94ec11a94b37c17bac4e33b2e915e43e1d0478bc7a14754ae5b9c7e6df5",
+    "ubuntu.native-readonly.intent.json": "2e92ec3ae9beb23f1a57bbdef927f63c5858139afd27cec97d05376964d41d78",
+    "ubuntu.native-readonly.receipt.json": "53c15ef26087f20b9a954cffa425e9f44f47fe72b9289d6764eae24dc0ec953e",
+    "ubuntu.native-readonly.stderr.private": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "ubuntu.native-readonly.stdout.private": "8829965e82abcbb3d22f584646abad04828a63fbfd74f0a4b63b42098929b0e1",
+    "windows.native-readonly.intent.json": "9fd1828d44937e6268d95d38c19e62303aa5e29a7ebc90791203212306207e26",
+    "windows.native-readonly.receipt.json": "044d43471aed64ac8b5de9b79a006dbbc57aa56c743492e07cd9a72a66fc8eb8",
+    "windows.native-readonly.stderr.private": "048e2ba89ae430962e02f5341cf60c694fb7e131cb417790075a56b32ca09992",
+    "windows.native-readonly.stdout.private": "0571f93cd6c3a190db06252793201b4b116558b714ce493c0d1d2e10f323ddde"
+  },
+  "spec_sha256": "d502beeb05d5040060674adf984ce7b4485b2237e16b9b90f1103040052508cf",
+  "success": true,
+  "terminal_jobs": [
+    {
+      "exit_code": 0,
+      "job_id": "5836ee58-438a-4308-8dbc-75bd11e461b3",
+      "kind": "setup",
+      "node": "kali",
+      "program_manifest_sha256": "aba53ed155b6c1c3d285736de82d6bea56ef3a1f7253597035a4d793f4cf352a"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "71ccfa94-521a-4e4d-a965-92b339f95e36",
+      "kind": "setup",
+      "node": "ubuntu",
+      "program_manifest_sha256": "73bb473775842ba8669e3a7f1f5cd0c7ece7279c2aac581502d1e2318187b72b"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "8bd19f18-3dc8-433c-9b1b-d041f40a0cc8",
+      "kind": "setup",
+      "node": "windows",
+      "program_manifest_sha256": "765efcccf537c63b0501b4c29ee7bec398ec66a1ac5ca53592ed722525e77764"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "4ea7fdfa-05bb-4ccb-a477-a775b497eb93",
+      "kind": "measured",
+      "node": "ubuntu",
+      "program_manifest_sha256": "b11f34f171ad2699bf88eb73727c6c261a115d506113bc112080feb86f100277"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "fd8f6723-385e-4e72-ad48-e4b201129f0d",
+      "kind": "measured",
+      "node": "ubuntu",
+      "program_manifest_sha256": "5c65adba8890c5cc4d53f2a7e7c8c2a592b00ee53a94a2f5b9ac43c45f75fc69"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "9f01dc0b-220a-4c4c-8bbe-7f47cf034581",
+      "kind": "measured",
+      "node": "ubuntu",
+      "program_manifest_sha256": "58ad9125cf5da4ca9b8ecacd8fc9f67d38d7548f229cbfba5b8f2bedc42a0fe1"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "59c773f9-7083-42e7-b86e-7e92fac736cb",
+      "kind": "measured",
+      "node": "windows",
+      "program_manifest_sha256": "885a56f1ddbe5e0b7bd07f54fe67af97172e022d0b5e00331d64a14d1603c5ef"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "13f8c02e-c97e-4990-89eb-a3c4125edcea",
+      "kind": "measured",
+      "node": "kali",
+      "program_manifest_sha256": "9528ab42264328b7f2a38f06c0bc7e971b2911825a05344769a776b8782dee8e"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "f5a1df3f-b1eb-4a68-9e6d-5cb8f10cff5c",
+      "kind": "measured",
+      "node": "ubuntu",
+      "program_manifest_sha256": "58ad9125cf5da4ca9b8ecacd8fc9f67d38d7548f229cbfba5b8f2bedc42a0fe1"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "5e28eed0-90f5-4e90-8a21-40883547500f",
+      "kind": "measured",
+      "node": "windows",
+      "program_manifest_sha256": "885a56f1ddbe5e0b7bd07f54fe67af97172e022d0b5e00331d64a14d1603c5ef"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "ccd27171-9494-46fa-a37c-113a141f3935",
+      "kind": "measured",
+      "node": "kali",
+      "program_manifest_sha256": "9528ab42264328b7f2a38f06c0bc7e971b2911825a05344769a776b8782dee8e"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "88683353-9373-4a18-8264-099543549312",
+      "kind": "measured",
+      "node": "ubuntu",
+      "program_manifest_sha256": "b11f34f171ad2699bf88eb73727c6c261a115d506113bc112080feb86f100277"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "34d616b0-109c-4169-a6e8-a6f7dc233162",
+      "kind": "measured",
+      "node": "ubuntu",
+      "program_manifest_sha256": "5c65adba8890c5cc4d53f2a7e7c8c2a592b00ee53a94a2f5b9ac43c45f75fc69"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "55979b67-9b9e-4e6f-bb7a-e6a14640c8b0",
+      "kind": "measured",
+      "node": "ubuntu",
+      "program_manifest_sha256": "5c65adba8890c5cc4d53f2a7e7c8c2a592b00ee53a94a2f5b9ac43c45f75fc69"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "5e32e8ea-745e-4d52-bdb9-2d8f72e92be5",
+      "kind": "measured",
+      "node": "ubuntu",
+      "program_manifest_sha256": "58ad9125cf5da4ca9b8ecacd8fc9f67d38d7548f229cbfba5b8f2bedc42a0fe1"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "2f060fca-ac36-4ef9-a9fa-7d573ecb982c",
+      "kind": "measured",
+      "node": "windows",
+      "program_manifest_sha256": "885a56f1ddbe5e0b7bd07f54fe67af97172e022d0b5e00331d64a14d1603c5ef"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "6060f3f9-1c23-44d6-9549-4f91132d5513",
+      "kind": "measured",
+      "node": "kali",
+      "program_manifest_sha256": "9528ab42264328b7f2a38f06c0bc7e971b2911825a05344769a776b8782dee8e"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "35b52415-6db7-448a-b06f-421afd03e434",
+      "kind": "measured",
+      "node": "ubuntu",
+      "program_manifest_sha256": "b11f34f171ad2699bf88eb73727c6c261a115d506113bc112080feb86f100277"
+    }
+  ],
+  "title": "Native CPU benchmark V2 on the installed Ubuntu / Windows / Kali triad",
+  "transport_warning": "Windows SSH emitted only the existing PQ key-exchange advisory. No result was discarded or retried; the previously unstarted Kali snapshot was continued after the local driver stopped on nonempty Windows stderr."
+}
