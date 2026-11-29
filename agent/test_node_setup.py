@@ -187,6 +187,15 @@ class NodeSetupTests(unittest.TestCase):
         for invalid in (roots * 2, [{**roots[0], "writable": 1}], [{**roots[0], "path": "/data\nsecret"}]):
             with self.subTest(roots=invalid), self.assertRaises(ValueError): self.plan(authorized_roots=invalid)
 
+    def test_requested_root_aliases_are_usable_by_destination_file_tools(self):
+        for alias in ("data", "dataset_2-archive", "a" * 48):
+            with self.subTest(alias=alias):
+                result = self.plan(authorized_roots=[{"alias": alias, "path": "/srv/data", "writable": True}])
+                self.assertEqual(result["plan"]["requested_owner_configuration"]["authorized_roots"][0]["alias"], alias)
+        for alias in ("Data", "2data", "data.archive", "a" * 49):
+            with self.subTest(alias=alias), self.assertRaises(ValueError):
+                self.plan(authorized_roots=[{"alias": alias, "path": "/srv/data", "writable": True}])
+
     def test_invalid_trust_or_origin_connection_is_refused_by_dry_plan(self):
         before = self.files(self.base)
         for changes in ({"expected_fingerprint": "SHA256:wrong"}, {"endpoint_index": True},
