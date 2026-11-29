@@ -13,15 +13,19 @@ import sys
 import time
 
 
+def _signal_pending(children, action):
+    for child in children:
+        try:
+            if child.poll() is None:
+                getattr(child, action)()
+        except OSError:
+            pass  # A process may exit concurrently; collection still must succeed.
+
+
 def _cleanup(children):
     pending = list(children)
     for action in ('terminate', 'kill'):
-        for child in pending:
-            try:
-                if child.poll() is None:
-                    getattr(child, action)()
-            except OSError:
-                pass  # A process may exit concurrently; collection still must succeed.
+        _signal_pending(pending, action)
         deadline = time.monotonic() + 2.0
         remaining = []
         for child in pending:
@@ -34,6 +38,20 @@ def _cleanup(children):
         if not pending:
             return
     raise RuntimeError('Original benchmark child cleanup is unconfirmed.')
+
+
+def _decode_report(part, output, errors, code):
+    if code != 0 or errors:
+        raise RuntimeError(f'Original benchmark child {part} failed: exit {code}; '
+                           f'stderr={errors[-1024:]!r}')
+    lines = output.decode('utf-8').splitlines()
+    if len(lines) != 1:
+        raise ValueError('Expected one benchmark JSON line per child.')
+    report = json.loads(lines[0])
+    if (not isinstance(report, dict) or len(report.get('parts', [])) != 1
+            or report['parts'][0].get('index') != part):
+        raise ValueError('Child report does not match its benchmark part.')
+    return report
 
 
 def run_parallel(program, data, expected_sha256, timeout=120.0):
@@ -59,22 +77,14 @@ def run_parallel(program, data, expected_sha256, timeout=120.0):
             output, errors = child.communicate(timeout=max(.001, deadline - time.monotonic()))
             code = child.wait(timeout=max(.001, deadline - time.monotonic()))
             pending.remove(child)
-            if code != 0 or errors:
-                raise RuntimeError(f'Original benchmark child {part} failed: exit {code}; '
-                                   f'stderr={errors[-1024:]!r}')
-            lines = output.decode('utf-8').splitlines()
-            if len(lines) != 1:
-                raise ValueError('Expected one benchmark JSON line per child.')
-            report = json.loads(lines[0])
-            if (not isinstance(report, dict) or len(report.get('parts', [])) != 1
-                    or report['parts'][0].get('index') != part):
-                raise ValueError('Child report does not match its benchmark part.')
-            reports.append(report)
-        return dict(parallel_local=True, children=reports,
-                    parent_cpu_s=time.process_time() - cpu_began,
-                    parent_envelope_wall_s=time.perf_counter() - began,
-                    children_launch_span_s=launch_span,
-                    python=reports[0]['python'], platform=reports[0]['platform'])
+            reports.append(_decode_report(part, output, errors, code))
+        return {
+            'parallel_local': True, 'children': reports,
+            'parent_cpu_s': time.process_time() - cpu_began,
+            'parent_envelope_wall_s': time.perf_counter() - began,
+            'children_launch_span_s': launch_span,
+            'python': reports[0]['python'], 'platform': reports[0]['platform'],
+        }
     except BaseException as error:
         try:
             _cleanup(pending)
