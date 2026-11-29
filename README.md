@@ -148,7 +148,7 @@ Prerequisites: a supported Windows or Linux system, Python 3.10 or newer, OpenSS
 
 3. On each destination, use its environment's Python interpreter to run `python agent/jobs.py init`, then prepare and start its worker as described in [authorized jobs](docs/lavori-mcp.md). Choose the access policy locally. Start with `ask` and enable general execution only when you intend to grant that capability.
 4. Configure your MCP client to launch the absolute path of the environment's Python interpreter with `-B` followed by the absolute path of `agent/server.py`, using the `stdio` transport. This prevents bytecode caches from changing a verified Core source release. See [MCP setup](docs/agent-mcp.md) for the required environment and SSH configuration.
-5. Run `agent/check.py` with the same interpreter to validate node discovery and status. For a boot-managed Linux receiver or a desktop-independent controller, follow the separate [Core service](docs/core-service.md) and [controller identity](docs/controller-identity.md) guides.
+5. Run `python -B agent/check.py` with the same interpreter to validate node discovery and status without writing bytecode caches in the source release. For a boot-managed Linux receiver or a desktop-independent controller, follow the separate [Core service](docs/core-service.md) and [controller identity](docs/controller-identity.md) guides.
 
 The [installed three-node runtime report](docs/collaudo-core27-installato.md) records the Core27 rollout, fresh MCP clients and native execution checks, with the remaining acceptance work stated separately.
 
