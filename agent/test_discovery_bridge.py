@@ -5,13 +5,14 @@
 
 from copy import deepcopy
 from contextlib import closing
+import base64
 import json
-import io
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import threading
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -261,27 +262,143 @@ class DiscoveryBridgeTests(unittest.TestCase):
             runner.assert_not_called()
 
     def test_cli_capture_is_bounded_and_timeout_kills_original(self):
-        for content, code in ((b'public-json', 0), (b'x' * (bridge.MAX_OUTPUT + 1), 0),
-                              (b'error', 1)):
-            with self.subTest(code=code, size=len(content)):
-                process = Mock(stdout=io.BytesIO(content), returncode=code)
-                with patch.object(bridge.subprocess, 'Popen', return_value=process) as spawn:
-                    if code or len(content) > bridge.MAX_OUTPUT:
-                        error = subprocess.CalledProcessError if code else ValueError
-                        with self.assertRaises(error):
-                            bridge._run_cli(['trusted-cli', 'peers'], timeout=.1)
-                    else:
-                        self.assertEqual(bridge._run_cli(['trusted-cli', 'peers'], timeout=.1), content)
-                spawn.assert_called_once_with(['trusted-cli', 'peers'], stdin=subprocess.DEVNULL,
-                                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                process.kill.assert_not_called()
-        process = Mock(stdout=io.BytesIO(b''), returncode=-9)
-        process.wait.side_effect = [subprocess.TimeoutExpired('fake', .1), -9]
-        with patch.object(bridge.subprocess, 'Popen', return_value=process):
-            with self.assertRaises(subprocess.TimeoutExpired):
-                bridge._run_cli(['trusted-cli'], timeout=.1)
-        process.kill.assert_called_once_with()
-        self.assertEqual(process.wait.call_count, 2)
+        cases = [('print("public-json",end="")', None),
+                 ('import sys;sys.stdout.write("x"*' + str(bridge.MAX_OUTPUT + 1) + ')', ValueError),
+                 ('raise SystemExit(7)', subprocess.CalledProcessError),
+                 ('import time;time.sleep(60)', subprocess.TimeoutExpired)]
+        for script, error in cases:
+            with self.subTest(error=error):
+                command = [sys.executable, '-I', '-B', '-c', script]
+                if error is not None:
+                    with self.assertRaises(error):
+                        bridge._run_cli(command, timeout=.15 if error is subprocess.TimeoutExpired else 3)
+                else:
+                    self.assertEqual(bridge._run_cli(command, timeout=3), b'public-json')
+
+    def assert_process_gone(self, pid):
+        if sys.platform == 'win32':
+            import pywintypes
+            import win32api
+            import win32con
+            import win32event
+            try:
+                handle = win32api.OpenProcess(win32con.SYNCHRONIZE, False, pid)
+            except pywintypes.error as error:
+                self.assertEqual(error.winerror, 87)
+            else:
+                try:
+                    self.assertEqual(win32event.WaitForSingleObject(handle, 0), win32event.WAIT_OBJECT_0)
+                finally:
+                    handle.Close()
+        else:
+            self.assertFalse(Path(f'/proc/{pid}').exists(), 'Owned descendant was not reaped.')
+
+    def descendant_case(self, detached):
+        for repetition in range(2):
+            marker = self.root / f'child-{detached}-{repetition}.json'
+            child = ('import os,time;from pathlib import Path;'
+                     f'Path({str(marker)!r}).write_text(str(os.getpid()));time.sleep(60)')
+            provider = ('import subprocess,sys,time;from pathlib import Path;'
+                        f'p=subprocess.Popen([sys.executable,"-I","-B","-c",{child!r}],'
+                        f'start_new_session={detached!r});'
+                        f'marker=Path({str(marker)!r});'
+                        '\nwhile not marker.exists():time.sleep(.005)\n'
+                        f'print({json.dumps(self.document)!r},flush=True)')
+            output = bridge._run_cli([sys.executable, '-I', '-B', '-c', provider], timeout=3)
+            self.assertEqual(json.loads(output), self.document)
+            self.assert_process_gone(int(marker.read_text()))
+            self.assertFalse(any(thread.name == 'local-cli-output' for thread in threading.enumerate()))
+
+    def test_early_provider_exit_cleans_stdout_inheriting_descendant(self):
+        self.descendant_case(detached=False)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux detached descendant ownership')
+    def test_early_provider_exit_cleans_setsid_descendant(self):
+        self.descendant_case(detached=True)
+
+    def test_missing_cleanup_receipt_fences_only_future_metadata_captures(self):
+        local = bridge.local_process
+        with patch.object(local, '_uncertain', threading.Event()), \
+                patch.object(local, '_uncertain_owner', None), \
+                patch.object(local.subprocess, 'Popen', return_value=Mock(returncode=0)) as spawn:
+            try:
+                for _ in range(2):
+                    with self.assertRaises(local.CleanupUnconfirmed):
+                        bridge._run_cli(['fabricated-provider'], timeout=.1)
+                spawn.assert_called_once()
+                self.assertIsNotNone(local._uncertain_owner)
+                self.assertFalse(local._uncertain_owner[1].closed)
+            finally:
+                if local._uncertain_owner is not None:
+                    local._uncertain_owner[1].close()
+
+    def test_late_cleaned_receipt_reconciles_original_without_reexecuting_it(self):
+        local = bridge.local_process
+        original = Mock(returncode=None)
+        original.wait.side_effect = subprocess.TimeoutExpired('original guardian', .1)
+        with patch.object(local, '_uncertain', threading.Event()), \
+                patch.object(local, '_uncertain_owner', None):
+            try:
+                with patch.object(local.subprocess, 'Popen', return_value=original) as first:
+                    with self.assertRaises(local.CleanupUnconfirmed):
+                        bridge._run_cli(['old-command-must-not-run'], timeout=.1)
+                    first.assert_called_once()
+                owner, report, maximum = local._uncertain_owner
+                self.assertIs(owner, original)
+                self.assertEqual(maximum, bridge.MAX_OUTPUT)
+                report.seek(0)
+                report.write(json.dumps(dict(cleaned=True, code=7, timed_out=False, overflow=False,
+                                            capture_error=None, output=base64.b64encode(b'old').decode())).encode())
+                report.truncate()
+                original.returncode = 0
+                original.poll.return_value = 0
+                real_popen = local.subprocess.Popen
+                with patch.object(local.subprocess, 'Popen', wraps=real_popen) as next_launch:
+                    value = bridge._run_cli([sys.executable, '-I', '-B', '-c', 'print("fresh",end="")'], timeout=3)
+                    next_launch.assert_called_once()
+                self.assertEqual(value, b'fresh')
+                original.wait.assert_called_once()
+                original.poll.assert_called_once()
+                self.assertTrue(report.closed)
+                self.assertFalse(local._uncertain.is_set())
+                self.assertIsNone(local._uncertain_owner)
+            finally:
+                if local._uncertain_owner is not None:
+                    local._uncertain_owner[1].close()
+
+    def test_missing_executable_then_success_does_not_fence_metadata(self):
+        local = bridge.local_process
+        missing = str(self.root / 'removed-between-discovery-and-exec')
+        expected = local.LocalCaptureError if sys.platform != 'win32' else subprocess.CalledProcessError
+        with self.assertRaises(expected) as failure:
+            bridge._run_cli([missing], timeout=3)
+        if isinstance(failure.exception, local.LocalCaptureError):
+            self.assertEqual(failure.exception.kind, 'launch_error')
+            self.assertIsNone(failure.exception.exit_code)
+        self.assertFalse(local._uncertain.is_set())
+        self.assertEqual(bridge._run_cli([sys.executable, '-I', '-B', '-c', 'print("ready",end="")'], timeout=3),
+                         b'ready')
+
+    def test_reader_failure_with_confirmed_cleanup_has_typed_failure_receipt(self):
+        local = bridge.local_process
+        stream = Mock()
+        stream.__enter__ = Mock(return_value=stream)
+        stream.__exit__ = Mock(side_effect=lambda *_: setattr(stream, 'closed', True))
+        stream.read.side_effect = OSError('fabricated read failure')
+        process = Mock(stdout=stream, returncode=0)
+        specification = dict(argv=['not executed'], timeout=3, maximum=100)
+        with patch.object(local.sys, 'platform', 'linux'), \
+                patch.object(local, '_linux_prepare'), \
+                patch.object(local, '_start_provider', return_value=process), \
+                patch.object(local, '_observe', return_value=False), \
+                patch.object(local, '_linux_cleanup') as cleaned, \
+                patch.object(local.json, 'load', return_value=specification):
+            receipt = local._guardian(os.getpid())
+        cleaned.assert_called_once()
+        self.assertTrue(receipt['cleaned'])
+        self.assertEqual(receipt['code'], 0)
+        self.assertEqual(receipt['capture_error'], 'capture_error')
+        self.assertTrue(stream.closed)
 
     def test_actual_python_stdout_json_survives_nonfatal_stderr_warning(self):
         script = ('import sys; '

@@ -42,7 +42,7 @@ class DiscoveryMCPTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(tool.annotations.read_only_hint)
                 self.assertFalse(tool.annotations.destructive_hint)
                 self.assertEqual(tool.input_schema.get("properties", {}), {})
-                self.assertTrue({"execute_process", "list_nodes", "get_node_resources"} <= set(tools))
+                self.assertLessEqual({"execute_process", "list_nodes", "get_node_resources"}, set(tools))
                 reply = await client.call_tool("get_discovery_info", {})
                 self.assertFalse(reply.is_error, reply.content)
                 self.assertEqual(reply.structured_content, expected)

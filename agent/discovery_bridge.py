@@ -21,12 +21,12 @@ import stat
 import subprocess
 import sys
 import tempfile
-from threading import Thread
 import time
 from typing import Literal
 from uuid import UUID, uuid4
 
 import transfer_storage
+import local_process
 
 Status = Literal['available', 'unavailable', 'unsupported', 'invalid']
 LinkState = Literal['not_associated', 'associated_unlinked', 'linked', 'ambiguous']
@@ -186,29 +186,7 @@ def _backup(source, target, deadline):
 
 def _run_cli(command, *, timeout):
     """Capture at most MAX_OUTPUT+1 bytes; never invoke shell or contact peers."""
-    output = bytearray()
-    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL)
-    def read_output():
-        with process.stdout as stream:
-            output.extend(stream.read(MAX_OUTPUT + 1))
-    reader = Thread(target=read_output, daemon=True)
-    reader.start()
-    try:
-        process.wait(timeout=timeout)
-    except BaseException:
-        process.kill()
-        process.wait(timeout=1)
-        raise
-    finally:
-        reader.join(timeout=1)
-    if reader.is_alive():
-        raise TimeoutError('Discovery output collection was not confirmed.')
-    if process.returncode:
-        raise subprocess.CalledProcessError(process.returncode, command)
-    if len(output) > MAX_OUTPUT:
-        raise ValueError('Discovery CLI exceeded its output bound.')
-    return bytes(output)
+    return local_process.capture(command, timeout=timeout, max_output=MAX_OUTPUT)
 
 
 def _package_version(command, runner, deadline):
@@ -252,7 +230,7 @@ def inspect_discovery(registry, *, source=None, installation=None, runner=None, 
             result = parse_peers(payload, registry)
             result['discovery_package_version'] = version
             return result
-    except (OSError, sqlite3.Error, subprocess.SubprocessError, TimeoutError):
+    except (OSError, sqlite3.Error, subprocess.SubprocessError):
         return _result(registry, 'unavailable', reason='inspection_failed')
     except (ValueError, TypeError, AttributeError):
         return _result(registry, 'invalid', reason='invalid_local_inspection')

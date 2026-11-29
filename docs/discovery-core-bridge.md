@@ -80,6 +80,21 @@ Un errore del provider produce uno stato strutturato; non blocca gli altri
 strumenti Core. Diagnostiche private, certificati e digest dei token non vengono
 restituiti agli agenti.
 
+Ogni comando del provider ha un guardian dedicato. Su Linux il guardian adotta
+e raccoglie anche i discendenti che cambiano sessione; su Windows assegna il
+launcher al proprio Job Object prima di consegnargli gli argomenti. Il processo
+MCP resta esterno a questo controllo del ciclo di vita. Il risultato viene
+pubblicato dopo la pulizia dell'albero posseduto e la chiusura del suo reader.
+Non vengono aggiunti limiti ai programmi eseguiti dall'agente.
+
+Il timeout del comando prevede fino a tre secondi ulteriori per la pulizia e
+due per avvio e resoconto del guardian. Una ricevuta tardiva viene riconciliata
+dagli handle originali alla richiesta successiva, senza rieseguire il vecchio
+comando. Senza prova della pulizia vengono sospesi solo altri avvii di questo
+lettore metadata. Il SIGKILL esterno del guardian Linux può impedire tale prova:
+questo incremento non configura nuovi cgroup o policy OS e non promette quel
+contenimento più forte.
+
 I test usano database e CLI di prova in directory Core private. Verificano copie
 con WAL, stato mancante, schema futuro, campi aggiuntivi, identità duplicate,
 collegamenti preesistenti e mancata modifica del database originale. Il client
