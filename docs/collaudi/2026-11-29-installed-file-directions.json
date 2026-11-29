@@ -1,0 +1,369 @@
+{
+  "aggregate_logical_payload_bytes": 402654726,
+  "block_bytes": 4194304,
+  "checks": {
+    "Core_generation_unchanged": true,
+    "file_policy_and_only_QA_grant_preserved": true,
+    "full270_source_exact_no_cache": true,
+    "full_general_maxjobs1_preserved": true,
+    "other_copy_binding_runtime_policies_unchanged_disabled": true,
+    "saved_SDK_args_preserved": true
+  },
+  "client_tools": 39,
+  "date": "2026-11-29",
+  "directions": [
+    {
+      "advance_blocks_checked": 17,
+      "advance_calls": 18,
+      "block_count": 17,
+      "bytes": 67109121,
+      "cleanup_confirmed": true,
+      "commit_exit_code": 0,
+      "commit_job_id": "bdb5033b-3a9b-4afe-ac91-5fe8d50b32b1",
+      "continuation_api_reported_copied_bytes": 0,
+      "destination": "windows",
+      "endpoint_reserved_bytes_after_cleanup": 0,
+      "endpoint_staging_cleaned": true,
+      "export_id": "9816175e-1168-51e5-aa68-2b6ab46fd4e2",
+      "import_id": "27257ae3-1f58-5845-8601-1b4f65a2a87a",
+      "independent_destination_OS_hash_verified": true,
+      "manifest_sha256": "adcb84855af44e81f6e4d6f6f2852788720fe7c647a0017be037a73872129d38",
+      "prepare_exit_code": 0,
+      "prepare_job_id": "d8ea5321-5307-4a0d-a22b-1a5b3499d147",
+      "publication_receipt_verified": true,
+      "sha256": "cdf3e11c488bce85b499994064a1e16cc97216aff2f4e88f2e577385122d7910",
+      "source": "ubuntu",
+      "transfer_id": "4443483d-43df-4ca6-93c0-6f2fe6adc959"
+    },
+    {
+      "advance_blocks_checked": 17,
+      "advance_calls": 18,
+      "block_count": 17,
+      "bytes": 67109121,
+      "cleanup_confirmed": true,
+      "commit_exit_code": 0,
+      "commit_job_id": "ada89b98-611e-41fb-ac8a-118f10f116d2",
+      "continuation_api_reported_copied_bytes": 67109121,
+      "destination": "ubuntu",
+      "endpoint_reserved_bytes_after_cleanup": 0,
+      "endpoint_staging_cleaned": true,
+      "export_id": "6e66e3da-fe6f-5364-a816-3819679db823",
+      "import_id": "2543825c-e6db-50d6-b344-8afb2fc71b7b",
+      "independent_destination_OS_hash_verified": true,
+      "manifest_sha256": "6c9707566220440ac7a84249005e31b16757ebc66b1223a9e59f95eacaa2c888",
+      "prepare_exit_code": 0,
+      "prepare_job_id": "0a25cba1-ae43-482c-9907-35c7f3d5a35e",
+      "publication_receipt_verified": true,
+      "sha256": "04cc9688c697de6e086b7f6cd2352dc948cfa029a93f506ee9bc5195f6e95451",
+      "source": "windows",
+      "transfer_id": "f37b72bb-59f6-43dd-992f-26f6ac589587"
+    },
+    {
+      "advance_blocks_checked": 17,
+      "advance_calls": 19,
+      "block_count": 17,
+      "bytes": 67109121,
+      "cleanup_confirmed": true,
+      "commit_exit_code": 0,
+      "commit_job_id": "c5c22d85-8549-488e-bacb-7b629210ea85",
+      "continuation_api_reported_copied_bytes": 67109121,
+      "destination": "kali",
+      "endpoint_reserved_bytes_after_cleanup": 0,
+      "endpoint_staging_cleaned": true,
+      "export_id": "d6378046-5746-5dce-ae5b-6bd5434bf7df",
+      "import_id": "7e5749fb-4273-5d41-bdfb-ed445f7b890b",
+      "independent_destination_OS_hash_verified": true,
+      "manifest_sha256": "f9121eb99ddc8bf42edaa07740f430af9267340fbd8eaef879b958271e65ab40",
+      "prepare_exit_code": 0,
+      "prepare_job_id": "d0f05ac1-8959-4839-864d-07bbbee73eaf",
+      "publication_receipt_verified": true,
+      "sha256": "cdf3e11c488bce85b499994064a1e16cc97216aff2f4e88f2e577385122d7910",
+      "source": "ubuntu",
+      "transfer_id": "43e23158-f2ed-4a5b-87c8-f25e68a85f6c"
+    },
+    {
+      "advance_blocks_checked": 17,
+      "advance_calls": 18,
+      "block_count": 17,
+      "bytes": 67109121,
+      "cleanup_confirmed": true,
+      "commit_exit_code": 0,
+      "commit_job_id": "c2b7d025-4599-42de-ad3a-e81224b769f3",
+      "continuation_api_reported_copied_bytes": 67109121,
+      "destination": "ubuntu",
+      "endpoint_reserved_bytes_after_cleanup": 0,
+      "endpoint_staging_cleaned": true,
+      "export_id": "1a13f250-6458-5504-9ce3-d3882dc1c74b",
+      "import_id": "ae500d6a-59b5-50af-abe8-3598d67cb3a8",
+      "independent_destination_OS_hash_verified": true,
+      "manifest_sha256": "0cd901f260f130b5c53d648153dc6fc82d320ef84925a0ff7c3037a25b87da2c",
+      "prepare_exit_code": 0,
+      "prepare_job_id": "2f6fe423-1b29-4884-b321-6c9584c2b7af",
+      "publication_receipt_verified": true,
+      "sha256": "dd54f449e81b9736c56d408495cbde18e8b1ab89a0539126622c5a0b7f042472",
+      "source": "kali",
+      "transfer_id": "833a485f-892a-465b-b321-aea4d568d450"
+    },
+    {
+      "advance_blocks_checked": 17,
+      "advance_calls": 18,
+      "block_count": 17,
+      "bytes": 67109121,
+      "cleanup_confirmed": true,
+      "commit_exit_code": 0,
+      "commit_job_id": "58bccbc6-f194-4c45-a346-a9617ab81cf7",
+      "continuation_api_reported_copied_bytes": 67109121,
+      "destination": "kali",
+      "endpoint_reserved_bytes_after_cleanup": 0,
+      "endpoint_staging_cleaned": true,
+      "export_id": "a28c27b0-8845-515e-9cdf-c47e42c1407f",
+      "import_id": "6dcd60a8-26a1-5b20-9280-9426e536856d",
+      "independent_destination_OS_hash_verified": true,
+      "manifest_sha256": "e33b5a084875f4ca171492709cd383fb69d9477c0bfeabd917ccd3832437a076",
+      "prepare_exit_code": 0,
+      "prepare_job_id": "e70cdb05-776c-41ad-92bf-2959b2add894",
+      "publication_receipt_verified": true,
+      "sha256": "04cc9688c697de6e086b7f6cd2352dc948cfa029a93f506ee9bc5195f6e95451",
+      "source": "windows",
+      "transfer_id": "612f6a74-f587-4a3a-a0e2-b8aeee92fa8c"
+    },
+    {
+      "advance_blocks_checked": 17,
+      "advance_calls": 18,
+      "block_count": 17,
+      "bytes": 67109121,
+      "cleanup_confirmed": true,
+      "commit_exit_code": 0,
+      "commit_job_id": "903ba68b-d7c5-4711-bf1b-a1b9ff200c8d",
+      "continuation_api_reported_copied_bytes": 67109121,
+      "destination": "windows",
+      "endpoint_reserved_bytes_after_cleanup": 0,
+      "endpoint_staging_cleaned": true,
+      "export_id": "70bf5112-18eb-5702-a04a-9cbb94d5a1c3",
+      "import_id": "76a459f9-589c-595e-839e-011c19cf4a3e",
+      "independent_destination_OS_hash_verified": true,
+      "manifest_sha256": "3e42d71f9941507aac930869f2877c7c19d2d756903390b40d691f0bde44f0f7",
+      "prepare_exit_code": 0,
+      "prepare_job_id": "b7ac010e-3c5a-4281-b713-c3b6d7a05dd0",
+      "publication_receipt_verified": true,
+      "sha256": "dd54f449e81b9736c56d408495cbde18e8b1ab89a0539126622c5a0b7f042472",
+      "source": "kali",
+      "transfer_id": "921ac9e9-a318-4b66-9869-a55968dc226a"
+    }
+  ],
+  "explicit_resume": {
+    "client_sessions_distinct": true,
+    "duplicate_Start_calls": 0,
+    "new_commit_job": "bdb5033b-3a9b-4afe-ac91-5fe8d50b32b1",
+    "original_failed_commit_job": "fe820f5b-4de4-42fb-a0a9-13c6467fd630",
+    "original_failure_history_unchanged": true,
+    "resume_api_copied_bytes": 0,
+    "resume_calls": 1,
+    "retained_verified_blocks": 17,
+    "retained_verified_bytes": 67109121,
+    "transfer_id": "4443483d-43df-4ca6-93c0-6f2fe6adc959"
+  },
+  "file_bytes_each": 67109121,
+  "format": "vincula-installed-six-direction-file-acceptance",
+  "helper_count": 27,
+  "installed_source_commit": "6badd90694c6820993fe849699fcffa0184f8f15",
+  "limits": [
+    "Synchronous bounded advancement with preauthorized full access; no autonomous I/O controller was enabled.",
+    "The Windows production lock ACL repair was an explicit owner operation; the new-creation product fix was qualified separately in temporary objects.",
+    "The original publication failure remains recorded; twelve successful file jobs plus that historical failed commit are distinct.",
+    "This receipt does not qualify Stop from Windows during active copying, cross-origin explicit resume after that Stop, throughput, hard resource caps, network loss or OS reboot.",
+    "QA source/final files, grants and endpoint policy were intentionally retained for subsequent accepted tests; only endpoint staging and reservations were cleaned.",
+    "Payload counts are application-level bytes, not measured TCP/network traffic."
+  ],
+  "original_client_exit": 0,
+  "owner_changes": {
+    "OS_service_task_or_GUI_restart": false,
+    "copy_metadata_binding_IO_policies_still_disabled": true,
+    "installed_helper_bytes_changed": false,
+    "large_file_endpoint_policy_enabled": true,
+    "scoped_QA_file_grants_retained": true,
+    "windows_existing_lock_DACL_objects_repaired": 2,
+    "worker_generation_changed": false
+  },
+  "private_evidence": [
+    {
+      "bytes": 46,
+      "file": "continuation.exit.json",
+      "sha256": "6d4430f3d4d833affe03aa730bcc69ed32927457aba91f4e8405c59b097ea0c3"
+    },
+    {
+      "bytes": 188,
+      "file": "continuation.intent.json",
+      "sha256": "aba702bdc9ab765cb02f9c3e9f886e5683b25559ddafe09a5ffc74c6f025a1c8"
+    },
+    {
+      "bytes": 1399,
+      "file": "continuation.stdout.private",
+      "sha256": "99eb56127e00497a79666729b4027f12e83a9eb133c8f4e35c5afbf94d31af38"
+    },
+    {
+      "bytes": 6130,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/result.json",
+      "sha256": "b96793c80fedc65f9dad78d5d0e076e8bf38732ea1672b68d74e3f95ed59179f"
+    },
+    {
+      "bytes": 4523,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/00-pre-resume.json",
+      "sha256": "0cb6b61c1df74c113e7bdc6be72d0ce79a853d69ee03cf3ad9e46d396a6ebef4"
+    },
+    {
+      "bytes": 4527,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/00-resume-once.json",
+      "sha256": "2de15c0027703918c1407d3c74a6e4f5e86fe4024a95acca71e244aa3829ccb3"
+    },
+    {
+      "bytes": 1051,
+      "file": "windows.lock-acl-live-v2.receipt.json",
+      "sha256": "8326d349cc062fdaea4c3c32b998cef38783a0a0bbc7114cf4de24811699ce24"
+    },
+    {
+      "bytes": 2574,
+      "file": "kali.final-audit.receipt.json",
+      "sha256": "9e8812c9f064542f63d81fbef34edeb2c0f2f0d5b962492ffc67792bcced7640"
+    },
+    {
+      "bytes": 177,
+      "file": "kali.final-audit.intent.json",
+      "sha256": "b172b08ddd2899ce2e620f8e5dd1e1471ac4d66010aaf6281ff65cf074560ec0"
+    },
+    {
+      "bytes": 1785,
+      "file": "kali.final-audit.stdout.private",
+      "sha256": "02d67b8b10706eb4f568c3475ee7d5c1c6462e58ba7f42ea22116e2e8047464a"
+    },
+    {
+      "bytes": 2578,
+      "file": "ubuntu.final-audit.receipt.json",
+      "sha256": "d3058de0b609452c0ad33f2ef05bd3ce45b6a729bf467d21ed600b39a150483d"
+    },
+    {
+      "bytes": 177,
+      "file": "ubuntu.final-audit.intent.json",
+      "sha256": "318b90bdbdfffca7ea4f253c1c34300c2c24970e948adb846d6edfdd8ee14fe1"
+    },
+    {
+      "bytes": 1787,
+      "file": "ubuntu.final-audit.stdout.private",
+      "sha256": "1949c7c9ace66c998510ec7f1882ca18ff2379b709c7e8cfa2a204fb2fb9af72"
+    },
+    {
+      "bytes": 2793,
+      "file": "windows.final-audit.receipt.json",
+      "sha256": "2418346923b1a2f361d30424a36c002450e0692ed8696522b364fe2cf4f4fb64"
+    },
+    {
+      "bytes": 177,
+      "file": "windows.final-audit.intent.json",
+      "sha256": "1b594783eb0f2bc194cd439505e63958ae331c9c97c4deb4b5d1a9ae1f3a25cb"
+    },
+    {
+      "bytes": 1920,
+      "file": "windows.final-audit.stdout.private",
+      "sha256": "05bff4e6bca716c45897cb3a75dcf5baf73a880a5860095b471c28649433eb81"
+    },
+    {
+      "bytes": 4950,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/00-cleanup.json",
+      "sha256": "0544c1641de45254ff90ecada8705f234095b3d573dd98c4e44c13f55b225523"
+    },
+    {
+      "bytes": 1177,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/00-native-result.json",
+      "sha256": "7e54da842df145b928b8ca950904a2de0415f6f1c4a3f794566603faef6768c5"
+    },
+    {
+      "bytes": 126,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/00-native-original.json",
+      "sha256": "c683163de48abd0b3215f12143524d8e72612451def007ee3a1cf34457c105d3"
+    },
+    {
+      "bytes": 4956,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/01-cleanup.json",
+      "sha256": "6d17bbe99fc0bf3da88840d4e2b0a722005305255eccf0cc53f8dc85a287daa8"
+    },
+    {
+      "bytes": 526,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/01-native-result.json",
+      "sha256": "b0a29a347304c20e518e9df660224c87f7d973b1c00715b1eef62eecab05cbec"
+    },
+    {
+      "bytes": 126,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/01-native-original.json",
+      "sha256": "01d179379788823275e866094f239bc979c6e37099aaa2026bfa41cd539c0298"
+    },
+    {
+      "bytes": 4938,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/02-cleanup.json",
+      "sha256": "cff8fbb3e09cc07904532dff899a2f65832acfc9342077b52f48b0cf749d908d"
+    },
+    {
+      "bytes": 515,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/02-native-result.json",
+      "sha256": "838ee856f9b17589bd2f57b706cfb95e3e09a844a4aba94b76f0e5c26e949a95"
+    },
+    {
+      "bytes": 126,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/02-native-original.json",
+      "sha256": "99fb20093d0b7c34a1895b9c64073f45eae0c9a5b6806334eace2972f795231d"
+    },
+    {
+      "bytes": 4928,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/03-cleanup.json",
+      "sha256": "660ffe950fcff7e356d929b5f74e0a77d3bac826ff436f83a6ece75aac388a01"
+    },
+    {
+      "bytes": 523,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/03-native-result.json",
+      "sha256": "eb90b6cab99e23f314ddb39bbfb3ce7c840d1a4155645680cc60b521b3d173f7"
+    },
+    {
+      "bytes": 126,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/03-native-original.json",
+      "sha256": "3a94425c5a5fb0708f4b7ddf696506bec19af13fa978064ba25afda68f715b08"
+    },
+    {
+      "bytes": 4950,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/04-cleanup.json",
+      "sha256": "5839a302b5c7ac3378efd38fc9b1486d5d97777160dcb0648a399354a68819cb"
+    },
+    {
+      "bytes": 516,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/04-native-result.json",
+      "sha256": "0251a5aa26fefee3e848e17c6aef7599bb24cdcdd9a786b8d3066ddfb699cdc4"
+    },
+    {
+      "bytes": 126,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/04-native-original.json",
+      "sha256": "ce90e5c90d93ee2a82c40a19e836d44872f36d17bb893df84db5b79f902a5e72"
+    },
+    {
+      "bytes": 4928,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/05-cleanup.json",
+      "sha256": "ea36121c9ee66eedb87d9ccbaa0505d3c1519b30bc1b9e4840406ab8579243bd"
+    },
+    {
+      "bytes": 1175,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/05-native-result.json",
+      "sha256": "d1d5025c7531bd81ad399bb4cf8ebccf6726c73cdb2cd47f420f1b88d22402e7"
+    },
+    {
+      "bytes": 126,
+      "file": "continuation-759a658b39da41e6885d2cd5fdaf3ee5/05-native-original.json",
+      "sha256": "7e8e5c6247ad23e1f1a77b7e9bb09f332acfb372da627957e559ac8dc7e86b3a"
+    }
+  ],
+  "source_file_count_with_manifest": 270,
+  "status": "passed",
+  "supervised_file_jobs": {
+    "all_cleanup_confirmed": true,
+    "retained_original_failed_exit1": 1,
+    "successful_exit0": 12,
+    "total": 13
+  },
+  "version": 1
+}

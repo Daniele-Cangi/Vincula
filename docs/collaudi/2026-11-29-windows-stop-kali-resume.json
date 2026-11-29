@@ -1,0 +1,272 @@
+{
+  "calls": {
+    "Kali_resume": 1,
+    "Start": 1,
+    "Windows_Stop": 1,
+    "advance_max_blocks": 1,
+    "automatic_retries": 0
+  },
+  "collector_note": "An initial preflight stopped before Start because it imposed the previous test worker generation. Ubuntu had a new genuine lifecycle with the same durable state. With parent approval, the read-only collector now pins two fresh observations of the current generation; it also closes its SQLite connection explicitly. No Start/Stop/resume occurred in the rejected preflight.",
+  "date": "2026-11-29",
+  "directions": {
+    "authority": "ubuntu",
+    "destination": "kali",
+    "resume_client": "fresh saved Kali SDK",
+    "source": "ubuntu",
+    "stop_client": "Windows real worker SDK"
+  },
+  "explicit_resume": {
+    "checked_blocks": 17,
+    "commit_exit_code": 0,
+    "endpoint_staging_and_reservation_cleanup_confirmed": true,
+    "final_bytes": 67109121,
+    "fresh_saved_Kali_SDK_tools": 39,
+    "independent_destination_OS_sha256": "cdf3e11c488bce85b499994064a1e16cc97216aff2f4e88f2e577385122d7910",
+    "new_commit_job_id": "fa0c0568-4730-4595-b826-f75209db59ff",
+    "publication_receipt_verified": true,
+    "remaining_api_copied_bytes": 54526209,
+    "resume_calls": 1,
+    "retained_prefix_copied_bytes": 0,
+    "source_prepare_job_preserved": true,
+    "start_calls": 0,
+    "stop_calls": 0
+  },
+  "format": "vincula-windows-stop-kali-explicit-resume",
+  "handle": {
+    "authority_node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+    "transfer_id": "b16bdcac-7c7f-4a1d-ad52-74dc4a6a59d3"
+  },
+  "helper_count": 27,
+  "installed_source_commit": "6badd90694c6820993fe849699fcffa0184f8f15",
+  "limits": [
+    "Stop fences epochs and blocks old requests from committing; this does not certify that all network delivery ceased immediately.",
+    "The outstanding-client observation and exact stale-epoch response are not packet capture or kernel I/O termination proof.",
+    "The copy uses bounded synchronous advancement, not an autonomous I/O authority or automatic crash failover.",
+    "This is not a throughput/CPU/GPU benchmark, power-loss or network-disconnection test.",
+    "QA source/final files, grants and endpoint policy remain; only authenticated endpoint staging/reservations were cleaned."
+  ],
+  "manifest_sha256": "2b11ebb4fa401fccc0bad026b464d05f2015323eafef0300f4edad6ab7ce7b93",
+  "new_supervised_jobs": [
+    {
+      "exit_code": 0,
+      "job_id": "0cfc8861-1fb5-4f25-a14c-124a5f819ec0",
+      "node": "ubuntu",
+      "single_claim_released": true,
+      "single_launch": true,
+      "worker_generation": "c993249d-221e-420d-83d6-44c9c523c272"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "b9a3475b-0b4d-4da6-8b3c-f10dab36ae1f",
+      "node": "windows",
+      "single_claim_released": true,
+      "single_launch": true,
+      "worker_generation": "0f819ee4-0178-4e84-97a6-62c823b9fb2e"
+    },
+    {
+      "exit_code": 0,
+      "job_id": "fa0c0568-4730-4595-b826-f75209db59ff",
+      "node": "kali",
+      "single_claim_released": true,
+      "single_launch": true,
+      "worker_generation": "b5b57ef1-0368-43b9-ba37-0cb37ee9f60c"
+    }
+  ],
+  "private_evidence": [
+    {
+      "bytes": 11720,
+      "file": "prepared-stop-resume-plan-v2.json",
+      "sha256": "9a4f97efabc65c0168cdead3b3df495526bbd938387daa9221075ee80ec37648"
+    },
+    {
+      "bytes": 5317,
+      "file": "windows_stop_controller.py",
+      "sha256": "db6e816d50c94f168e00cb09b9cf81825686157dd7f3905c30c21368e1afaea4"
+    },
+    {
+      "bytes": 16452,
+      "file": "run_reviewed_stop_resume_v2.py",
+      "sha256": "174d01b5b624531f949051cbe6945b03d4ef1e0a03b583c87f96bf8a853a05af"
+    },
+    {
+      "bytes": 6323,
+      "file": "native_preflight_v2.py",
+      "sha256": "8f854b4d8466c0c37c0fd1f806441e9b045661655b76cdc626da5039d2f949e0"
+    },
+    {
+      "bytes": 6489,
+      "file": "kali_resume.py",
+      "sha256": "f0a6a78791be529b7859d1a3003068169819a7359720fed79fa313118d6c836b"
+    },
+    {
+      "bytes": 136,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/original-stop-driver-exit.json",
+      "sha256": "f44b106b7b8ebe18f40d0ff779cb01346eae97b6844c2d3f9b38c7632d9802f6"
+    },
+    {
+      "bytes": 7061,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/controller.complete-request.json",
+      "sha256": "a6546d206782547f480672267af1a3c479564726fe7b9b55cbd1ddf20e4c5a55"
+    },
+    {
+      "bytes": 172,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/controller.complete-request-sha256.json",
+      "sha256": "9cb25ce69b0700d90fa3a74273b2af9176774eca4bbd738c37c13e7ab3125912"
+    },
+    {
+      "bytes": 14787,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/controller.original-queued.json",
+      "sha256": "a5ec0b8ac381d0933526ee6ed27d6a0d6929cbebbc4e9fa6eb126b640a2a1699"
+    },
+    {
+      "bytes": 15666,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/controller.original-terminal.json",
+      "sha256": "d21cef0df931caf39972dbe6e3d09c6c131dc85cb92ee098589fbeeecb1b06e9"
+    },
+    {
+      "bytes": 8891,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/controller.report-original.json",
+      "sha256": "95aee01e8f1c0f61448f60c2a50464ef77946b8a2fd3ba5fbf9a5c79857d59db"
+    },
+    {
+      "bytes": 5207,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/after-controller-stop.json",
+      "sha256": "b6b3745f38cbaa607da53f02c8b9550d9f1a596b758fe4ab088d53ac1da3685f"
+    },
+    {
+      "bytes": 357,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/active-advance-intervals.json",
+      "sha256": "6a7f364bb851270575fe9f37ab56f2e299b3cf0ca6a56073c55a17774de7e9ea"
+    },
+    {
+      "bytes": 300,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/advance-error.private.json",
+      "sha256": "fd335b6158437dfe27831cf88d2c0d1adc73503a38cfff528cd6a5d3924243f6"
+    },
+    {
+      "bytes": 2589,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/stop-result.json",
+      "sha256": "423b573ace6c088511fb7a33a70a1be10550d0cc9cd7fb3cbc2c1fa34cf906b2"
+    },
+    {
+      "bytes": 317,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/original-kali-resume/intent.json",
+      "sha256": "07019f9c3c4b357d9ca4fe0c9d2d44609a05201091129bba6d95a689ce9ed0ae"
+    },
+    {
+      "bytes": 25,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/original-kali-resume/original-exit.json",
+      "sha256": "3e71ab6bfd80cd68742cb879c79569b3f9f8f166872809415b959c5d3388e66b"
+    },
+    {
+      "bytes": 894,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/original-kali-resume/result.json",
+      "sha256": "65e44618fea9cc39189160fb76dd0bbc36add8dcf1b777a5bbca0fa1c22e3845"
+    },
+    {
+      "bytes": 157,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/original-kali-resume/native-final-hash.json",
+      "sha256": "df0888d85aae5abd50c85495cd126badf9da946332caa2252c9e6258ff3239d1"
+    },
+    {
+      "bytes": 5936,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/original-kali-resume/cleanup.json",
+      "sha256": "87b5f1981dc4b9e202e4cb54506ccfd79f931c934e55177bdfc8ba62410f4a0e"
+    },
+    {
+      "bytes": 379,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/ubuntu.preflight.stdout.private",
+      "sha256": "2a3f000841204a0350646e6cb6ab66981d1080301fe74547019c34c3284633d9"
+    },
+    {
+      "bytes": 796,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/ubuntu.post-audit.receipt.json",
+      "sha256": "4aae9fe2414aeded60adb066287dda193e45a5b0d8e25d4f2e53ad02e3872d2a"
+    },
+    {
+      "bytes": 626,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/ubuntu.post-audit.stdout.private",
+      "sha256": "e817f1684666c7cbeee8347b688fdcf11711261c02137099c56fab60eb09bd8a"
+    },
+    {
+      "bytes": 381,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/windows.preflight.stdout.private",
+      "sha256": "f80336a62cec9bac58096490daa6a76c1b438854e59b5a4f6cfdc54f32f4a744"
+    },
+    {
+      "bytes": 644,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/windows.post-audit.receipt.json",
+      "sha256": "c910ccd0b682055cc84772917080057c1e05f368a010b713d752aad93ee01ff1"
+    },
+    {
+      "bytes": 526,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/windows.post-audit.stdout.private",
+      "sha256": "7ec50e88f26e7c472a4e575dd04618d7927fa448ba6564f33906d21c22531302"
+    },
+    {
+      "bytes": 377,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/kali.preflight.stdout.private",
+      "sha256": "3c945983b726b6784e95f4870025a5bede3789955a0d0701558ba5523834ae08"
+    },
+    {
+      "bytes": 792,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/kali.post-audit.receipt.json",
+      "sha256": "a898c58f9065f3977ff6dce84579ef73aa0b9553f116e8f7b1538e0caa622e75"
+    },
+    {
+      "bytes": 624,
+      "file": "original-stop-run-d72cf945ab794b7bb66a189e8582eb58/kali.post-audit.stdout.private",
+      "sha256": "f368e14d68dfa75bb9777443c5c8e5102e9978f625467cf245e65a63fb30ff82"
+    }
+  ],
+  "scope_preserved": {
+    "OS_GUI_service_task_or_network_restart_performed_by_test": false,
+    "benchmark_overlap": false,
+    "current_lifecycle_stable_between_preflight_and_post_audit": true,
+    "helper_bytes": true,
+    "installed_source270_no_cache": true,
+    "old_Windows_publication_failure_history": true,
+    "policies_and_only_QA_grants": true,
+    "saved_profiles": true,
+    "state_ids": true
+  },
+  "source_files_with_manifest": 270,
+  "status": "passed",
+  "stop_observation": {
+    "epochs_after": {
+      "destination": 2,
+      "source": 2
+    },
+    "epochs_before": {
+      "destination": 1,
+      "source": 1
+    },
+    "header_preserved": true,
+    "incomplete_transfer_at_Stop": true,
+    "original_advance_error": "Stale endpoint epoch",
+    "original_observations_with_Stop_begin_and_without_end": [
+      "controller-observation-007.json",
+      "controller-observation-008.json",
+      "controller-observation-009.json",
+      "controller-observation-010.json"
+    ],
+    "outstanding_Ubuntu_advance_observed_with_Stop_marker": true,
+    "publication_permit_or_receipt_after_Stop": false,
+    "publication_permit_or_receipt_before_Stop": false,
+    "reservations_retained_for_explicit_resume": true,
+    "retained_verified_blocks": 3,
+    "retained_verified_bytes": 12582912,
+    "transport_cessation_certified": false
+  },
+  "version": 1,
+  "windows_controller": {
+    "Stop_RPC_elapsed_seconds": 2.8556507,
+    "actual_integrity_rid": 8192,
+    "code_sha256": "db6e816d50c94f168e00cb09b9cf81825686157dd7f3905c30c21368e1afaea4",
+    "complete_request_sha256": "a6546d206782547f480672267af1a3c479564726fe7b9b55cbd1ddf20e4c5a55",
+    "exit_code": 0,
+    "job_id": "b9a3475b-0b4d-4da6-8b3c-f10dab36ae1f",
+    "original_report_sha256": "95aee01e8f1c0f61448f60c2a50464ef77946b8a2fd3ba5fbf9a5c79857d59db",
+    "tools": 39
+  }
+}
