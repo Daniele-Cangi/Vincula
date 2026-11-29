@@ -183,6 +183,31 @@ class ProcessRuntimeTests(unittest.TestCase):
         with jobs.transaction() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM programs").fetchone()[0], 0)
 
+    def test_internal_supervisors_preserve_fresh_managed_source_tree(self):
+        source = self.home / "managed-release" / "agent"
+        source.mkdir(parents=True)
+        for name in jobs.copy_controller.HELPERS:
+            shutil.copyfile(Path(jobs.__file__).with_name(name), source / name)
+        before = {path.name: path.read_bytes() for path in source.iterdir()}
+        self.assertEqual(set(before), set(jobs.copy_controller.HELPERS))
+        output, error = self.home / "source.out", self.home / "source.err"
+        spec = {"protocol_version": 1, "request": {
+            "argv": [sys.executable, "-c", "import sys; print('managed-source'); sys.exit(17)"],
+            "cwd": str(self.home), "env": dict(self.env), "stdin_text": None, "timeout_seconds": 5}}
+        cleanup = {}
+        # -I ignores this environment setting. Every internal interpreter must
+        # independently suppress bytecode in the managed release it imports.
+        with patch.dict(os.environ, {"PYTHONDONTWRITEBYTECODE": "1"}), \
+                patch.object(jobs, "__file__", str(source / "jobs.py")), \
+                output.open("wb") as out, error.open("wb") as err:
+            with jobs.program_process(spec, out, err, cleanup=cleanup) as process:
+                self.wait(lambda: jobs.exited(process))
+        self.assertEqual(process.returncode, 17, error.read_text(errors="replace"))
+        self.assertTrue(cleanup["confirmed"])
+        self.assertEqual(output.read_text().strip(), "managed-source")
+        self.assertEqual(list(source.rglob("__pycache__")), [])
+        self.assertEqual({path.name: path.read_bytes() for path in source.iterdir()}, before)
+
     @unittest.skipUnless(sys.platform == "win32", "Windows registered/shell working directory")
     def test_registered_and_shell_relative_files_use_worker_root_after_ack_cleanup(self):
         self.full()

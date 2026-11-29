@@ -399,6 +399,7 @@ class LinuxProcessTests(unittest.TestCase):
         self.quiescent = True
 
     def test_normal_fixed_helper_preserves_exit_and_does_not_inherit_locks(self):
+        self.assertEqual(list(self.root.rglob("__pycache__")), [])
         with jobs.process_lock(self.worker) as worker, jobs.process_lock(self.controller) as controller:
             with (self.root / "out").open("xb") as out, (self.root / "err").open("xb") as err:
                 with jobs.io_program_process(self.value, out, err, worker.fileno(), controller.fileno(),
@@ -414,6 +415,7 @@ class LinuxProcessTests(unittest.TestCase):
         with jobs.transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
             self.assertEqual(jobs.resource_policy.status(db)["claims"], [])
+        self.assertEqual(list(self.root.rglob("__pycache__")), [])
 
     def test_eof_before_consent_publishes_never_launched_from_durable_ticket(self):
         reader, writer = os.pipe()
@@ -451,8 +453,8 @@ class LinuxProcessTests(unittest.TestCase):
                 "g['ROOT']=Path(" + repr(str(self.root)) + ");g['DATABASE']=g['ROOT']/'jobs.sqlite3'\n"
                 "original=g['subprocess'].Popen\n"
                 "def fixture_popen(args,**options):\n"
-                " if len(args)>3 and args[3]=='_supervise_io':\n"
-                "  bootstrap='PARAMS='+repr(args[4:])+'\\n'+" + repr(guardian) + "\n"
+                " if len(args)>4 and args[4]=='_supervise_io':\n"
+                "  bootstrap='PARAMS='+repr(args[5:])+'\\n'+" + repr(guardian) + "\n"
                 "  args=[sys.executable,'-IB','-c',bootstrap]\n"
                 " return original(args,**options)\n"
                 "g['subprocess'].Popen=fixture_popen\n"

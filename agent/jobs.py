@@ -1037,7 +1037,7 @@ def linux_program_process(argv, stdout, stderr, worker_lock, cleanup=None, claim
     inherited = (writer,) if worker_lock is None else (writer, worker_lock)
     with os.fdopen(reader, "rb") as ready:
         try:
-            command = [sys.executable, "-I", __file__, "_supervise", str(os.getpid()), str(writer)]
+            command = [sys.executable, "-I", "-B", __file__, "_supervise", str(os.getpid()), str(writer)]
             if claim is not None:
                 claim_document(claim)
                 command += [claim["generation"], claim["job_id"], claim["cleanup_nonce"]]
@@ -1282,7 +1282,7 @@ def io_program_process(claim, stdout, stderr, worker_lock, controller_lock, *, i
         os.close(writer)
         raise
     try:
-        command = [sys.executable, "-I", str(ROOT / "jobs.py"), "_supervise_io", str(os.getpid()), str(writer),
+        command = [sys.executable, "-I", "-B", str(ROOT / "jobs.py"), "_supervise_io", str(os.getpid()), str(writer),
                    claim["generation"], claim["run_id"], claim["cleanup_nonce"]]
         owner["process"] = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,
             cwd=ROOT, start_new_session=True, pass_fds=tuple(dict.fromkeys((writer, worker_lock, controller_lock))))
@@ -1468,7 +1468,7 @@ def windows_supervise(parent_handle, control_handle, ack_leaf, claim=None):
         win32job.SetInformationJobObject(group, win32job.JobObjectExtendedLimitInformation, limits)
         # This helper waits for JSON until containment is established. Neither
         # the guardian nor its original-worker handle belongs to the JobObject.
-        proc = subprocess.Popen([sys.executable, "-I", __file__, "_launch"], stdin=subprocess.PIPE,
+        proc = subprocess.Popen([sys.executable, "-I", "-B", __file__, "_launch"], stdin=subprocess.PIPE,
                                 creationflags=subprocess.CREATE_NO_WINDOW, cwd=ack, close_fds=True)
         try:
             win32job.AssignProcessToJobObject(group, int(proc._handle))
@@ -1529,7 +1529,7 @@ def windows_program_process(argv, stdout, stderr, cleanup, claim):
         os.set_handle_inheritable(inherited, True)
         startup = subprocess.STARTUPINFO()
         startup.lpAttributeList = {"handle_list": [inherited, int(parent)]}
-        command = [sys.executable, "-I", __file__, "_windows_supervise", str(int(parent)), str(inherited), ack.name]
+        command = [sys.executable, "-I", "-B", __file__, "_windows_supervise", str(int(parent)), str(inherited), ack.name]
         if claim is not None:
             claim_document(claim)
             command += [claim["generation"], claim["job_id"], claim["cleanup_nonce"]]
