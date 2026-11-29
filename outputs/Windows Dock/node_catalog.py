@@ -52,7 +52,7 @@ def request(payload):
     invitation_reply = action in ("enrollment_export", "enrollment_preview")
     timeout = 75 if action == "enrollment_check" else 15
     try:
-        result = subprocess.run([interpreter, str(runtime_script(action.startswith("enrollment_"), action == "enrollment_check"))], input=json.dumps(payload),
+        result = subprocess.run([interpreter, str(runtime_script(action.startswith("enrollment_"), action == "enrollment_check")), "--desktop-catalog"], input=json.dumps(payload),
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         raise CatalogError(f"Il runtime non ha risposto entro {timeout} secondi. Aggiorna l’elenco per verificarne lo stato.") from None
