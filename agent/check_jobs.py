@@ -21,7 +21,7 @@ PROGRAMS = ("vincula-check-exit", "vincula-check-stop")
 async def session():
     from mcp import Client, StdioServerParameters
     env = {k: v for k, v in os.environ.items() if k.startswith("VINCULA_") or k == "SSH_AUTH_SOCK"}
-    params = StdioServerParameters(command=sys.executable, args=[str(HERE / "server.py")], env=env)
+    params = StdioServerParameters(command=sys.executable, args=["-B", str(HERE / "server.py")], env=env)
     async with Client(params, read_timeout_seconds=20) as client:
         yield client
 
