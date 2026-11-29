@@ -223,12 +223,17 @@ class FileResourceDrainIntegrationTests(unittest.TestCase):
     transactions and preserved histories are real SQLite. This does not test
     OS-unit upgrades, install new runtime schemas or start a real service.
     """
+    additional_schema = ""
+
+    def attest(self, db, generation):
+        files.worker_seen(db, generation)
+
     def setUp(self):
         self.case = service_fixture.CoreServiceTests(methodName="runTest")
         self.case.setUp(); self.addCleanup(self.case.doCleanups)
         self.installer, self.dbpath = self.case.installer, self.case.database
         with closing(sqlite3.connect(self.dbpath)) as db:
-            db.executescript(resources.SCHEMA + files.SCHEMA)
+            db.executescript(resources.SCHEMA + files.SCHEMA + self.additional_schema)
         self.drain_mutation = None
         self.file_events = []
         commands = self.case.commands
@@ -237,7 +242,7 @@ class FileResourceDrainIntegrationTests(unittest.TestCase):
             generation = original_start()
             with closing(sqlite3.connect(self.dbpath)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                files.worker_seen(db, generation)
+                self.attest(db, generation)
             self.file_events.append(("start-attestation", generation))
             return generation
         def stop():
@@ -245,7 +250,7 @@ class FileResourceDrainIntegrationTests(unittest.TestCase):
                 db.execute("BEGIN IMMEDIATE")
                 generation = db.execute("SELECT generation FROM resource_worker WHERE id=1").fetchone()[0]
                 resources.heartbeat(db, generation)
-                files.worker_seen(db, generation)
+                self.attest(db, generation)
                 self.final_seen = db.execute("SELECT seen FROM large_file_workers WHERE generation=?", (generation,)).fetchone()[0]
                 if self.drain_mutation is not None:
                     mutation, self.drain_mutation = self.drain_mutation, None
@@ -255,7 +260,7 @@ class FileResourceDrainIntegrationTests(unittest.TestCase):
         commands.start_resource_worker, commands.stop_resource_worker = start, stop
         original_retire = resources.worker_stopped
         def attest_historical(db, generation, **kwargs):
-            files.worker_seen(db, generation)
+            self.attest(db, generation)
             return original_retire(db, generation, **kwargs)
         with patch.object(resources, "worker_stopped", side_effect=attest_historical):
             self.historical, self.predecessor = self.case.resource_fixture()
@@ -285,7 +290,7 @@ class FileResourceDrainIntegrationTests(unittest.TestCase):
         self.assertEqual(stops[self.historical], self.before_stops[self.historical])
         self.assertEqual(set(stops), set(self.before_stops) | {self.predecessor})
         self.assertTrue(core.file_worker_fresh(snapshot))
-        protected = set(self.before["tables"]) - {"resource_worker_stops", "large_file_workers"}
+        protected = set(self.before["tables"]) - {"resource_worker_stops", *core.ATTESTATIONS}
         after = self.installer.state_snapshot()
         self.assertEqual({key: after["tables"][key] for key in protected},
                          {key: self.before["tables"][key] for key in protected})
