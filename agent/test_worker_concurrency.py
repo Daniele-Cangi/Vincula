@@ -134,7 +134,7 @@ class WorkerConcurrencyTests(unittest.TestCase):
                 "def observed_popen(*args,**kwargs):\n"
                 " p=original_popen(*args,**kwargs)\n"
                 " command=args[0] if args else kwargs.get('args')\n"
-                " if isinstance(command,(list,tuple)) and len(command)>3 and command[3]=='_windows_supervise':\n"
+                " if isinstance(command,(list,tuple)) and len(command)>4 and command[4]=='_windows_supervise':\n"
                 "  try:\n"
                 "   duplicate=win32api.DuplicateHandle(win32api.GetCurrentProcess(),int(p._handle),"
                 + str(int(self.parent_handle)) + ",win32con.SYNCHRONIZE,False,0)\n"
