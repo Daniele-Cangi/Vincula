@@ -1,0 +1,108 @@
+{
+  "format": "vincula-core-copy-review-fixes",
+  "version": 1,
+  "recorded_at": "2026-11-28T20:42:15.317464+00:00",
+  "parent_qualification": {
+    "file": "2026-11-28-core-copy-local.json",
+    "sha256": "8395cc09ba9255c8de11f904c55bcbed092072fc8d587818a1208a7f6381ffeb",
+    "commit": "d36b0eb51676b85391ba85ee11a58f51027a06a8"
+  },
+  "source_helpers_sha256": {
+    "jobs.py": "fd8d867705d75f008c1e932fa08c5c6e4d524e71718c5312ef28fc83ad4da30e",
+    "direct_execution.py": "f01d2f226db281632f210791247ea6d5110e4adb7af2e55ec9fc9601db96a4e4",
+    "plan_journal.py": "5f1aa0e9739eebaa49e6ff3454a8b98bbaee2a5375cc07184fada626c42f8160",
+    "vincula_capabilities.py": "6558cb92bed0314579f3ee3fcadb94c981519e44ecbd77f0884f7cfe8ca861c6",
+    "vincula_files.py": "f08bf48a6821083ae3c07d86713db42efd3af804bde92bb1ee87bd53e1faf50e",
+    "wire_framing.py": "88050f812f3e37ba6a0a8e8761788464c7fb8b8bd48a782ad98b8a70e107e330",
+    "resource_policy.py": "663e870ad36121be973fc74fdf0dec18592f4288efc08cab32ef64ddc872564d",
+    "worker_resources.py": "73f5062da82645584cab900bdcc38ccc9e02607e1fd3a9aa251182783fca9f53",
+    "execution_plans.py": "48ba11895b8725b06b49b4cf51e0fa4b9afba3515fe1132362035c16f820d303",
+    "transfer_state.py": "dec4028e1977dba5d28c6a2fd50b37d0535ed348aafbed097f01096e84522f08",
+    "transfer_storage.py": "dc2e9b624f87387cc51850a030b5306710151df251ae05572eb86ff8549b42eb",
+    "transfer_wire.py": "7e0827c36bbf5185d20b8984ac4b163552803957da2df6f32cfffe39f73569ff",
+    "large_transfer_plans.py": "69c057ef45f0a39166d320fe18c73291447c612aea54fd2867f23172d71b2910",
+    "large_files.py": "bfbc948a8135b9627ef3cfa574eaab9a688e9d4640ef20e8e82f2ada22728430",
+    "node_registry.py": "1de09309d644a9024dbbbab986246bafb0a1bb2abfea0c46ebcc3d7bc7221d15",
+    "node_ssh.py": "916d804112e804585d91c93029c0232f46172036547d8a24472c11851da89614",
+    "large_copy_state.py": "92b9843f33e7fd3ac9843e552103b67c00c8bb01c90edfaffb0a841fdc50c940",
+    "large_copy_runtime.py": "214a389e668c6ff9d06edbabfc882c943e328ccf5dbfcb7bd1b1d8af717fa451",
+    "copy_endpoint_bindings.py": "a35732a27dbc1440b889193fa38618eb868f30f51c95801499d34f4c32759c7f",
+    "copy_endpoint_runtime.py": "1c396d50aacf7881ebc68d9e4dfb5bdcea6644655a1aafd84971c3bb659c1a55",
+    "copy_io_state.py": "1df175c8d3c24c56036b84653db24d8785e2995061bfa88b77a2edb75e9ef78a",
+    "copy_io_exchange.py": "39cebbfefb7cfce9593661f6b23f2f1cdaa61b945797a2c95c09b1714a39842e",
+    "copy_transport.py": "39cbb48352bede13ced76795694a7a54098478dd3055710e31512c54ea73389b",
+    "copy_flow.py": "09b643d0a8f9a014b9c3c79d715a23bd5312af02e8bd5de6dd9ac83b4155bce9",
+    "copy_controller.py": "09c24a13c1d248573842dc247f5d66c8fd76a8cc744f86d5c888788affaa76b7",
+    "copy_io_worker.py": "6bcbf6fd102ab3fec2805fd9fa841e2572f8f60b6417f034d05d98f7daa6c62d",
+    "copy_runtime_api.py": "45c93069aaca0300098a760804bfd0ad44eee3157732e5cf39c20c84c218eff1"
+  },
+  "changed_harnesses_sha256": {
+    "test_copy_node_runtime.py": "53494fc087d9fc094aab82009302bea599e2244b6919ec2a0a371578c18e144e",
+    "test_copy_colocated_approval.py": "fbd63f83957557ed7e5d67e2c1c81d7cf7ed6271639efe95d66a71f23e007d5e",
+    "test_copy_endpoint_bindings.py": "79c81ca032a50fc20952ab79fa142258950e202345cd17d238c5c0d141ecdae4",
+    "test_copy_flow.py": "821b628bf186d713ff4d1081470635f6ccbb9cfa9db6ef0fc9cc72c75c26141b",
+    "test_copy_io_state.py": "dfa28004a3918db9cdf11728868c93e6618c85fbce7989f1fe51177886c63eca",
+    "test_copy_transport.py": "0a0b70ebd7263be37b62305035de388933f82049cf6f845b3077bfd9731f09b2"
+  },
+  "final_targeted_suite": {
+    "tests": 190,
+    "skipped": 0,
+    "warnings_as_errors": true,
+    "seconds": 67.046,
+    "result": "pass",
+    "log_sha256": "c0aa49fc8089a6a7f9d9daf2f832c3d3cdbb63d101c31687dd187d481ca8b866"
+  },
+  "fixes": {
+    "codex_review": {
+      "comment_id": 4728695076,
+      "scope": "Approval polling with authority co-located on destination in ask mode.",
+      "change": "Trusted polling retains controller Stop/policy/consent/history/epoch/generation/expiry and both binding ACK gates, while endpoint data authorization remains mandatory before actual operations.",
+      "real_temporary_worker_cases": [
+        "Three pending-content polls send no data and queue no commit; exact local approval then completes 4 MiB+257 bytes with publication receipt and SHA-256.",
+        "Stop during pending-content wait prevents subsequent data, queue, cleanup or publication and retains claims."
+      ]
+    },
+    "sonar_lock_type": {
+      "old_primitive_sha256": "3bf30f06cfe4f8b4aa3d026b9f536447cfa4c94abfeaa2140e3611b8e8f8c1d6",
+      "change": "Declare the lock context-manager type; actual default_factory=Lock and executable function AST remain unchanged.",
+      "qualification": "Historical native Windows primitive receipt belongs to the old bytes, not this amended file. Current Linux transport and real Core flow are covered by the 190-test run."
+    },
+    "interpreter_fixture": {
+      "change": "Use an owned temporary 0700 copy of the runner interpreter for workers, receiver adapter, CLI and MCP server.",
+      "production_protection_unchanged": true,
+      "borrowed_stdlib_and_site_packages": true,
+      "hermetic_toolchain_claim": false
+    },
+    "sqlite_cas_fixture": {
+      "change": "Direct SQLite page backup and exact heartbeat assertion instead of a SQL text dump.",
+      "production_freshness_unchanged": true,
+      "previous_ci_failure_cause_proven": false
+    }
+  },
+  "real_core_flow": {
+    "workers": 3,
+    "scope": "Three actual temporary Core workers, Linux guardian and endpoint processes on one host. SSH is replaced by an owned local exec adapter; no network authentication qualification.",
+    "bytes": 67109121,
+    "blocks": 17,
+    "sha256": "fe4b61259a80197c720de4ee545f543dbda87b438d31bb0648e7270b572eecb3",
+    "cpu_slots_per_worker": 1,
+    "original_mcp_stdio_closed_before_data_rpc": true,
+    "copy_completed_after_mcp_closed": true,
+    "actual_publication_receipt_validated": true,
+    "actual_guardian_cleanup_receipt_validated": true,
+    "endpoint_staging_cleaned": true,
+    "local_io_slots_after_copy": 0,
+    "original_workers_exit_codes": [
+      0,
+      0,
+      0
+    ],
+    "temporary_fixture_removed_only_after_confirmed_cleanup": true,
+    "private_interpreter_fixture": true
+  },
+  "independent_reviews": "Polling ledger, co-located actual flow, interpreter fixture, lock annotation and SQLite fixture reviewed independently; no remaining findings in those scoped deltas.",
+  "physical_network_qualified": false,
+  "production_changed": false,
+  "system_reboots": 0,
+  "merge_performed": false
+}

@@ -66,7 +66,17 @@ large_transfer_plans = load_adapter("large_transfer_plans")
 node_registry = load_adapter("node_registry")
 large_copy_state = load_adapter("large_copy_state")
 large_copy_runtime = load_adapter("large_copy_runtime")
+copy_endpoint_bindings = load_adapter("copy_endpoint_bindings")
 large_files = load_adapter("large_files")
+copy_endpoint_runtime = load_adapter("copy_endpoint_runtime")
+node_ssh = load_adapter("node_ssh")
+copy_io_state = load_adapter("copy_io_state")
+copy_io_exchange = load_adapter("copy_io_exchange")
+copy_transport = load_adapter("copy_transport")
+copy_flow = load_adapter("copy_flow")
+copy_controller = load_adapter("copy_controller")
+copy_io_worker = load_adapter("copy_io_worker")
+copy_runtime_api = load_adapter("copy_runtime_api")
 
 LAUNCH_PROTOCOL_VERSION = 1
 WORKER_SCHEMA = """
@@ -170,6 +180,8 @@ def initialize():
         db.executescript(large_files.SCHEMA)
         db.executescript(FILE_STOP_SCHEMA)
         db.executescript(large_copy_state.SCHEMA)
+        db.executescript(copy_endpoint_bindings.SCHEMA)
+        db.executescript(copy_io_state.SCHEMA)
         # Older specialized jobs have no fixed argv or manifest the current worker can launch.
         with db:
             db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE state IN ('pending','queued') "
@@ -177,7 +189,10 @@ def initialize():
     for name in ("vincula_files.py", "vincula_capabilities.py", "plan_journal.py", "wire_framing.py",
                  "direct_execution.py", "resource_policy.py", "worker_resources.py", "execution_plans.py", "jobs.py",
                  "transfer_state.py", "transfer_storage.py", "transfer_wire.py", "large_transfer_plans.py", "large_files.py",
-                 "node_registry.py", "large_copy_state.py", "large_copy_runtime.py"):
+                 "node_registry.py", "large_copy_state.py", "large_copy_runtime.py",
+                 "copy_endpoint_bindings.py", "copy_endpoint_runtime.py", "node_ssh.py",
+                 "copy_io_state.py", "copy_io_exchange.py", "copy_transport.py", "copy_flow.py",
+                 "copy_controller.py", "copy_io_worker.py", "copy_runtime_api.py"):
         source = Path(__file__).resolve().with_name(name)
         installed = ROOT / name
         if source == installed:
@@ -404,39 +419,23 @@ def dispatch_capability(operation, capability_id=None, job_id=None, revision=Non
         raise ValueError("Unknown capability operation.")
 
 
-def dispatch(action, **payload):
-    if action == "copy-metadata":
-        return large_copy_runtime.dispatch(LOCAL_RUNTIME, **payload)
-    if action == "large-files":
-        if payload.get("operation") in {"block-read", "block-write", "verify-block"}:
-            raise ValueError("Use the bounded binary large-file entrypoint.")
-        return large_files.dispatch(LOCAL_RUNTIME, **payload)[0]
-    if action == "resources":
-        if payload:
-            raise ValueError("Resource status is read-only and accepts no parameters.")
-        with transaction() as db:
-            return dict(resource_policy.status(db), mode=mode(db),
-                        native_execution_enabled=direct_execution.support(db)["enabled"])
-    if action == "process":
-        return dispatch_process(**payload)
-    if action == "plan":
-        with transaction() as db:
-            return plan_journal.dispatch(db, **payload)
-    if action == "capability":
-        return dispatch_capability(**payload)
-    if action == "files":
-        try:
-            with transaction() as db:
-                return files.dispatch(db, ROOT, mode(db), **payload)
-        except OSError:
-            raise ValueError("The file or folder is unavailable, or its filesystem refused the operation.") from None
-    if action == "discover":
-        return discover_tools(**payload)
-    if action == "shell":
-        return shell_rpc(**payload)
-    if action != "batch":
-        return rpc(action, **payload)
+def _dispatch_resources(payload):
+    if payload:
+        raise ValueError("Resource status is read-only and accepts no parameters.")
+    with transaction() as db:
+        return dict(resource_policy.status(db), mode=mode(db),
+                    native_execution_enabled=direct_execution.support(db)["enabled"])
 
+
+def _dispatch_files(payload):
+    try:
+        with transaction() as db:
+            return files.dispatch(db, ROOT, mode(db), **payload)
+    except OSError:
+        raise ValueError("The file or folder is unavailable, or its filesystem refused the operation.") from None
+
+
+def _dispatch_batch(payload):
     operation, items = payload["operation"], payload["items"]
     if operation not in {"start", "status"} or not 1 <= len(items) <= BATCH_LIMIT:
         raise ValueError("Invalid batch request.")
@@ -447,6 +446,38 @@ def dispatch(action, **payload):
         except ValueError as error:
             results.append({"error": str(error)})
     return results
+
+
+def dispatch(action, **payload):
+    if action == "copy-runtime":
+        return copy_runtime_api.dispatch(LOCAL_RUNTIME, **payload)
+    if action == "copy-binding":
+        return copy_endpoint_runtime.dispatch(LOCAL_RUNTIME, **payload)
+    if action == "copy-metadata":
+        return large_copy_runtime.dispatch(LOCAL_RUNTIME, **payload)
+    if action == "large-files":
+        if payload.get("operation") in {"block-read", "block-write", "verify-block"}:
+            raise ValueError("Use the bounded binary large-file entrypoint.")
+        return large_files.dispatch(LOCAL_RUNTIME, **payload)[0]
+    if action == "resources":
+        return _dispatch_resources(payload)
+    if action == "process":
+        return dispatch_process(**payload)
+    if action == "plan":
+        with transaction() as db:
+            return plan_journal.dispatch(db, **payload)
+    if action == "capability":
+        return dispatch_capability(**payload)
+    if action == "files":
+        return _dispatch_files(payload)
+    if action == "discover":
+        return discover_tools(**payload)
+    if action == "shell":
+        return shell_rpc(**payload)
+    if action != "batch":
+        return rpc(action, **payload)
+
+    return _dispatch_batch(payload)
 
 
 def dispatch_process(operation, protocol_version, job_id=None, **payload):
@@ -541,6 +572,8 @@ def operator(args):
                 print(json.dumps(row))
         elif args.command == "large-copy-policy":
             print(json.dumps(large_copy_state.set_policy(db, args.document, args.expected_revision)))
+        elif args.command == "copy-runtime-policy":
+            print(json.dumps(copy_io_state.set_policy(db, args.document, args.expected_revision)))
         elif args.command == "large-copy-pending":
             for row in large_copy_state.pending(db):
                 print(json.dumps(row))
@@ -548,7 +581,24 @@ def operator(args):
             print(json.dumps(large_copy_state.decide(db, args.id, args.command == "large-copy-approve", args.sha256,
                 expected_controller_epoch=args.epoch, expected_authority_state_id=args.state_id)))
         elif args.command == "large-copy-emergency-stop":
+            copy_io_state.emergency_stop(db, args.id)
             print(json.dumps(large_copy_state.emergency_stop(db, args.id)))
+        elif args.command == "copy-binding-policy":
+            print(json.dumps(copy_endpoint_bindings.set_policy(db, args.document, args.expected_revision)))
+        elif args.command == "copy-binding-pending":
+            for row in copy_endpoint_bindings.pending(db):
+                print(json.dumps(row))
+        elif args.command in {"copy-binding-approve", "copy-binding-deny"}:
+            result = copy_endpoint_bindings.decide(db, args.id, args.command == "copy-binding-approve",
+                expected_intent_sha256=args.sha256, expected_binding_revision=args.binding_revision)
+            for job_id in result.get("stop_job_ids", []):
+                request_stop(db, job_id)
+            print(json.dumps(result))
+        elif args.command == "copy-binding-emergency-stop":
+            result = copy_endpoint_bindings.emergency_stop(db, args.id)
+            for job_id in result["stop_job_ids"]:
+                request_stop(db, job_id)
+            print(json.dumps(result))
         elif args.command in {"large-files-approve", "large-files-deny"}:
             print(json.dumps(transfer_state.decide(db, args.id, args.command == "large-files-approve", args.sha256)))
         elif args.command in {"register", "remove"}:
@@ -649,7 +699,47 @@ def private_directory(path):
     return path
 
 
-def claim_document(claim):
+def _io_claim(claim):
+    fields = {"kind", "run_id", "controller_id", "controller_epoch", "authority_state_id",
+              "generation", "cleanup_nonce", "context_sha256"}
+    if not isinstance(claim, dict) or set(claim) != fields or claim["kind"] != "copy-io":
+        raise ValueError("Invalid internal I/O cleanup identity.")
+    for name in ("run_id", "controller_id", "authority_state_id", "generation", "cleanup_nonce"):
+        value = claim[name]
+        if not isinstance(value, str) or str(UUID(value)) != value:
+            raise ValueError("I/O cleanup identities must be canonical UUIDs.")
+    if type(claim["controller_epoch"]) is not int or not 1 <= claim["controller_epoch"] < 2**63:
+        raise ValueError("Invalid controller epoch.")
+    _io_digest(claim["context_sha256"])
+    return dict(claim)
+
+
+def _io_digest(value):
+    if not isinstance(value, str) or re.fullmatch("[0-9a-f]{64}", value) is None:
+        raise ValueError("Use the exact I/O context or intent digest.")
+    return value
+
+
+def _io_directory(path):
+    directory = private_directory(path)
+    if not WINDOWS:
+        descriptor = os.open(directory.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    return directory
+
+
+def claim_document(claim, *, intent_sha256=None, proof=None):
+    if isinstance(claim, dict) and claim.get("kind") == "copy-io":
+        value = _io_claim(claim)
+        if proof not in {"never-launched", "guardian-tree-quiescent"}:
+            raise ValueError("I/O cleanup needs its exact guardian proof kind.")
+        return dict(value, protocol_version=1, kind="copy-io-cleanup",
+                    intent_sha256=_io_digest(intent_sha256), proof=proof)
+    if intent_sha256 is not None or proof is not None:
+        raise ValueError("CPU cleanup cannot use I/O proof fields.")
     if not isinstance(claim, dict) or set(claim) != {"job_id", "generation", "cleanup_nonce"}:
         raise ValueError("Invalid internal cleanup identity.")
     for value in claim.values():
@@ -659,26 +749,100 @@ def claim_document(claim):
 
 
 def cleanup_path(claim, *, create=False):
-    claim_document(claim)
-    parent = ROOT / "cleanup"
+    io = isinstance(claim, dict) and claim.get("kind") == "copy-io"
+    _io_claim(claim) if io else claim_document(claim)
+    parent = ROOT / "copy-io" / "cleanup" if io else ROOT / "cleanup"
     generation = parent / claim["generation"]
     if create:
         private_existing(ROOT, directory=True)
-        private_directory(parent)
-        private_directory(generation)
+        if io:
+            _io_directory(ROOT / "copy-io")
+            _io_directory(parent)
+            _io_directory(generation)
+        else:
+            private_directory(parent)
+            private_directory(generation)
     else:
         private_existing(parent, directory=True)
         private_existing(generation, directory=True)
-    return generation / (claim["job_id"] + "-" + claim["cleanup_nonce"] + ".json")
+    return generation / (claim["run_id" if io else "job_id"] + "-" + claim["cleanup_nonce"] + ".json")
 
 
-def publish_private_packet(path, value):
+def _io_launch_path(generation, run_id, nonce, *, create=False):
+    for value in (generation, run_id, nonce):
+        if not isinstance(value, str) or str(UUID(value)) != value:
+            raise ValueError("Use canonical I/O launch identities.")
+    parent = ROOT / "copy-io"
+    directory = parent / "launch" / generation
+    if create:
+        private_existing(ROOT, directory=True)
+        for path in (parent, parent / "launch", directory):
+            _io_directory(path)
+    else:
+        for path in (parent, parent / "launch", directory):
+            private_existing(path, directory=True)
+    return directory / (run_id + "-" + nonce + ".intent.json")
+
+
+def _read_io_packet(path):
+    before = private_existing(path)
+    flags = os.O_RDONLY | (os.O_BINARY if WINDOWS else os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        current = os.fstat(stream.fileno())
+        if (current.st_dev, current.st_ino) != (before.st_dev, before.st_ino):
+            raise ValueError("I/O evidence changed while opening.")
+        raw = stream.read(LAUNCH_ACK_BYTES + 1)
+        end = os.fstat(stream.fileno())
+    after = private_existing(path)
+    identity = lambda info: (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    if len(raw) > LAUNCH_ACK_BYTES or identity(before) != identity(end) or identity(before) != identity(after):
+        raise ValueError("I/O evidence changed or exceeds its bound.")
+    return raw
+
+
+def prepare_io_launch(claim):
+    """LOCAL only, outside SQL: publish durable evidence before launch CAS/Popen."""
+    from hashlib import sha256
+    claim = _io_claim(claim)
+    value = {"version": 1, "kind": "copy-io-launch", "claim": claim}
+    path = _io_launch_path(claim["generation"], claim["run_id"], claim["cleanup_nonce"], create=True)
+    try:
+        publish_private_packet(path, value)
+    except FileExistsError:
+        pass  # Read/compare exact immutable bytes, never repair or overwrite.
+    raw = _read_io_packet(path)
+    if raw != json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"):
+        raise ValueError("The original I/O launch ticket differs.")
+    return {"claim": claim, "intent_sha256": sha256(raw).hexdigest()}
+
+
+def read_io_launch(generation, run_id, nonce, expected_sha256=None):
+    from hashlib import sha256
+    raw = _read_io_packet(_io_launch_path(generation, run_id, nonce))
+    value = json.loads(raw)
+    if (not isinstance(value, dict) or set(value) != {"version", "kind", "claim"}
+            or type(value["version"]) is not int or value["version"] != 1 or value["kind"] != "copy-io-launch"):
+        raise ValueError("Invalid I/O launch ticket.")
+    claim = _io_claim(value["claim"])
+    if (claim["generation"], claim["run_id"], claim["cleanup_nonce"]) != (generation, run_id, nonce):
+        raise ValueError("I/O launch ticket belongs to another owner.")
+    if raw != json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"):
+        raise ValueError("Use the exact canonical I/O launch ticket.")
+    pin = sha256(raw).hexdigest()
+    if expected_sha256 is not None and _io_digest(expected_sha256) != pin:
+        raise ValueError("I/O launch intent digest changed.")
+    return {"claim": claim, "intent_sha256": pin}
+
+
+def publish_private_packet(path, value, *, maximum=LAUNCH_ACK_BYTES):
     """Atomic no-clobber publication, private before the first byte is written."""
     path = Path(path)
     private_existing(path.parent, directory=True)
     stage = path.with_name(".receipt-" + uuid4().hex)
     raw = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    if len(raw) > LAUNCH_ACK_BYTES:
+    if type(maximum) is not int or not 1 <= maximum <= 1024 * 1024:
+        raise ValueError("Invalid private packet acceptance bound.")
+    if len(raw) > maximum:
         raise ValueError("Worker cleanup receipt is too large.")
     try:
         descriptor = (os.open(stage, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -699,12 +863,26 @@ def publish_private_packet(path, value):
             os.close(descriptor)
 
 
-def write_cleanup(claim):
+def write_cleanup(claim, *, intent_sha256=None, proof=None):
     if claim is not None:
-        publish_private_packet(cleanup_path(claim, create=True), claim_document(claim))
+        publish_private_packet(cleanup_path(claim, create=True),
+                               claim_document(claim, intent_sha256=intent_sha256, proof=proof))
 
 
-def read_cleanup(claim):
+def read_cleanup(claim, *, intent_sha256=None):
+    if isinstance(claim, dict) and claim.get("kind") == "copy-io":
+        try:
+            raw = _read_io_packet(cleanup_path(claim))
+            value = json.loads(raw)
+            expected = claim_document(claim, intent_sha256=intent_sha256,
+                                      proof=value.get("proof") if isinstance(value, dict) else None)
+            if raw != json.dumps(expected, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"):
+                raise ValueError("I/O cleanup receipt differs from the exact original owner.")
+            return expected
+        except FileNotFoundError:
+            return None
+    if intent_sha256 is not None:
+        raise ValueError("CPU cleanup cannot use an I/O intent digest.")
     expected = claim_document(claim)
     try:
         path = cleanup_path(claim)
@@ -904,6 +1082,232 @@ def linux_program_process(argv, stdout, stderr, worker_lock, cleanup=None, claim
                 proc.returncode = result["exit_code"]
                 proc.native_exited = result.get("native_exited", False)
                 cleanup["confirmed"] = True
+
+
+def _drain_unknown_io_children():
+    """Drain CURRENT kernel-owned children; no saved PID is reopened/adopted.
+
+    This guardian is single-threaded and has no SIGCHLD reaper: direct child
+    PIDs remain reserved until our waitpid. The subreaper adopts escaped heirs.
+    """
+    while True:
+        for child in linux_children():
+            with suppress(ProcessLookupError):
+                os.kill(child, signal.SIGKILL)
+        try:
+            child, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if child == 0:
+            time.sleep(0.025)
+
+
+def _publish_io_cleanup(claim, pin, proof):
+    try:
+        write_cleanup(claim, intent_sha256=pin, proof=proof)
+    except FileExistsError:
+        receipt = read_cleanup(claim, intent_sha256=pin)
+        if receipt is None or receipt["proof"] != proof:
+            raise ValueError("I/O cleanup receipt conflicts with its original owner.")
+        descriptor = os.open(cleanup_path(claim).parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
+def _finish_io_unstarted_launch(claim, pin):
+    while True:
+        try:
+            _publish_io_cleanup(claim, pin, "never-launched")
+            return
+        except BaseException:
+            pass
+        try:
+            time.sleep(0.1)
+        except BaseException:
+            pass
+
+
+def _finish_unknown_io_launch(claim, pin):
+    # Retain the guardian and both inherited flocks if kernel cleanup or
+    # durable publication cannot be proved. SIGTERM/interrupt is not release.
+    while True:
+        try:
+            _drain_unknown_io_children()
+            _publish_io_cleanup(claim, pin, "guardian-tree-quiescent")
+            return
+        except BaseException:
+            pass
+        try:
+            time.sleep(0.1)
+        except BaseException:
+            pass
+
+
+def supervise_io_linux(parent_pid, ready_fd, generation, run_id, nonce):
+    """Internal Linux guardian; identity is durable before reading consent/EOF."""
+    import ctypes
+    ticket = read_io_launch(generation, run_id, nonce)
+    claim, pin = ticket["claim"], ticket["intent_sha256"]
+    interrupted, proc, launch_attempted = False, None, False
+
+    def interrupt(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+
+    signal.signal(signal.SIGTERM, interrupt)
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # Keep owned child PIDs reserved until our reap.
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(1, signal.SIGTERM, 0, 0, 0) != 0 or libc.prctl(36, 1, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "Could not supervise I/O descendants")
+        if interrupted or os.getppid() != parent_pid:
+            return 0
+        consent = sys.stdin.buffer.readline(65)
+        if not consent:
+            return 0
+        if consent != b'{"launch":true}\n' or sys.stdin.buffer.read(1):
+            raise ValueError("Invalid private I/O launch consent.")
+        if interrupted or os.getppid() != parent_pid:
+            return 0
+        command = [sys.executable, "-I", "-B", __file__, "_copy_run", claim["run_id"],
+                   claim["authority_state_id"], claim["context_sha256"]]
+        launch_attempted = True
+        try:
+            proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, cwd=ROOT,
+                                    start_new_session=True, close_fds=True)
+        except BaseException as error:
+            with suppress(BrokenPipeError):
+                os.write(ready_fd, encode_launch_status({"error": type(error).__name__}))
+            raise
+        with suppress(BrokenPipeError):
+            os.write(ready_fd, b'{"started":true}\n')
+        while not interrupted and not exited(proc):
+            reap_linux_children(proc.pid)
+            time.sleep(0.025)
+    finally:
+        try:
+            if proc is None:
+                if launch_attempted:
+                    _finish_unknown_io_launch(claim, pin)
+                else:
+                    _finish_io_unstarted_launch(claim, pin)
+            else:
+                try:
+                    stop_linux_program(proc)
+                    write_cleanup(claim, intent_sha256=pin, proof="guardian-tree-quiescent")
+                except BaseException:
+                    # The leader may already have been reaped. Never retry its
+                    # saved PID/group: drain only current kernel-owned children.
+                    _finish_unknown_io_launch(claim, pin)
+                    raise
+                with suppress(BrokenPipeError):
+                    os.write(ready_fd, json.dumps({"exit_code": proc.returncode}).encode() + b"\n")
+        finally:
+            os.close(ready_fd)
+    return 0
+
+
+class IOProcessUnconfirmed(RuntimeError):
+    """Retain original guardian/channels/claim; never infer cleanup from a PID."""
+    def __init__(self, owner):
+        super().__init__("Original I/O guardian cleanup or outcome is unconfirmed.")
+        self.owner = owner
+
+
+def _finish_io_owner(owner):
+    if owner.get("finalized"):
+        return
+    proc = owner["process"]
+    if not owner.get("guardian_waited"):
+        with suppress(BrokenPipeError):
+            proc.stdin.close()
+        if not exited(proc):
+            proc.terminate()
+        proc.wait()
+        owner["guardian_exit_code"] = proc.returncode
+        owner["guardian_waited"] = True
+    receipt = owner["receipt"] or read_cleanup(owner["claim"], intent_sha256=owner["intent_sha256"])
+    if receipt is None:
+        raise IOProcessUnconfirmed(owner)
+    owner["receipt"] = receipt
+    if owner["started"]:
+        if "outcome" not in owner:
+            line = owner["ready"].readline(LAUNCH_ACK_BYTES + 1)
+            owner["outcome"] = json.loads(line) if line else None
+        result = owner["outcome"]
+        if (owner["guardian_exit_code"] != 0 or not isinstance(result, dict) or set(result) != {"exit_code"}
+                or type(result["exit_code"]) is not int or receipt["proof"] != "guardian-tree-quiescent"):
+            raise IOProcessUnconfirmed(owner)
+        proc.returncode = result["exit_code"]
+    owner["ready"].close()
+    owner["finalized"] = True
+
+
+@contextmanager
+def io_program_process(claim, stdout, stderr, worker_lock, controller_lock, *, intent_sha256):
+    """LOCAL launcher only; caller already owns SQL ticket/CAS and both flocks.
+
+    No CPU job or claim is created. Unknown cleanup retains original objects;
+    caller must retain/reconcile IOProcessUnconfirmed.owner before any release.
+    """
+    if WINDOWS or not sys.platform.startswith("linux"):
+        raise ValueError("The I/O guardian is qualified only for Linux.")
+    claim = _io_claim(claim)
+    _io_digest(intent_sha256)
+    ticket = read_io_launch(claim["generation"], claim["run_id"], claim["cleanup_nonce"], intent_sha256)
+    if ticket["claim"] != claim:
+        raise ValueError("The exact prepared I/O launch claim differs.")
+    lock_identities = []
+    for descriptor in (worker_lock, controller_lock):
+        if type(descriptor) is not int or descriptor < 0:
+            raise ValueError("Pass original owned lock descriptors.")
+        info = os.fstat(descriptor)
+        lock_identities.append((info.st_dev, info.st_ino))
+    if lock_identities[0] == lock_identities[1]:
+        raise ValueError("Worker and controller need distinct original lock files.")
+    owner = {"claim": claim, "intent_sha256": ticket["intent_sha256"], "process": None,
+             "ready": None, "started": False, "receipt": None, "stdout": stdout, "stderr": stderr,
+             "lock_fds": (worker_lock, controller_lock), "writer": None}
+    reader, writer = os.pipe()
+    try:
+        owner["ready"] = os.fdopen(reader, "rb", buffering=0)
+        owner["writer"] = os.fdopen(writer, "wb", buffering=0)
+    except BaseException:
+        if owner["ready"] is None:
+            os.close(reader)
+        else:
+            owner["ready"].close()
+        os.close(writer)
+        raise
+    try:
+        command = [sys.executable, "-I", str(ROOT / "jobs.py"), "_supervise_io", str(os.getpid()), str(writer),
+                   claim["generation"], claim["run_id"], claim["cleanup_nonce"]]
+        owner["process"] = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,
+            cwd=ROOT, start_new_session=True, pass_fds=tuple(dict.fromkeys((writer, worker_lock, controller_lock))))
+        owner["writer"].close()
+        confirm_linux_launch(owner["process"], owner["ready"], b'{"launch":true}\n')
+        owner["started"] = True
+        owner["process"].io_owner = owner
+        yield owner["process"]
+    except BaseException as error:
+        owner["error"] = error
+        raise
+    finally:
+        try:
+            owner["writer"].close()
+            if owner["process"] is None:
+                owner["ready"].close()
+            else:
+                _finish_io_owner(owner)
+        except IOProcessUnconfirmed:
+            raise
+        except BaseException as error:
+            owner["cleanup_error"] = error
+            raise IOProcessUnconfirmed(owner) from None
+        if "error" in owner:
+            owner["error"].io_owner = owner
 
 
 def encode_launch_status(value):
@@ -1330,7 +1734,11 @@ def work():
         # Threads persist for the entire owner lifetime. Linux PDEATHSIG follows
         # the spawning thread, so do not retire it before its guardian's cleanup.
         pool = ThreadPoolExecutor(max_workers=resource_policy.MAX_JOBS, thread_name_prefix="vincula-job")
+        io_pool = None
         try:
+            if not WINDOWS:
+                io_pool = copy_io_worker.Runtime(LOCAL_RUNTIME, ownership.fileno(), generation,
+                                                 copy_controller.helper_digest(LOCAL_RUNTIME))
             active, next_observation, latest_observation, scan = {}, 0.0, None, {}
             while active or not shutdown.exists():
                 for job_id, future in list(active.items()):
@@ -1347,6 +1755,12 @@ def work():
                     transfer_state.worker_seen(db, generation)
                     large_copy_state.worker_seen(db, generation,
                                                  expected_authority_state_id=resource_policy.state_id(db))
+                    copy_endpoint_bindings.worker_seen(db, generation,
+                                                       expected_state_id=resource_policy.state_id(db))
+                if io_pool is not None:
+                    if shutdown.exists():
+                        io_pool.stop()
+                    io_pool.pulse()
                 if not shutdown.exists() and len(active) < resource_policy.MAX_JOBS:
                     rows, failures = claim_jobs(generation, resource_policy.MAX_JOBS - len(active), scan=scan)
                     for job_id, diagnostic in failures:
@@ -1355,13 +1769,17 @@ def work():
                     submit_claimed(pool, rows, active, ownership.fileno(), generation)
                 time.sleep(0.1)
         finally:
-            # Do not reconcile an unreturned future until shutdown has joined all
-            # workers, including callables that submit queued before raising.
-            # Interrupted/failed shutdown leaves the reservations held.
-            pool.shutdown(wait=True)
-            reconcile_cleanup(set())
-            with transaction() as db:
-                resource_policy.worker_stopped(db, generation)
+            try:
+                if io_pool is not None:
+                    io_pool.shutdown()
+            finally:
+                # Drain the original CPU executor even if I/O custody remains
+                # unknown. Neither executor's failure may skip the other's join.
+                pool.shutdown(wait=True)
+                reconcile_cleanup(set())
+                if io_pool is None or io_pool.closed:
+                    with transaction() as db:
+                        resource_policy.worker_stopped(db, generation)
 
 
 def reconcile_cleanup(active):
@@ -1436,6 +1854,33 @@ def claim_jobs(generation, limit, *, scan=None):
     return rows, failures
 
 
+def binding_frame_request(stream):
+    """One bounded binding request; framed input never needs EOF as a length."""
+    import math
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("Duplicate binding request field.")
+            value[key] = item
+        return value
+
+    def nonfinite(_):
+        raise ValueError("Non-finite binding request number.")
+
+    def number(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("Non-finite binding request number.")
+        return value
+
+    raw = wire_framing.read(stream, plan_journal.MAX_REQUEST_BYTES)
+    request = json.loads(raw, object_pairs_hook=unique, parse_constant=nonfinite, parse_float=number)
+    if not isinstance(request, dict) or request.pop("action", None) != "copy-binding":
+        raise ValueError("This framed endpoint accepts only copy-binding operations.")
+    return request
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1451,6 +1896,10 @@ def main():
     copy_config = commands.add_parser("large-copy-policy", help="Operator-only copy metadata policy JSON.")
     copy_config.add_argument("file", type=Path)
     copy_config.add_argument("--expected-revision")
+    io_config = commands.add_parser("copy-runtime-policy", help="Operator-only autonomous I/O policy JSON.")
+    io_config.add_argument("file", type=Path)
+    io_config.add_argument("--expected-revision")
+    commands.add_parser("copy-runtime", help="Explicit enqueue/read/Stop JSON; never policy or cleanup assertions.").add_argument("file", type=Path)
     commands.add_parser("large-copy-pending")
     for name in ("large-copy-approve", "large-copy-deny"):
         approval = commands.add_parser(name)
@@ -1460,6 +1909,16 @@ def main():
         approval.add_argument("--state-id", required=True)
     commands.add_parser("large-copy-emergency-stop").add_argument("id")
     commands.add_parser("large-copy-metadata", help="Prepare/read/fence metadata only; no copy execution.").add_argument("file", type=Path)
+    binding_config = commands.add_parser("copy-binding-policy", help="Operator-only receiving binding policy JSON.")
+    binding_config.add_argument("file", type=Path)
+    binding_config.add_argument("--expected-revision")
+    commands.add_parser("copy-binding-pending")
+    for name in ("copy-binding-approve", "copy-binding-deny"):
+        approval = commands.add_parser(name)
+        approval.add_argument("id")
+        approval.add_argument("--sha256", required=True)
+        approval.add_argument("--binding-revision", required=True, type=int)
+    commands.add_parser("copy-binding-emergency-stop").add_argument("id")
     commands.add_parser("large-files-pending")
     for name in ("large-files-approve", "large-files-deny"):
         approval = commands.add_parser(name)
@@ -1490,8 +1949,9 @@ def main():
     commands.add_parser("journal-framed-stdin")
     commands.add_parser("process-stdin")
     commands.add_parser("large-files-stdin")
+    commands.add_parser("copy-binding-framed-stdin")
     args = parser.parse_args()
-    if args.command in {"resource-policy", "large-files-policy", "large-copy-policy", "large-copy-metadata"}:
+    if args.command in {"resource-policy", "large-files-policy", "large-copy-policy", "large-copy-metadata", "copy-binding-policy", "copy-runtime-policy", "copy-runtime"}:
         with args.file.open("rb") as stream:
             raw = stream.read(16385)
         if len(raw) > 16384:
@@ -1507,6 +1967,20 @@ def main():
         if not isinstance(args.document, dict):
             parser.error("Use a metadata operation JSON object.")
         print(json.dumps(large_copy_runtime.dispatch(LOCAL_RUNTIME, **args.document)))
+    elif args.command == "copy-runtime":
+        if not isinstance(args.document, dict):
+            parser.error("Use a copy runtime operation JSON object.")
+        print(json.dumps(copy_runtime_api.dispatch(LOCAL_RUNTIME, **args.document)))
+    elif args.command == "copy-binding-framed-stdin":
+        try:
+            request = binding_frame_request(sys.stdin.buffer)
+            reply = {"result": copy_endpoint_runtime.dispatch(LOCAL_RUNTIME, **request)}
+        except (ValueError, KeyError, TypeError, sqlite3.Error, OSError, RuntimeError) as error:
+            reply = {"error": str(error)}
+        raw = json.dumps(reply, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        if len(raw) > direct_execution.MAX_RESPONSE_BYTES:
+            raw = b'{"error":"Copy binding response exceeds its size limit."}'
+        sys.stdout.buffer.write(raw + b"\n")
     elif args.command == "large-files-stdin":
         body = b""
         try:
@@ -1559,7 +2033,22 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) in {4, 7} and sys.argv[1] == "_supervise" and not WINDOWS:
+    if len(sys.argv) == 7 and sys.argv[1] == "_supervise_io" and not WINDOWS:
+        ROOT = Path.cwd()
+        DATABASE = ROOT / "jobs.sqlite3"
+        sys.exit(supervise_io_linux(int(sys.argv[2]), int(sys.argv[3]), *sys.argv[4:]))
+    elif len(sys.argv) == 5 and sys.argv[1] == "_copy_run" and not WINDOWS:
+        ROOT = Path.cwd()
+        DATABASE = ROOT / "jobs.sqlite3"
+        for value in sys.argv[2:4]:
+            if not isinstance(value, str) or str(UUID(value)) != value:
+                raise ValueError("Use canonical I/O helper identities.")
+        _io_digest(sys.argv[4])
+        result = load_adapter("copy_controller").run_local(ROOT, *sys.argv[2:])
+        if type(result) is not int:
+            raise ValueError("The fixed I/O helper must return an integer exit code.")
+        sys.exit(result)
+    elif len(sys.argv) in {4, 7} and sys.argv[1] == "_supervise" and not WINDOWS:
         # Internal children are started only with the worker's fixed private cwd.
         ROOT = Path.cwd()
         DATABASE = ROOT / "jobs.sqlite3"

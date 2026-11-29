@@ -28,7 +28,10 @@ else:
 HELPERS = ("jobs.py", "direct_execution.py", "plan_journal.py", "vincula_capabilities.py", "vincula_files.py", "wire_framing.py",
            "resource_policy.py", "worker_resources.py", "execution_plans.py", "transfer_state.py", "transfer_storage.py",
            "transfer_wire.py", "large_transfer_plans.py", "large_files.py",
-           "node_registry.py", "large_copy_state.py", "large_copy_runtime.py")
+           "node_registry.py", "large_copy_state.py", "large_copy_runtime.py",
+           "copy_endpoint_bindings.py", "copy_endpoint_runtime.py", "node_ssh.py",
+           "copy_io_state.py", "copy_io_exchange.py", "copy_transport.py", "copy_flow.py",
+           "copy_controller.py", "copy_io_worker.py", "copy_runtime_api.py")
 UNIT = "vincula-core-worker.service"
 OLD_UNIT = "vincula-agent-worker.service"
 ACTIVE = ("pending", "queued", "running", "stopping")
@@ -68,7 +71,9 @@ def table_digests(db):
     for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
         if name not in {"policy", "direct_execution_policy", "worker_environment", "resource_worker"}:
             columns = {"large_file_workers": "generation",
-                       "large_copy_worker_attestations": "generation,state_id"}.get(name, "*")
+                       "large_copy_worker_attestations": "generation,state_id",
+                       "copy_binding_workers": "generation,state_id",
+                       "copy_io_workers": "generation,state_id,capability"}.get(name, "*")
             rows = [tuple(row) for row in db.execute('SELECT ' + columns + ' FROM "' + name.replace('"', '""') + '"')]
             tables[name] = hashlib.sha256(repr(sorted(rows, key=repr)).encode()).hexdigest()
     return tables
@@ -80,7 +85,10 @@ def require(condition, message):
 ATTESTATIONS = {
     "large_file_workers": ("file", ("generation",)),
     "large_copy_worker_attestations": ("copy", ("generation", "state_id")),
+    "copy_binding_workers": ("binding", ("generation", "state_id")),
+    "copy_io_workers": ("I/O", ("generation", "state_id", "capability")),
 }
+INVALID_WORKER_PREFIX = "Invalid "
 
 def worker_attestation_snapshot(db, table):
     """Read one explicitly known attestation schema in the caller's transaction."""
@@ -93,16 +101,21 @@ def worker_attestation_snapshot(db, table):
     schema = [("generation", "TEXT", 0, None, 1)]
     if "state_id" in identity:
         schema.append(("state_id", "TEXT", 1, None, 0))
+    if "capability" in identity:
+        schema.append(("capability", "TEXT", 1, None, 0))
     require(columns == schema + [("seen", "REAL", 1, None, 0)],
             "Unknown " + label + "-worker attestation schema")
     rows = sorted([list(row) for row in db.execute("SELECT " + ",".join((*identity, "seen")) + " FROM " + table)])
     for row in rows:
-        for value in row[:-1]:
-            require(isinstance(value, str) and str(UUID(value)) == value,
-                    "Invalid " + label + "-worker identity")
+        for field, value in zip(identity, row[:-1]):
+            if field == "capability":
+                validate_io_capability(value)
+            else:
+                require(isinstance(value, str) and str(UUID(value)) == value,
+                        INVALID_WORKER_PREFIX + label + "-worker identity")
         seen = row[-1]
         require(type(seen) in (int, float) and math.isfinite(seen) and seen >= 0,
-                "Invalid " + label + "-worker attestation time")
+                INVALID_WORKER_PREFIX + label + "-worker attestation time")
     worker = db.execute("SELECT generation,protocol,heartbeat FROM resource_worker WHERE id=1").fetchone() if "resource_worker" in tables else None
     generation = worker[0] if worker else None
     if generation is not None:
@@ -115,9 +128,29 @@ def worker_attestation_snapshot(db, table):
     if "state_id" in identity:
         row = db.execute("SELECT state_id FROM resource_identity WHERE id=1").fetchone()
         require(row is not None and isinstance(row[0], str) and str(UUID(row[0])) == row[0],
-                "Invalid copy-worker resource state identity")
+                INVALID_WORKER_PREFIX + label + "-worker resource state identity")
         snapshot["state_id"] = row[0]
+    if "capability" in identity:
+        snapshot["has_capability"] = True
     return snapshot
+
+def validate_io_capability(raw):
+    value = json.loads(raw, object_pairs_hook=unique_object)
+    require(type(value) is dict and set(value) == {"version", "helpers_sha256"}
+            and type(value["version"]) is int and value["version"] == 1
+            and isinstance(value["helpers_sha256"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", value["helpers_sha256"]) is not None
+            and raw == json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False),
+            "Invalid I/O-worker capability")
+    return value
+
+def release_io_capability(manifest):
+    # Same fixed 27-helper mapping/canonical digest as copy_controller.helper_digest.
+    # The caller verifies every release/installed byte against the operator pin;
+    # no release module is imported or executed to calculate this value.
+    helpers = {name: manifest["files"]["agent/" + name]["sha256"] for name in HELPERS}
+    return {"version": 1, "helpers_sha256": sha(json.dumps(
+        helpers, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii"))}
 
 def file_worker_snapshot(db):
     return worker_attestation_snapshot(db, "large_file_workers")
@@ -135,7 +168,8 @@ def preserve_file_attestations(before, after, *, successor=False, expected_gener
 def preserve_copy_attestations(before, after, **options):
     return preserve_worker_attestations(before, after, label="copy", **options)
 
-def preserve_worker_attestations(before, after, *, successor=False, expected_generation=None, now=None, label):
+def preserve_worker_attestations(before, after, *, successor=False, expected_generation=None, now=None, label,
+                                 expected_capability=None):
     """Accept only a live owner's seen refresh, or one verified successor row.
 
     The predecessor's row set is immutable: a previously missing attestation
@@ -166,10 +200,11 @@ def preserve_worker_attestations(before, after, *, successor=False, expected_gen
     require(current.keys() == previous.keys() | {generation}
             and all(current[g] == seen for g, seen in previous.items()),
             "Successor changed historical " + label + "-worker attestations")
-    require(file_worker_fresh(after, now=now), "Successor " + label + "-worker attestation is not fresh")
+    require(file_worker_fresh(after, now=now, expected_capability=expected_capability),
+            "Successor " + label + "-worker attestation is not fresh")
     return after
 
-def file_worker_fresh(snapshot, now=None):
+def file_worker_fresh(snapshot, now=None, *, expected_capability=None):
     if snapshot is None:  # Legacy receiver without this schema.
         return True
     now = time.time() if now is None else now
@@ -177,6 +212,9 @@ def file_worker_fresh(snapshot, now=None):
     row = next((row for row in snapshot["rows"] if row[0] == snapshot["generation"]), None)
     seen = row[-1] if row else None
     bound = "state_id" not in snapshot or (row is not None and row[1] == snapshot["state_id"])
+    if snapshot.get("has_capability"):
+        bound = (bound and expected_capability is not None and row is not None
+                 and validate_io_capability(row[2]) == expected_capability)
     return (bound and snapshot["protocol"] == 2 and not snapshot["retired"]
             and type(heartbeat) in (int, float) and math.isfinite(heartbeat)
             and type(seen) in (int, float) and math.isfinite(seen)
@@ -193,6 +231,66 @@ def large_file_busy(db):
                            "('denied','revoked','cleaned','published','stopped')").fetchone()[0] if "large_file_endpoints" in tables else 0
     attempts = db.execute("SELECT count(*) FROM large_file_attempts WHERE cleanup_confirmed=0").fetchone()[0] if "large_file_attempts" in tables else 0
     return endpoints + attempts
+
+def copy_io_busy(db):
+    """Read-only idle backstop, never cleanup/reconcile someone else's copy.
+
+    CPU jobs and local slot release cannot prove endpoint/relay cleanup. Old
+    never-claimed/never-called auto-cancellations legitimately have no receipts.
+    SQL evidence is checked for integrity/scope, not invented native barriers.
+    """
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    busy = 0
+    if "large_copy_controllers" in tables:
+        busy += db.execute("SELECT count(*) FROM large_copy_controllers WHERE phase!='stopped' "
+                           "OR cleanup_epoch IS NULL OR cleanup_epoch!=epoch OR runtime_run_id IS NOT NULL").fetchone()[0]
+    if "copy_io_runs" not in tables:
+        return busy
+    required = {"copy_io_claims", "copy_io_launches", "copy_io_calls", "copy_io_cleanup", "copy_io_reconciliations"}
+    require(required <= tables, "Incomplete copy I/O cleanup ledger")
+    busy += db.execute("SELECT count(*) FROM copy_io_runs WHERE phase!='finished' "
+                       "OR finished IS NULL OR reconciled!=1").fetchone()[0]
+    busy += db.execute("SELECT count(*) FROM copy_io_claims WHERE released IS NULL").fetchone()[0]
+    for table in required:
+        require(db.execute("SELECT count(*) FROM " + table + " AS evidence LEFT JOIN copy_io_runs AS run "
+                           "ON run.run_id=evidence.run_id WHERE run.run_id IS NULL").fetchone()[0] == 0,
+                "Orphan copy I/O evidence prevents setup")
+    keys = db.execute("SELECT run_id FROM copy_io_claims UNION SELECT run_id FROM copy_io_calls").fetchall()
+    for (key,) in keys:
+        claim = db.execute("SELECT document FROM copy_io_claims WHERE run_id=?", (key,)).fetchone()
+        require(claim is not None, "Copy I/O call lacks its original claim")
+        claim = json.loads(claim[0], object_pairs_hook=unique_object)
+        claim_fields = {"kind", "run_id", "controller_id", "controller_epoch", "authority_state_id",
+                        "generation", "cleanup_nonce", "context_sha256"}
+        require(type(claim) is dict and set(claim) == claim_fields
+                and claim.get("run_id") == key and claim.get("kind") == "copy-io",
+                "Invalid original copy I/O claim")
+        receipts = {}
+        for table in ("copy_io_cleanup", "copy_io_reconciliations"):
+            row = db.execute("SELECT document,document_sha256 FROM " + table + " WHERE run_id=?", (key,)).fetchone()
+            require(row is not None, "Copy I/O cleanup/reconciliation receipt missing")
+            value = json.loads(row[0], object_pairs_hook=unique_object)
+            canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+            require(row[0] == canonical and sha(canonical.encode("ascii")) == row[1],
+                    "Copy I/O receipt digest differs")
+            receipts[table] = value
+        cleanup, reconciliation = receipts["copy_io_cleanup"], receipts["copy_io_reconciliations"]
+        launch = db.execute("SELECT intent_sha256,launch_possible FROM copy_io_launches WHERE run_id=?", (key,)).fetchone()
+        intent = sha(json.dumps({"version": 1, "kind": "copy-io-launch", "claim": claim},
+                               sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii"))
+        require(launch is not None and launch[0] == intent and launch[1] in (0, 1), "Copy I/O launch ticket differs")
+        proofs = {"never-launched", "guardian-tree-quiescent"} if launch[1] else {"executor-drained-never-launched"}
+        require(type(cleanup) is dict and set(cleanup) == claim_fields | {"protocol_version", "intent_sha256", "proof"}
+                and cleanup.get("kind") == "copy-io-cleanup" and type(cleanup.get("protocol_version")) is int
+                and cleanup["protocol_version"] == 1 and cleanup.get("proof") in proofs
+                and all(cleanup.get(name) == value for name, value in claim.items() if name != "kind")
+                and type(reconciliation) is dict and set(reconciliation) == {
+                    "version", "kind", "claim", "intent_sha256", "calls_sha256", "endpoints", "relay"}
+                and type(reconciliation.get("version")) is int and reconciliation["version"] == 1
+                and reconciliation.get("kind") == "copy-io-reconciliation" and reconciliation.get("claim") == claim
+                and cleanup.get("intent_sha256") == reconciliation.get("intent_sha256") == intent,
+                "Copy I/O receipt scope differs")
+    return busy
 
 def linux_only():
     require(sys.platform.startswith("linux"), "Core receiver setup requires Linux")
@@ -310,6 +408,7 @@ class Installer:
         self.created_fds = {}
         self._payload_pins = ExitStack()
         self.user_disabled = self.user_stopped = self.system_started = False
+        self._copy_capability = None
 
     def command(self, argv, **kwargs):
         return self.runner(argv, account=self.account, **kwargs)
@@ -332,10 +431,11 @@ class Installer:
             tables = table_digests(db)
             file_workers = attestation_snapshots(db) if file_attestations else None
             file_busy = large_file_busy(db)
+            io_busy = copy_io_busy(db)
         require(read_file(self.db, {self.account.pw_uid})[1] == identity, "Database inode changed")
         require(pair[0] in {"ask", "full"} and pair[1] in (0, 1), "Invalid initialized owner policy")
         result = {"policy": pair, "active": active, "worker_path": row[0] if row else None,
-                  "tables": tables, "large_file_busy": file_busy}
+                  "tables": tables, "large_file_busy": file_busy, "copy_io_busy": io_busy}
         if file_attestations:
             result["file_attestations"] = file_workers
         return result
@@ -347,9 +447,20 @@ class Installer:
         Resume RPC can race it. State/digest checks remain required, and setup
         does not promise uninterrupted upgrades concurrent with file RPCs.
         """
-        require(self.state_snapshot()["large_file_busy"] == 0,
+        observed = self.state_snapshot()
+        require(observed["large_file_busy"] == 0,
                 "Large-file transfers or unconfirmed endpoint cleanup prevent setup")
-        directory = self.state / "large-file-locks"
+        require(observed["copy_io_busy"] == 0,
+                "Copy I/O work, cleanup or reconciliation prevents setup")
+        self._idle_lock_directory(self.state / "large-file-locks")
+        root = self.state / "copy-io"
+        if os.path.lexists(root):
+            info = root.lstat()
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == self.account.pw_uid
+                    and not info.st_mode & 0o077, "Unsafe copy I/O directory")
+            self._idle_lock_directory(root / "controllers")
+
+    def _idle_lock_directory(self, directory):
         if not os.path.lexists(directory):
             return
         info = directory.lstat()
@@ -384,18 +495,20 @@ class Installer:
         expected = dict(before, tables=dict(before["tables"]))
         for table, (label, _) in ATTESTATIONS.items():
             preserve_worker_attestations(previous[table], observed[table], successor=successor,
-                                         expected_generation=expected_generation, label=label)
+                                         expected_generation=expected_generation, label=label,
+                                         expected_capability=self._copy_capability)
             if observed[table] is not None:
                 expected["tables"][table] = file_worker_digest(observed[table])
         require(actual["tables"] == expected["tables"], "Existing durable tables changed during file-worker cutover")
-        require(actual["active"] == 0 and actual["large_file_busy"] == 0,
+        require(actual["active"] == 0 and actual["large_file_busy"] == 0 and actual["copy_io_busy"] == 0,
                 "New work appeared during file-worker cutover")
         return expected, observed
 
     def _file_ready(self):
         with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
             db.execute("BEGIN")
-            return all(file_worker_fresh(snapshot) for snapshot in attestation_snapshots(db).values())
+            return all(file_worker_fresh(snapshot, expected_capability=self._copy_capability)
+                       for snapshot in attestation_snapshots(db).values())
 
     def lock_owners(self):
         path = self.state / "worker.lock"
@@ -494,6 +607,7 @@ class Installer:
     def plan(self):
         cfg = self.settings
         manifest = self._verify_release()
+        self._copy_capability = release_io_capability(manifest)
         state = self.state_snapshot(file_attestations=True)
         file_workers = state.pop("file_attestations")
         require(state["active"] == 0, "Existing active work prevents setup")

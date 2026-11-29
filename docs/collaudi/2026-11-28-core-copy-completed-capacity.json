@@ -1,0 +1,97 @@
+{
+  "format": "vincula-core-copy-completed-capacity",
+  "version": 1,
+  "recorded_at": "2026-11-28T21:20:27.717982+00:00",
+  "parent_qualification": {
+    "file": "2026-11-28-core-copy-stop-outcome.json",
+    "sha256": "e52d37a04e102a2b28ebcfceee82c53437ed1253b17d103adfd2a595dced0ccb",
+    "commit": "eb4b55f5a936e52223de5beb90c4f6aca66b7971"
+  },
+  "source_helpers_sha256": {
+    "jobs.py": "fd8d867705d75f008c1e932fa08c5c6e4d524e71718c5312ef28fc83ad4da30e",
+    "direct_execution.py": "f01d2f226db281632f210791247ea6d5110e4adb7af2e55ec9fc9601db96a4e4",
+    "plan_journal.py": "5f1aa0e9739eebaa49e6ff3454a8b98bbaee2a5375cc07184fada626c42f8160",
+    "vincula_capabilities.py": "6558cb92bed0314579f3ee3fcadb94c981519e44ecbd77f0884f7cfe8ca861c6",
+    "vincula_files.py": "f08bf48a6821083ae3c07d86713db42efd3af804bde92bb1ee87bd53e1faf50e",
+    "wire_framing.py": "88050f812f3e37ba6a0a8e8761788464c7fb8b8bd48a782ad98b8a70e107e330",
+    "resource_policy.py": "663e870ad36121be973fc74fdf0dec18592f4288efc08cab32ef64ddc872564d",
+    "worker_resources.py": "73f5062da82645584cab900bdcc38ccc9e02607e1fd3a9aa251182783fca9f53",
+    "execution_plans.py": "48ba11895b8725b06b49b4cf51e0fa4b9afba3515fe1132362035c16f820d303",
+    "transfer_state.py": "dec4028e1977dba5d28c6a2fd50b37d0535ed348aafbed097f01096e84522f08",
+    "transfer_storage.py": "dc2e9b624f87387cc51850a030b5306710151df251ae05572eb86ff8549b42eb",
+    "transfer_wire.py": "7e0827c36bbf5185d20b8984ac4b163552803957da2df6f32cfffe39f73569ff",
+    "large_transfer_plans.py": "69c057ef45f0a39166d320fe18c73291447c612aea54fd2867f23172d71b2910",
+    "large_files.py": "bfbc948a8135b9627ef3cfa574eaab9a688e9d4640ef20e8e82f2ada22728430",
+    "node_registry.py": "1de09309d644a9024dbbbab986246bafb0a1bb2abfea0c46ebcc3d7bc7221d15",
+    "node_ssh.py": "916d804112e804585d91c93029c0232f46172036547d8a24472c11851da89614",
+    "large_copy_state.py": "2399ddfb38fc8d8905fa54c279d868fc8c5a047096f88cf324afc64a3a32d17d",
+    "large_copy_runtime.py": "214a389e668c6ff9d06edbabfc882c943e328ccf5dbfcb7bd1b1d8af717fa451",
+    "copy_endpoint_bindings.py": "a35732a27dbc1440b889193fa38618eb868f30f51c95801499d34f4c32759c7f",
+    "copy_endpoint_runtime.py": "1c396d50aacf7881ebc68d9e4dfb5bdcea6644655a1aafd84971c3bb659c1a55",
+    "copy_io_state.py": "1df175c8d3c24c56036b84653db24d8785e2995061bfa88b77a2edb75e9ef78a",
+    "copy_io_exchange.py": "39cebbfefb7cfce9593661f6b23f2f1cdaa61b945797a2c95c09b1714a39842e",
+    "copy_transport.py": "39cbb48352bede13ced76795694a7a54098478dd3055710e31512c54ea73389b",
+    "copy_flow.py": "09b643d0a8f9a014b9c3c79d715a23bd5312af02e8bd5de6dd9ac83b4155bce9",
+    "copy_controller.py": "5057d32ddfe0571fdc6137defee503414e94d5a3d29542300e659a165e0bb2c2",
+    "copy_io_worker.py": "d69d628129f96c09702cd84c6ffbbeb94f6b3f4f8ff6a1236e06d8bcb1ae87bb",
+    "copy_runtime_api.py": "45c93069aaca0300098a760804bfd0ad44eee3157732e5cf39c20c84c218eff1"
+  },
+  "changed_tests_sha256": {
+    "test_copy_controller.py": "56c460d2da3a43ad7221cee8ecdb9af238046d058371f212e6aca370391a6b60",
+    "test_copy_node_runtime.py": "93b5bbc12b7131d55176f64204df2de8d252e30475b029a54faf8f2a5786fb6b"
+  },
+  "targeted_suite": {
+    "tests": 196,
+    "skipped": 0,
+    "warnings_as_errors": true,
+    "seconds": 68.743,
+    "result": "pass",
+    "log_sha256": "1768d4e91b21b0187c8ecb67da4c96a4c7373364a0eae0e66a96e0f326c3b955"
+  },
+  "fix": {
+    "scope": "Completed, reconciled copies previously retained phase=enrolling and consumed the pending metadata limit.",
+    "change": "In the same transaction, retire only the completed copy metadata after validated result/WAL/publication/endpoint cleanup, original guardian cleanup and scoped I/O reconciliation. Reuse existing stop+confirmed-cleanup states.",
+    "strict_checks": [
+      "Copy purpose only; enrollment remains ready for subsequent copying",
+      "Original authority history, exact intent and worker generation",
+      "No remaining or foreign runtime link",
+      "Exact original epoch or its original stopping/stopped successor",
+      "Idempotent already-stopped cleanup; reject and roll back foreign runtime or successor"
+    ],
+    "no_new_remote_operations": true,
+    "history_outbox_decisions_preserved": true,
+    "no_ttl_or_new_schema": true
+  },
+  "real_core_flow_repeated": {
+    "workers": 3,
+    "scope": "Three actual temporary Core workers, Linux guardian and endpoint processes on one host. SSH is replaced by an owned local exec adapter; no network authentication qualification.",
+    "bytes": 67109121,
+    "blocks": 17,
+    "sha256": "fe4b61259a80197c720de4ee545f543dbda87b438d31bb0648e7270b572eecb3",
+    "cpu_slots_per_worker": 1,
+    "original_mcp_stdio_closed_before_data_rpc": true,
+    "copy_completed_after_mcp_closed": true,
+    "actual_publication_receipt_validated": true,
+    "actual_guardian_cleanup_receipt_validated": true,
+    "endpoint_staging_cleaned": true,
+    "local_io_slots_after_copy": 0,
+    "original_workers_exit_codes": [
+      0,
+      0,
+      0
+    ],
+    "temporary_fixture_removed_only_after_confirmed_cleanup": true,
+    "private_interpreter_fixture": true,
+    "max_pending_enrollments": 1,
+    "completed_original_metadata_phase": "stopped",
+    "new_metadata_only_intent_admitted": true,
+    "total_metadata_records_after_next_intent": 2,
+    "active_metadata_records_after_next_intent": 1,
+    "new_remote_jobs_or_endpoints_created_for_admission_probe": false
+  },
+  "independent_review": "Eight SQL/TEMP tests (with explicit trusted-proof seams) and independent scoped review passed; the actual three-worker oracle is the 196-test run above.",
+  "physical_network_qualified": false,
+  "production_changed": false,
+  "system_reboots": 0,
+  "merge_performed": false
+}
