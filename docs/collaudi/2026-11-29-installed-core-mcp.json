@@ -1,0 +1,126 @@
+{
+  "date": "2026-11-29",
+  "runtime_source_commit": "6a6877cb9b9539c1e0892285c52699b9c74f265d",
+  "source_archive_sha256": "cd908945bd12418736d25e10c4b082bc6ae6f2262e6308bca19fd7142b54049b",
+  "source_manifest_sha256": "c224450be0a89f6f9c2b798b35c6ed3b557606c9f7ce957c726e1985a271dfb9",
+  "plan_id": "99aaae2e-694a-4e18-9da6-cbf6b8aab4cb",
+  "authority_node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+  "manifest_sha256": "ea068c9351b9d3b8fae037596666ec41ad934fb0e6c272bab5dad5e4bf638ede",
+  "jobs": [
+    {
+      "id": "19cd3c76-9bc8-527e-a376-c8b91871200c",
+      "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+      "state": "completed",
+      "exit_code": 0,
+      "created": 1795954021.239389,
+      "finished": 1795954021.5757809
+    },
+    {
+      "id": "25b07b5c-2cf8-5659-958e-2b03fc09c3d3",
+      "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+      "state": "completed",
+      "exit_code": 0,
+      "created": 1795954023.488153,
+      "finished": 1795954024.3336403
+    },
+    {
+      "id": "6e5043bb-69d1-5960-b73d-779596cb55ab",
+      "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+      "state": "completed",
+      "exit_code": 0,
+      "created": 1795954022.4644759,
+      "finished": 1795954022.9823985
+    }
+  ],
+  "resources": {
+    "0d97d16f-1624-4467-b834-f0592a4d29ab": {
+      "state_id": "b7aac8bb-b59f-819c-fa09-44b3c66abca9",
+      "generation": "8908cb99-a5a9-4804-8e0f-1cb335fb4b4a",
+      "worker_fresh": true,
+      "hard_limits_enforced": {
+        "cpu": false,
+        "memory": false,
+        "gpu": false
+      }
+    },
+    "a197f389-14b2-4716-86a2-70314e2ee4e2": {
+      "state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+      "generation": "57b493bb-5e54-45ba-84ee-84cee3e5082b",
+      "worker_fresh": true,
+      "hard_limits_enforced": {
+        "cpu": false,
+        "memory": false,
+        "gpu": false
+      }
+    },
+    "12365c6d-f1c3-41ad-a4cb-458363b2fae5": {
+      "state_id": "7f77a211-2359-0549-3560-482df866c916",
+      "generation": "b32bd58e-99e4-4ef3-ae1a-f916fd740e6b",
+      "worker_fresh": true,
+      "hard_limits_enforced": {
+        "cpu": false,
+        "memory": false,
+        "gpu": false
+      }
+    }
+  },
+  "origins": {
+    "ubuntu": {
+      "tools": 27,
+      "nodes_available": 3,
+      "saved_configuration_used": true,
+      "same_original_jobs_and_timestamps": true,
+      "replay_without_reexecution": false,
+      "original_sdk_child_exit": 0,
+      "evidence_sha256": "0046f6ec0d3806fd355dbf8626691d153068faf8b0bc96ed5b8565dfa171549a"
+    },
+    "kali": {
+      "tools": 27,
+      "nodes_available": 3,
+      "saved_configuration_used": true,
+      "same_original_jobs_and_timestamps": true,
+      "replay_without_reexecution": true,
+      "original_sdk_child_exit": 0,
+      "evidence_sha256": "3b6586d6e95dc99c02c456307d0d93315d7c7889975e6123f66eb62c77dd52a0"
+    },
+    "windows": {
+      "tools": 27,
+      "nodes_available": 3,
+      "saved_configuration_used": true,
+      "same_original_jobs_and_timestamps": true,
+      "replay_without_reexecution": true,
+      "original_sdk_child_exit": 0,
+      "evidence_sha256": "9e4e8577dd3f932727e2c64c0ce088e1f50b503781fc24ae33b91e5456e69a18"
+    }
+  },
+  "windows_context": {
+    "interactive_same_user": true,
+    "integrity_rid": 8192,
+    "on_demand_unique_task_removed_after_original_child_exit_zero": true,
+    "existing_tasks_unchanged": true
+  },
+  "configuration_changes": {
+    "only_saved_vincula_args_last_string": true,
+    "command_flags_environment_and_other_toml_bytes_preserved": true,
+    "file_security_preserved": true,
+    "windows_sddl_exact": true,
+    "posix_config_parent_group_write_removed": true,
+    "application_or_other_agent_restart": false
+  },
+  "scope": {
+    "receivers": "installed production Core9 workers, protocol2, full/native preauthorized",
+    "mcp_clients": "fresh SDK stdio sessions using each saved configuration; already-open Codex clients not forcibly restarted",
+    "payload": "one synthetic print command per receiver; no new registration",
+    "policy_changes_during_smoke": false,
+    "os_reboots": 0,
+    "desktop_or_clipboard_actions": false,
+    "network_disconnection_simulated": false,
+    "benchmark_or_speedup_measured": false,
+    "hard_resource_limits_enforced": false
+  },
+  "limitations": [
+    "The preceding nested SSH Windows harness stalled on framed stdin; a separate same-user Medium task passed. This does not establish the cause of the nested-context limitation.",
+    "Kali connectivity required restoration of its missing connected Wi-Fi route. This qualification does not establish persistence of that route over another network change or reboot.",
+    "This is an SDK MCP qualification on physical origins, not a new model-driven Codex app run. Existing clients remain backward-compatible."
+  ]
+}

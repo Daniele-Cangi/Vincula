@@ -8,6 +8,7 @@ import hashlib
 import inspect
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -56,18 +57,147 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 def table_digests(db):
-    """Canonical values for both tuple connections and the runtime's SQLite.Row."""
+    """Durable values, with live timestamps projected out explicitly.
+
+    Retirement history, identity, policy, requests and claims remain protected.
+    Only the verified predecessor retirement is admitted during its drain.
+    File/copy attestation generations and copy state IDs stay in this digest.
+    Their scoped row changes and historical timestamps are checked separately
+    during worker cutover.
+    Keep this function self-contained: the owner command embeds its source.
+    """
     import hashlib
     tables = {}
     for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
-        if name not in {"policy", "direct_execution_policy", "worker_environment"}:
-            rows = [tuple(row) for row in db.execute('SELECT * FROM "' + name.replace('"', '""') + '"')]
+        if name not in {"policy", "direct_execution_policy", "worker_environment", "resource_worker"}:
+            columns = {"large_file_workers": "generation",
+                       "large_copy_worker_attestations": "generation,state_id",
+                       "copy_binding_workers": "generation,state_id"}.get(name, "*")
+            rows = [tuple(row) for row in db.execute('SELECT ' + columns + ' FROM "' + name.replace('"', '""') + '"')]
             tables[name] = hashlib.sha256(repr(sorted(rows, key=repr)).encode()).hexdigest()
     return tables
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+ATTESTATIONS = {
+    "large_file_workers": ("file", ("generation",)),
+    "large_copy_worker_attestations": ("copy", ("generation", "state_id")),
+    "copy_binding_workers": ("binding", ("generation", "state_id")),
+}
+
+def worker_attestation_snapshot(db, table):
+    """Read one explicitly known attestation schema in the caller's transaction."""
+    label, identity = ATTESTATIONS[table]
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if table not in tables:
+        return None
+    columns = [(row[1], row[2], row[3], row[4], row[5])
+               for row in db.execute("PRAGMA table_info(" + table + ")")]
+    schema = [("generation", "TEXT", 0, None, 1)]
+    if "state_id" in identity:
+        schema.append(("state_id", "TEXT", 1, None, 0))
+    require(columns == schema + [("seen", "REAL", 1, None, 0)],
+            "Unknown " + label + "-worker attestation schema")
+    rows = sorted([list(row) for row in db.execute("SELECT " + ",".join((*identity, "seen")) + " FROM " + table)])
+    for row in rows:
+        for value in row[:-1]:
+            require(isinstance(value, str) and str(UUID(value)) == value,
+                    "Invalid " + label + "-worker identity")
+        seen = row[-1]
+        require(type(seen) in (int, float) and math.isfinite(seen) and seen >= 0,
+                "Invalid " + label + "-worker attestation time")
+    worker = db.execute("SELECT generation,protocol,heartbeat FROM resource_worker WHERE id=1").fetchone() if "resource_worker" in tables else None
+    generation = worker[0] if worker else None
+    if generation is not None:
+        require(isinstance(generation, str) and str(UUID(generation)) == generation,
+                "Invalid resource-worker generation")
+    retired = bool(worker and "resource_worker_stops" in tables and db.execute(
+        "SELECT 1 FROM resource_worker_stops WHERE generation=?", (generation,)).fetchone())
+    snapshot = {"rows": rows, "generation": generation, "protocol": worker[1] if worker else None,
+                "heartbeat": worker[2] if worker else None, "retired": retired}
+    if "state_id" in identity:
+        row = db.execute("SELECT state_id FROM resource_identity WHERE id=1").fetchone()
+        require(row is not None and isinstance(row[0], str) and str(UUID(row[0])) == row[0],
+                "Invalid " + label + "-worker resource state identity")
+        snapshot["state_id"] = row[0]
+    return snapshot
+
+def file_worker_snapshot(db):
+    return worker_attestation_snapshot(db, "large_file_workers")
+
+def copy_worker_snapshot(db):
+    return worker_attestation_snapshot(db, "large_copy_worker_attestations")
+
+def attestation_snapshots(db):
+    return {table: worker_attestation_snapshot(db, table) for table in ATTESTATIONS}
+
+def preserve_file_attestations(before, after, *, successor=False, expected_generation=None, now=None):
+    return preserve_worker_attestations(before, after, successor=successor,
+                                        expected_generation=expected_generation, now=now, label="file")
+
+def preserve_copy_attestations(before, after, **options):
+    return preserve_worker_attestations(before, after, label="copy", **options)
+
+def preserve_worker_attestations(before, after, *, successor=False, expected_generation=None, now=None, label):
+    """Accept only a live owner's seen refresh, or one verified successor row.
+
+    The predecessor's row set is immutable: a previously missing attestation
+    arriving after the snapshot requires an explicit fresh plan. A successor
+    may append its own fresh generation once. Old generations/timestamps are
+    never dropped, rewritten or accepted merely because a worker changed.
+    """
+    if before is None or after is None:
+        require(before is after, label.title() + "-worker schema changed during cutover")
+        return after
+    previous = {row[0]: row[1:] for row in before["rows"]}
+    current = {row[0]: row[1:] for row in after["rows"]}
+    require(before.get("state_id") == after.get("state_id"), "Worker resource state identity changed")
+    if not successor:
+        require(after["generation"] == before["generation"] and current.keys() == previous.keys(),
+                "Predecessor " + label + "-worker identities changed")
+        require(all(current[g][:-1] == value[:-1] for g, value in previous.items()),
+                "Predecessor " + label + "-worker identities changed")
+        require(all(current[g] == value for g, value in previous.items()
+                    if before["retired"] or g != before["generation"]),
+                "Historical " + label + "-worker attestation changed")
+        return after
+    generation = after["generation"]
+    require(generation is not None and generation != before["generation"] and generation not in previous,
+            "A fresh successor " + label + "-worker generation is required")
+    require(expected_generation is None or generation == expected_generation,
+            "The verified successor " + label + "-worker generation changed")
+    require(current.keys() == previous.keys() | {generation}
+            and all(current[g] == seen for g, seen in previous.items()),
+            "Successor changed historical " + label + "-worker attestations")
+    require(file_worker_fresh(after, now=now), "Successor " + label + "-worker attestation is not fresh")
+    return after
+
+def file_worker_fresh(snapshot, now=None):
+    if snapshot is None:  # Legacy receiver without this schema.
+        return True
+    now = time.time() if now is None else now
+    heartbeat = snapshot["heartbeat"]
+    row = next((row for row in snapshot["rows"] if row[0] == snapshot["generation"]), None)
+    seen = row[-1] if row else None
+    bound = "state_id" not in snapshot or (row is not None and row[1] == snapshot["state_id"])
+    return (bound and snapshot["protocol"] == 2 and not snapshot["retired"]
+            and type(heartbeat) in (int, float) and math.isfinite(heartbeat)
+            and type(seen) in (int, float) and math.isfinite(seen)
+            and 0 <= now - heartbeat < 5 and 0 <= now - seen < 5)
+
+def file_worker_digest(snapshot):
+    rows = [tuple(row[:-1]) for row in snapshot["rows"]]
+    return sha(repr(sorted(rows, key=repr)).encode())
+
+def large_file_busy(db):
+    """A CPU-idle worker can still have a direct block RPC or pending cleanup."""
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    endpoints = db.execute("SELECT count(*) FROM large_file_endpoints WHERE phase NOT IN "
+                           "('denied','revoked','cleaned','published','stopped')").fetchone()[0] if "large_file_endpoints" in tables else 0
+    attempts = db.execute("SELECT count(*) FROM large_file_attempts WHERE cleanup_confirmed=0").fetchone()[0] if "large_file_attempts" in tables else 0
+    return endpoints + attempts
 
 def linux_only():
     require(sys.platform.startswith("linux"), "Core receiver setup requires Linux")
@@ -196,7 +326,7 @@ class Installer:
         raw = self.ctl("show", name, "-p", "LoadState,UnitFileState,ActiveState,MainPID,ControlGroup,FragmentPath", user=user, check=False)
         return {key: value for key, separator, value in (line.partition("=") for line in raw.splitlines()) if separator}
 
-    def state_snapshot(self):
+    def state_snapshot(self, *, file_attestations=False):
         _, identity = read_file(self.db, {self.account.pw_uid})
         with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
             db.execute("BEGIN")
@@ -205,9 +335,72 @@ class Installer:
             active = db.execute("SELECT count(*) FROM jobs WHERE state IN (?,?,?,?)", ACTIVE).fetchone()[0]
             row = db.execute("SELECT path FROM worker_environment WHERE id=1").fetchone()
             tables = table_digests(db)
+            file_workers = attestation_snapshots(db) if file_attestations else None
+            file_busy = large_file_busy(db)
         require(read_file(self.db, {self.account.pw_uid})[1] == identity, "Database inode changed")
         require(pair[0] in {"ask", "full"} and pair[1] in (0, 1), "Invalid initialized owner policy")
-        return {"policy": pair, "active": active, "worker_path": row[0] if row else None, "tables": tables}
+        result = {"policy": pair, "active": active, "worker_path": row[0] if row else None,
+                  "tables": tables, "large_file_busy": file_busy}
+        if file_attestations:
+            result["file_attestations"] = file_workers
+        return result
+
+    def _file_io_idle(self):
+        """Fail without waiting if a known synchronous endpoint lock is held.
+
+        This is an idle observation, not an admission fence: a new endpoint or
+        Resume RPC can race it. State/digest checks remain required, and setup
+        does not promise uninterrupted upgrades concurrent with file RPCs.
+        """
+        require(self.state_snapshot()["large_file_busy"] == 0,
+                "Large-file transfers or unconfirmed endpoint cleanup prevent setup")
+        directory = self.state / "large-file-locks"
+        if not os.path.lexists(directory):
+            return
+        info = directory.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == self.account.pw_uid
+                and not info.st_mode & 0o077, "Unsafe large-file lock directory")
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            require((os.fstat(descriptor).st_dev, os.fstat(descriptor).st_ino) == (info.st_dev, info.st_ino),
+                    "Large-file lock directory changed")
+            for name in os.listdir(descriptor):
+                require(name.endswith(".lock") and str(UUID(name[:-5])) == name[:-5],
+                        "Unknown large-file custody lock")
+                lock = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=descriptor)
+                try:
+                    current = os.fstat(lock)
+                    require(stat.S_ISREG(current.st_mode) and current.st_nlink == 1
+                            and current.st_uid == self.account.pw_uid, "Unsafe large-file custody lock")
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError as error:
+                        raise ValueError("Large-file endpoint I/O remains active") from error
+                    finally:
+                        fcntl.flock(lock, fcntl.LOCK_UN)
+                finally:
+                    os.close(lock)
+        finally:
+            os.close(descriptor)
+
+    def _file_preserved(self, before, previous, *, successor=False, expected_generation=None):
+        actual = self.state_snapshot(file_attestations=True)
+        observed = actual.pop("file_attestations")
+        expected = dict(before, tables=dict(before["tables"]))
+        for table, (label, _) in ATTESTATIONS.items():
+            preserve_worker_attestations(previous[table], observed[table], successor=successor,
+                                         expected_generation=expected_generation, label=label)
+            if observed[table] is not None:
+                expected["tables"][table] = file_worker_digest(observed[table])
+        require(actual["tables"] == expected["tables"], "Existing durable tables changed during file-worker cutover")
+        require(actual["active"] == 0 and actual["large_file_busy"] == 0,
+                "New work appeared during file-worker cutover")
+        return expected, observed
+
+    def _file_ready(self):
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+            db.execute("BEGIN")
+            return all(file_worker_fresh(snapshot) for snapshot in attestation_snapshots(db).values())
 
     def lock_owners(self):
         path = self.state / "worker.lock"
@@ -306,14 +499,17 @@ class Installer:
     def plan(self):
         cfg = self.settings
         manifest = self._verify_release()
-        state = self.state_snapshot()
+        state = self.state_snapshot(file_attestations=True)
+        file_workers = state.pop("file_attestations")
         require(state["active"] == 0, "Existing active work prevents setup")
+        self._file_io_idle()
         worker_path = valid_worker_path(cfg.worker_path if cfg.worker_path is not None else state["worker_path"])
         payloads = self.payloads(worker_path)
         self._check_payloads(payloads)
         old, old_bytes = self._legacy_worker()
         return {"source_commit": manifest["source_commit"], "owner": cfg.owner, "home": str(self.home),
-                "before": state, "target_policy": [cfg.access, int(cfg.native_execution == "enable")],
+                "before": state, "file_workers": file_workers,
+                "target_policy": [cfg.access, int(cfg.native_execution == "enable")],
                 "payloads": payloads, "old_unit": old, "old_bytes": old_bytes, "system_unit": self.show(UNIT)}
 
     def _root_parents(self, directory):
@@ -371,7 +567,7 @@ class Installer:
     def _wait_ready(self):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            if self.ready():
+            if self.ready() and self._file_ready():
                 return
             time.sleep(0.2)
         raise RuntimeError("System worker readiness not confirmed")
@@ -382,6 +578,39 @@ class Installer:
         while self.show(unit, user=user).get("ActiveState") == "active" and time.monotonic() < deadline:
             time.sleep(0.2)
         require(self.show(unit, user=user).get("ActiveState") != "active" and self.state_snapshot()["active"] == 0, "Graceful worker drain not confirmed; no forced stop")
+
+    def _resource_history(self):
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+            db.execute("BEGIN")
+            tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            history = dict(db.execute("SELECT generation,stopped FROM resource_worker_stops")) if "resource_worker_stops" in tables else {}
+            row = db.execute("SELECT generation FROM resource_worker WHERE id=1").fetchone() if "resource_worker" in tables else None
+        generation = row[0] if row is not None and row[0] not in history else None
+        if generation is not None:
+            require(isinstance(generation, str) and str(UUID(generation)) == generation, "Invalid predecessor worker generation")
+        return history, generation
+
+    def _drain_predecessor(self, before):
+        history, generation = self._resource_history()
+        if "resource_worker_stops" in before["tables"]:
+            require(sha(repr(sorted(history.items(), key=repr)).encode()) == before["tables"]["resource_worker_stops"],
+                    "Worker retirement history changed before drain")
+        self._drain(OLD_UNIT, user=True)
+        self.ctl("stop", OLD_UNIT, user=True)
+        retired, _ = self._resource_history()
+        expected_history = dict(history)
+        if generation is not None:
+            stopped = retired.get(generation)
+            require(type(stopped) in (int, float) and math.isfinite(stopped) and stopped >= 0,
+                    "Predecessor worker retirement not confirmed")
+            expected_history[generation] = stopped
+        require(retired == expected_history, "Worker retirement history changed outside the drained generation")
+        after = self.state_snapshot()
+        expected = dict(before, tables=dict(before["tables"]))
+        if generation is not None:
+            expected["tables"]["resource_worker_stops"] = sha(repr(sorted(expected_history.items(), key=repr)).encode())
+        require(after == expected, "Existing state changed during worker drain")
+        return expected
 
     def _rollback(self, plan):
         require(self.state_snapshot()["active"] == 0, "Rollback deferred: new work exists")
@@ -428,23 +657,29 @@ class Installer:
                 os.close(descriptor)
 
     def _cutover(self, plan):
+        preserved, _ = self._file_preserved(plan["before"], plan["file_workers"])
+        self._file_io_idle()
         for path, raw in plan["payloads"].items():
             self._put(path, raw)
         self._native_verify()
         self.ctl("daemon-reload")
-        require(self.state_snapshot() == plan["before"], "State changed before worker cutover")
+        require(self.state_snapshot() == preserved, "State changed before worker cutover")
         if plan["old_unit"].get("UnitFileState") in {"enabled", "enabled-runtime"}:
             self.user_disabled = True
             self.ctl("--no-reload", *(["--runtime"] if plan["old_unit"].get("UnitFileState") == "enabled-runtime" else []), "disable", OLD_UNIT, user=True)
         if plan["old_unit"].get("ActiveState") == "active":
+            self._file_io_idle()
             self.user_stopped = True
-            self._drain(OLD_UNIT, user=True)
-            self.ctl("stop", OLD_UNIT, user=True)
+            preserved = self._drain_predecessor(preserved)
         require(not self.lock_owners() and self.state_snapshot()["active"] == 0, "Previous worker/work still present")
+        preserved, retired = self._file_preserved(preserved, plan["file_workers"])
+        plan["retired_file_workers"] = retired
         self.system_started = True
         self.ctl("enable", "--now", UNIT)
         self._wait_ready()
-        require(self.state_snapshot()["tables"] == plan["before"]["tables"], "Existing tables changed")
+        preserved, successor = self._file_preserved(preserved, retired, successor=True)
+        plan["successor_file_generation"] = next((row["generation"] for row in successor.values() if row is not None), None)
+        return preserved
 
     def _install_failure(self, error, plan, policy_attempted, committed):
         if policy_attempted and not committed:
@@ -464,7 +699,7 @@ class Installer:
 
     def _install(self):
         plan = self.plan()
-        if all(path.exists() for path in plan["payloads"]) and plan["system_unit"].get("UnitFileState") == "enabled" and self.ready() and plan["before"]["policy"] == plan["target_policy"]:
+        if all(path.exists() for path in plan["payloads"]) and plan["system_unit"].get("UnitFileState") == "enabled" and self.ready() and self._file_ready() and plan["before"]["policy"] == plan["target_policy"]:
             return {"applied": False, "already_configured": True, "worker_running": True, "desktop_ready": False}
         require(not os.path.lexists(self.unit_file), "Existing system worker needs separate repair/upgrade review")
         require(plan["system_unit"].get("ActiveState") != "active", "Existing active system worker is not owned by setup")
@@ -481,12 +716,14 @@ class Installer:
         committed = policy_attempted = False
         result = {"applied": False, "backup": str(backup), "desktop_ready": False}
         try:
-            self._cutover(plan)
+            preserved = self._cutover(plan)
             policy_attempted = True
-            self._policy(plan["before"])
+            self._policy(preserved)
             committed = True
             after = self.state_snapshot()
-            require(after["policy"] == plan["target_policy"] and after["tables"] == plan["before"]["tables"] and self.ready(), "Post-install state not confirmed")
+            self._file_preserved(preserved, plan["retired_file_workers"], successor=True,
+                                 expected_generation=plan["successor_file_generation"])
+            require(after["policy"] == plan["target_policy"] and after["tables"] == preserved["tables"] and self.ready() and self._file_ready(), "Post-install state not confirmed")
             result.update(applied=True, worker_running=True, policy=after["policy"], reboot_verified=False)
         except Exception as error:
             result.update(self._install_failure(error, plan, policy_attempted, committed))

@@ -1,0 +1,132 @@
+{
+  "format": "vincula-operational-batch-recovery",
+  "version": 1,
+  "date": "2026-11-28",
+  "original_origin": "ubuntu",
+  "recovery_origin": "kali",
+  "batch_id": "02d09532-1024-471f-9593-5be0b30ae7d6",
+  "synthetic_program": "qa-recovery-809a387b6d70464199255d805117688d",
+  "all_initial_states": "queued",
+  "original_client_context_closed_at_unix": 1795906368.4700158,
+  "original_jobs": [
+    {
+      "node": "ubuntu",
+      "job_id": "ab4d91a0-67c6-5ad2-ac40-eae7a028e540",
+      "state": "completed",
+      "exit_code": 0,
+      "created": 1795906367.2721088,
+      "finished": 1795906373.6685479,
+      "result": {
+        "token": "809a387b-6d70-4641-9925-5d805117688d",
+        "node": "ubuntu",
+        "value": 760761
+      },
+      "stderr_empty": true,
+      "reported_finish_after_close_clock_comparison": true,
+      "same_host_clock_comparison": true,
+      "observed_completed_on_later_read": true
+    },
+    {
+      "node": "windows",
+      "job_id": "eb70dec1-a552-56cf-9f48-6343e5f7c8ae",
+      "state": "completed",
+      "exit_code": 0,
+      "created": 1795906368.0159464,
+      "finished": 1795906374.5531564,
+      "result": {
+        "token": "809a387b-6d70-4641-9925-5d805117688d",
+        "node": "windows",
+        "value": 760761
+      },
+      "stderr_empty": true,
+      "reported_finish_after_close_clock_comparison": true,
+      "same_host_clock_comparison": false,
+      "observed_completed_on_later_read": true
+    },
+    {
+      "node": "kali",
+      "job_id": "b61dbfb6-09f4-5700-8fbe-57d01955908c",
+      "state": "completed",
+      "exit_code": 0,
+      "created": 1795906367.976486,
+      "finished": 1795906374.5163584,
+      "result": {
+        "token": "809a387b-6d70-4641-9925-5d805117688d",
+        "node": "kali",
+        "value": 760761
+      },
+      "stderr_empty": true,
+      "reported_finish_after_close_clock_comparison": true,
+      "same_host_clock_comparison": false,
+      "observed_completed_on_later_read": true
+    }
+  ],
+  "recovery": {
+    "transport": "actual OpenSSH and installed MCP SDK stdio server on Kali",
+    "local_origin_batch_cache_absent": true,
+    "temporary_catalog_only": true,
+    "ubuntu_route_absent": true,
+    "real_origin_powered_off": false,
+    "consecutive_get_batch_reads": 2,
+    "original_job_ids_preserved": true,
+    "windows_and_kali_logs_verified": true,
+    "ubuntu_unavailable_reported_per_task": true,
+    "no_start_tool_called_from_successor": true
+  },
+  "cleanup": {
+    "nodes": {
+      "ubuntu": {
+        "jobs": [
+          [
+            "ab4d91a0-67c6-5ad2-ac40-eae7a028e540",
+            "completed",
+            0
+          ]
+        ],
+        "registration_removed": true,
+        "policy": "full"
+      },
+      "windows": {
+        "jobs": [
+          [
+            "eb70dec1-a552-56cf-9f48-6343e5f7c8ae",
+            "completed",
+            0
+          ]
+        ],
+        "registration_removed": true,
+        "policy": "full"
+      },
+      "kali": {
+        "jobs": [
+          [
+            "b61dbfb6-09f4-5700-8fbe-57d01955908c",
+            "completed",
+            0
+          ]
+        ],
+        "registration_removed": true,
+        "policy": "full"
+      }
+    },
+    "success": true
+  },
+  "input_evidence_sha256": {
+    "case.private.json": "19d137810984feeb55095327618f6442f1e0ef156ff60e0938372ab005f52b3a",
+    "submitted.private.json": "7e70a57dace06f457515d23cbaeeef071739697bb1d01ce4b25bde88b0db15d2",
+    "recovered.private.json": "ff8759c1e87b564cb22f6f23dac427c796d499eabfea53c6bad4e3edf4d930cb",
+    "cleanup.private.json": "f1f9effb680fe854c1333bd467e3d0a946cbead9b3eef61038409167b7d41606",
+    "final-jobs.private.json": "de4fa679ba0a36f128917da93ca97dd71cae29c47f57457dd731368dc50f048a"
+  },
+  "harness_sha256": "b8a683bec50acc21e6f05fe4ce26aaac8ecad76e69b260f911212544b640b54c",
+  "limits": [
+    "Logical origin isolation via an operator-owned temporary successor catalog; no real network loss or host shutdown.",
+    "Existing version-1 registered-program batches; no qualification of capability workflows or the draft autonomous copy runtime.",
+    "Six-second sleeps with a tiny deterministic result; not a speedup or throughput benchmark.",
+    "First read-only harness attempt stopped before MCP because it assumed an explicit registry environment variable; its diagnostics are retained. The harness also corrected tuple/list comparison before the successful attempt.",
+    "One uniquely named temporary program registration was added and removed on each operational node. Completed jobs and plan history were retained. No policy, credentials, helpers, GUI or system service changes were requested.",
+    "MCP entry release paths were observed on Ubuntu and Kali; this receipt does not attest the exact source already loaded in running worker processes.",
+    "Peer clock synchronization was not qualified. Cross-host finish timestamps are retained as reported values, not causal proof that remote work finished after the client closed; later completed reads and the same-host Ubuntu comparison are separate observations."
+  ],
+  "mcp_entry_release": "ed40e6fadf606c4a575abd0125ad95ec44848560"
+}

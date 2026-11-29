@@ -10,8 +10,10 @@ import secrets
 import socket
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Event, Lock, Thread
+from time import monotonic
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import desktop_coordinator as coordinator
@@ -145,6 +147,26 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["state"], "waiting_ready")
         self.assertFalse(controller._failed, "A cache read must not perform async failure/cleanup.")
         self.assertEqual(self.network.calls, before)
+
+    async def test_readiness_expires_before_the_control_lease(self):
+        for node in self.ids:
+            for action in ("commit", "status", "heartbeat"):
+                self.network.corrupt[(node, action)] = {"desktop_ready_remaining": 0.8}
+        controller = self.controller()
+        self.assertTrue((await controller.start())["ready"])
+        self.clock.now += 0.81
+        self.assertFalse(controller.report()["ready"])
+        self.assertTrue(all(row["lease_deadline"] > self.clock() for row in controller._records.values()))
+        self.assertTrue((await controller.status())["ready"])
+
+    async def test_expired_or_invalid_readiness_ttl_cannot_confirm_ready(self):
+        for ttl in (0, -1, True, float("nan"), float("inf"), 2.01):
+            with self.subTest(ttl=ttl):
+                self.network = Network(self.ids, self.clock)
+                self.network.corrupt[(self.ids[0], "commit")] = {"desktop_ready_remaining": ttl}
+                report = await self.controller().start()
+                self.assertFalse(report["ready"])
+                self.assertEqual(report["state"], "failed")
 
     async def test_cached_report_is_not_ready_during_partially_completed_status(self):
         controller = self.controller()
@@ -477,13 +499,50 @@ class LocalIpcCluster:
             raise AssertionError("The temporary IPC namespace survived cleanup.")
 
 
+class IpcClock:
+    """Control in-process supervisor/coordinator time, never guardian OS time.
+
+    Supervisor startup/readiness clocks share this frozen time as well as leases.
+    TCP, asyncio timeouts, monitor threads and child processes remain real; these
+    tests qualify expiry ordering, not wall-clock startup/lease timing. Resume
+    monotonic progress before cleanup so bounded supervisor close still expires.
+    """
+
+    def __init__(self):
+        self.lock = Lock()
+        self.now, self.resumed_at = 100.0, None
+
+    def __call__(self):
+        with self.lock:
+            return self.now + (monotonic() - self.resumed_at if self.resumed_at is not None else 0)
+
+    def advance(self, seconds):
+        with self.lock:
+            if self.resumed_at is not None or seconds < 0:
+                raise ValueError("Advance only a frozen clock forwards.")
+            self.now += seconds
+
+    def resume(self):
+        with self.lock:
+            if self.resumed_at is None:
+                self.resumed_at = monotonic()
+
+
 class RealSupervisorTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.ids, self.registry, self.revisions, self.commands = topology()
+        self.clock = IpcClock()
+        clock_patch = patch.object(desktop_supervisor, "monotonic", self.clock)
+        clock_patch.start()
+        self.addCleanup(clock_patch.stop)
         self.cluster = LocalIpcCluster(self.ids)
-        self.addAsyncCleanup(self.cluster.close)
+        self.addAsyncCleanup(self.close_cluster)
         self.controller = coordinator.DesktopCoordinator(self.registry, self.revisions, self.commands,
-                                                         self.cluster.transport, timeout=1)
+                                                         self.cluster.transport, timeout=1, clock=self.clock)
+
+    async def close_cluster(self):
+        self.clock.resume()
+        await self.cluster.close()
 
     async def until(self, predicate, attempts=200):
         for _ in range(attempts):
@@ -533,10 +592,30 @@ class RealSupervisorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_origin_loss_expires_three_real_supervisors_without_resume(self):
         await self.start_running()
+        instances = {node: supervisor.instance for node, supervisor in self.cluster.supervisors.items()}
+        calls = deepcopy(self.cluster.calls)
         # No caller heartbeat task remains. Only autonomous destination monitors run.
+        self.clock.advance(2.49)
+        self.assertTrue(all(supervisor.status()["state"] == "running"
+                            and supervisor.status()["lease_remaining"] > 0
+                            for supervisor in self.cluster.supervisors.values()))
+        self.assertEqual(self.cluster.calls, calls)
+        self.clock.advance(0.02)
         await self.until(lambda: all(supervisor.status()["state"] == "expired"
                                     for supervisor in self.cluster.supervisors.values()))
+        self.assertEqual(self.cluster.calls, calls, "Expiry must not depend on a caller status or Stop request.")
         self.assertEqual((await self.controller.status())["state"], "failed")
+        with self.assertRaisesRegex(ValueError, "cannot renew leases or resume"):
+            await self.controller.heartbeat()
+        for node in self.ids:
+            reply = await self.cluster.rpc(node, {"action": "heartbeat", "session_id": self.controller.session_id})
+            self.assertFalse(reply["ok"], "An expired destination must reject renewal of the old session.")
+            status = self.cluster.supervisors[node].status()
+            self.assertEqual(status["instance"], instances[node])
+            self.assertEqual(status["session_id"], self.controller.session_id)
+            self.assertEqual(status["state"], "expired")
+        self.assertEqual(sum(request["action"] == "prepare" for _, request in self.cluster.calls), 3)
+        self.assertEqual(sum(request["action"] == "commit" for _, request in self.cluster.calls), 3)
 
     async def test_three_real_handlers_reject_unauthenticated_control(self):
         def wrong_token(node):
@@ -571,6 +650,7 @@ class RealSupervisorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["state"], "failed")
         self.assertIsNotNone(report["nodes"][offline]["stop_error"])
         self.assertFalse(report["cleanup_complete"])
+        self.clock.advance(2.51)
         await self.until(lambda: all(self.cluster.supervisors[node].status()["state"] in coordinator.TERMINAL for node in self.ids))
         self.assertEqual(self.cluster.supervisors[offline].status()["state"], "expired")
         self.assertEqual({peer for peer, request in self.cluster.calls if request["action"] == "stop_session"}, set(self.ids))
