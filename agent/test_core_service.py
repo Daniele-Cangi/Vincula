@@ -15,8 +15,10 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 import core_service as core
+import resource_policy as resources
 if sys.platform.startswith("linux"):
     import fcntl
 
@@ -30,6 +32,29 @@ class FakeCommands:
         self.profile_permissions = ""
         self.mutate_grants = False
         self.no_user_manager = False
+        self.resource_lifecycle = False
+        self.resource_events = []
+        self.resource_mutation = None
+
+    def start_resource_worker(self):
+        generation = str(uuid4())
+        with closing(sqlite3.connect(self.case.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            resources.worker_start(db, generation, platform="linux")
+            resources.heartbeat(db, generation)
+            if self.resource_mutation is not None:
+                mutation, self.resource_mutation = self.resource_mutation, None
+                mutation(db)
+        self.resource_events.append(("start", generation))
+        return generation
+
+    def stop_resource_worker(self):
+        with closing(sqlite3.connect(self.case.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT generation FROM resource_worker WHERE id=1").fetchone()
+            if row is not None:
+                resources.worker_stopped(db, row[0])
+                self.resource_events.append(("stop", row[0]))
 
     def __call__(self, argv, **options):
         self.calls.append((list(argv), options))
@@ -65,8 +90,12 @@ class FakeCommands:
                             os.replace(replacement, path)
                             self.case.assertEqual((path.stat().st_dev, path.stat().st_ino), changed)
                         raise RuntimeError("Simulated start failure")
+                    if self.system_active and self.resource_lifecycle:
+                        self.start_resource_worker()
             if args[0] in {"stop", "start"} and user:
                 self.old_active = args[0] == "start"
+                if self.old_active and self.resource_lifecycle:
+                    self.start_resource_worker()
             return ""
         if argv[0].endswith("systemd-analyze"):
             if self.fail_verify:
@@ -75,6 +104,8 @@ class FakeCommands:
         if argv[0].endswith("nmcli"):
             return self.case.settings.network_profile + "\n" + self.profile_permissions
         if argv[-1] == "shutdown":
+            if self.resource_lifecycle:
+                self.stop_resource_worker()
             self.old_active = self.system_active = False
             return ""
         if "-c" in argv:
@@ -281,6 +312,116 @@ direct_execution=SimpleNamespace(support=support,set_enabled=set_enabled)
         self.assertEqual(len([c for c, _ in self.commands.calls if "enable" in c]), mutations)
         self.assertFalse(result["reboot_verified"])
         self.assertFalse(result["desktop_ready"])
+
+    def resource_fixture(self, *, old_worker=True):
+        with closing(sqlite3.connect(self.database)) as db:
+            db.executescript(resources.SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
+            historical = str(uuid4())
+            resources.worker_start(db, historical, platform="linux")
+            resources.heartbeat(db, historical)
+            resources.set_policy(db, dict(resources.DEFAULT_POLICY, max_jobs=2))
+            key = str(uuid4())
+            demand = {"cpu_millis": 0, "memory_bytes": 0, "gpus": []}
+            self.assertTrue(resources.try_claim(db, key, historical, demand))
+            resources.finish(db, key, historical, cleanup_confirmed=True)
+            resources.worker_stopped(db, historical)
+            db.commit()
+        self.commands.resource_lifecycle = True
+        self.commands.old_active = old_worker
+        current = self.commands.start_resource_worker() if old_worker else None
+        return historical, current
+
+    def test_resource_worker_start_heartbeat_and_scoped_retirement_preserve_history(self):
+        historical, old_generation = self.resource_fixture()
+        before = self.installer.state_snapshot()
+        with closing(sqlite3.connect(self.database)) as db:
+            history = dict(db.execute("SELECT generation,stopped FROM resource_worker_stops"))
+        result = self.apply()
+        self.assertTrue(result["applied"], result)
+        after = self.installer.state_snapshot()
+        protected = set(before["tables"]) - {"resource_worker_stops"}
+        self.assertEqual({name: before["tables"][name] for name in protected},
+                         {name: after["tables"][name] for name in protected})
+        with closing(sqlite3.connect(self.database)) as db:
+            stops = dict(db.execute("SELECT generation,stopped FROM resource_worker_stops"))
+            current = db.execute("SELECT generation FROM resource_worker WHERE id=1").fetchone()[0]
+        self.assertEqual(stops[historical], history[historical])
+        self.assertEqual(set(stops), {historical, old_generation})
+        self.assertNotEqual(current, old_generation)
+        self.assertIn(("stop", old_generation), self.commands.resource_events)
+        events = list(self.commands.resource_events)
+        self.assertTrue(self.apply()["already_configured"])
+        self.assertEqual(self.commands.resource_events, events)
+        # Exercise the new owner's real durable retirement API in the same private runner.
+        self.commands([str(self.settings.python), str(self.installer.job), "shutdown"])
+        with closing(sqlite3.connect(self.database)) as db:
+            final = dict(db.execute("SELECT generation,stopped FROM resource_worker_stops"))
+        self.assertEqual({generation: final[generation] for generation in stops}, stops)
+        self.assertIn(current, final)
+
+    def test_resource_worker_can_start_without_a_running_user_predecessor(self):
+        self.resource_fixture(old_worker=False)
+        before = self.installer.state_snapshot()["tables"]
+        result = self.apply()
+        self.assertTrue(result["applied"], result)
+        self.assertEqual(self.installer.state_snapshot()["tables"], before)
+        self.assertEqual(len(self.commands.resource_events), 1)
+
+    def test_resource_start_cannot_rewrite_owner_policy(self):
+        self.resource_fixture()
+        self.commands.resource_mutation = lambda db: resources.set_policy(
+            db, dict(resources.DEFAULT_POLICY, max_jobs=3))
+        result = self.apply()
+        self.assertFalse(result["applied"], result)
+        self.assertTrue(result["rollback"], result)
+        self.assertEqual(self.installer.state_snapshot()["policy"], ["ask", 0])
+
+    def test_resource_start_cannot_rewrite_historical_claims(self):
+        self.resource_fixture()
+        self.commands.resource_mutation = lambda db: db.execute("UPDATE resource_claims SET cleanup_nonce=?", (str(uuid4()),))
+        result = self.apply()
+        self.assertFalse(result["applied"], result)
+        self.assertTrue(result["rollback"], result)
+
+    def test_resource_drain_cannot_rewrite_a_previous_retirement(self):
+        historical, _ = self.resource_fixture()
+        stop = self.commands.stop_resource_worker
+        def change_history():
+            stop()
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("UPDATE resource_worker_stops SET stopped=stopped+1 WHERE generation=?", (historical,))
+        self.commands.stop_resource_worker = change_history
+        result = self.apply()
+        self.assertFalse(result["applied"], result)
+        self.assertTrue(result["rollback"], result)
+        self.assertFalse(any("enable" in command and "--now" in command and core.UNIT in command
+                             for command, _ in self.commands.calls))
+
+    def test_resource_drain_cannot_add_an_unrelated_retirement(self):
+        self.resource_fixture()
+        stop = self.commands.stop_resource_worker
+        unrelated = str(uuid4())
+        def add_history():
+            stop()
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("INSERT OR IGNORE INTO resource_worker_stops VALUES(?,1)", (unrelated,))
+        self.commands.stop_resource_worker = add_history
+        result = self.apply()
+        self.assertFalse(result["applied"], result)
+        self.assertTrue(result["rollback"], result)
+        self.assertFalse(any("enable" in command and "--now" in command and core.UNIT in command
+                             for command, _ in self.commands.calls))
+
+    def test_resource_start_cannot_replace_identity_or_remove_requests(self):
+        self.resource_fixture()
+        def replace_state(db):
+            db.execute("UPDATE resource_identity SET state_id=?", (str(uuid4()),))
+            db.execute("DELETE FROM resource_requests")
+        self.commands.resource_mutation = replace_state
+        result = self.apply()
+        self.assertFalse(result["applied"], result)
+        self.assertTrue(result["rollback"], result)
 
     def test_native_verification_failure_rolls_back_before_old_worker_stop(self):
         self.commands.fail_verify = True
