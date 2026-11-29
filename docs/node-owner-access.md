@@ -11,10 +11,16 @@ del sistema operativo rimangono quelli dell’account configurato.
 
 ## Preparare il piano locale
 
-Il comando `plan` legge un oggetto JSON UTF-8 da stdin oppure dal file indicato
-con `--request`. Il limite è 260 KiB; campi duplicati, numeri non finiti, link e
-reparse point nel file della richiesta vengono rifiutati. Le stringhe JSON non
-vengono reinterpretate come altri oggetti o booleani.
+Il comando `plan` legge un oggetto JSON UTF-8 soltanto da stdin. Il limite è
+260 KiB; campi duplicati e numeri non finiti vengono rifiutati. Le stringhe JSON
+non vengono reinterpretate come altri oggetti o booleani. `--request -` è un
+alias esplicito dello stesso ingresso; qualsiasi nome di file passato a questa
+opzione viene rifiutato prima di leggere l’ingresso o accedere al Core.
+
+L’operatore sceglie la sorgente dei byte con redirezione o pipe. La CLI non apre
+un file di richiesta scelto da argomenti generati dall’agente. Questo riguarda
+soltanto il canale della richiesta: profilo Full e grant espliciti mantengono la
+loro autorità, anche su directory esterne alla directory di lavoro.
 
 La richiesta contiene esattamente:
 
@@ -49,7 +55,7 @@ Su Linux, da una copia completa del codice:
 umask 077
 python3 -I -B agent/node_owner.py plan \
   --catalog /percorso/locale/core/nodes.json \
-  --request owner-request.json > owner-plan.json
+  < owner-request.json > owner-plan.json
 ```
 
 `--catalog` è sempre richiesto e deve indicare il catalogo di servizio di questo
@@ -57,14 +63,33 @@ nodo, con UUID locale corretto e senza rotte legacy. `--state-root` permette di
 selezionare esplicitamente un Core esistente; altrimenti si usa `jobs.ROOT`
 dell’account corrente. Nessuno dei due percorsi viene creato o inizializzato.
 
-Su Windows, con un interprete che dispone delle dipendenze Core:
+Su Windows, con un interprete che dispone delle dipendenze Core, questo esempio
+funziona in Windows PowerShell 5.1 e PowerShell 7. La codifica UTF-8 della pipe è
+esplicita perché quella predefinita di PowerShell 5.1 può alterare i caratteri
+non ASCII. Le impostazioni precedenti vengono ripristinate alla fine:
 
 ```powershell
-py -3 -I -B .\agent\node_owner.py plan `
-  --catalog 'C:\percorso\locale\Core\nodes.json' `
-  --request '.\owner-request.json' |
-  Set-Content -Encoding UTF8 -LiteralPath '.\owner-plan.json'
+$vinculaPreviousPipeEncoding = $OutputEncoding
+$vinculaPreviousInputEncoding = [Console]::InputEncoding
+$vinculaPreviousOutputEncoding = [Console]::OutputEncoding
+try {
+  $vinculaUtf8 = New-Object System.Text.UTF8Encoding($false)
+  $OutputEncoding = $vinculaUtf8
+  [Console]::InputEncoding = $vinculaUtf8
+  [Console]::OutputEncoding = $vinculaUtf8
+  Get-Content -Raw -Encoding UTF8 -LiteralPath '.\owner-request.json' |
+    py -3 -I -B .\agent\node_owner.py plan `
+      --catalog 'C:\percorso\locale\Core\nodes.json' |
+    Set-Content -Encoding UTF8 -LiteralPath '.\owner-plan.json'
+  $vinculaPlanExitCode = $LASTEXITCODE
+} finally {
+  $OutputEncoding = $vinculaPreviousPipeEncoding
+  [Console]::InputEncoding = $vinculaPreviousInputEncoding
+  [Console]::OutputEncoding = $vinculaPreviousOutputEncoding
+}
 ```
+
+Verificare `$vinculaPlanExitCode` e `ok` nel documento prima di proseguire.
 
 Il piano conserva un UUID dell’operazione generato una sola volta, identità
 native degli oggetti, stato del database, revisioni delle policy, grant e
@@ -98,8 +123,12 @@ Path("owner-apply.json").write_text(json.dumps(request), encoding="utf-8")
 ```bash
 python3 -I -B agent/node_owner.py apply \
   --catalog /percorso/locale/core/nodes.json \
-  --request owner-apply.json
+  < owner-apply.json
 ```
+
+In PowerShell usare lo stesso blocco UTF-8 precedente, sostituendo il file di
+ingresso con `owner-apply.json`, l’azione con `apply` e il file di uscita con
+`owner-result.json`. Conservare anche il relativo `$LASTEXITCODE`.
 
 Usare gli stessi `--catalog` e, se selezionato, `--state-root` del piano. Le
 revisioni e gli effetti vengono ricontrollati prima dell’unica transazione DB.

@@ -6,11 +6,9 @@
 import argparse
 import json
 import math
-import os
 from pathlib import Path
 import re
 import sqlite3
-import stat
 import sys
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -51,7 +49,8 @@ def _arguments(argv):
                         help="Explicit local Core catalog; never copied from another origin.")
     parser.add_argument("--state-root", type=_absolute, default=jobs.ROOT,
                         help="Existing owner-local Core state; defaults to this account's jobs.ROOT.")
-    parser.add_argument("--request", default="-", help="UTF-8 JSON file, or - for stdin (default).")
+    parser.add_argument("--request", choices=("-",), default="-",
+                        help="Read UTF-8 JSON from stdin (default); request filenames are not accepted.")
     return parser.parse_args(argv)
 
 
@@ -75,22 +74,10 @@ def _float(value):
     return result
 
 
-def _request(source, stream):
-    if source == "-":
-        raw = stream.read(MAX_REQUEST_BYTES + 1)
-    else:
-        path = Path(source)
-        original = path.lstat()
-        if (not stat.S_ISREG(original.st_mode) or stat.S_ISLNK(original.st_mode)
-                or getattr(original, "st_file_attributes", 0) & 0x400):
-            raise InvalidRequest("The request must be a regular local file, without links or reparse points.")
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0)
-                             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-        with os.fdopen(descriptor, "rb") as opened:
-            info = os.fstat(opened.fileno())
-            if (not stat.S_ISREG(info.st_mode) or (info.st_dev, info.st_ino) != (original.st_dev, original.st_ino)):
-                raise InvalidRequest("The request file changed before reading.")
-            raw = opened.read(MAX_REQUEST_BYTES + 1)
+def _request(stream):
+    # Input bytes are supplied by the caller's redirected stream. The owner
+    # setup command has no general-purpose request-file opener driven by argv.
+    raw = stream.read(MAX_REQUEST_BYTES + 1)
     if len(raw) > MAX_REQUEST_BYTES:
         raise InvalidRequest("The owner request exceeds its bounded input limit.")
     try:
@@ -160,13 +147,13 @@ def execute(arguments, request):
 def main(argv=None):
     try:
         arguments = _arguments(argv)
-        result = execute(arguments, _request(arguments.request, sys.stdin.buffer))
+        result = execute(arguments, _request(sys.stdin.buffer))
     except node_access.AccessConflict as error:
         result = {"ok": False, "error": {"code": "conflict", "message": str(error)}}
     except node_access.AccessPrecondition as error:
         result = {"ok": False, "error": {"code": "precondition", "message": str(error)}}
     except FileNotFoundError:
-        result = {"ok": False, "error": {"code": "precondition", "message": "Required local Core or request files are unavailable. Check the selected existing paths."}}
+        result = {"ok": False, "error": {"code": "precondition", "message": "Required local Core files are unavailable. Check the selected existing paths."}}
     except (ValueError, TypeError, KeyError, RecursionError) as error:
         result = {"ok": False, "error": {"code": "invalid_request", "message": str(error)}}
     except (OSError, sqlite3.DatabaseError):

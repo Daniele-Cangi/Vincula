@@ -24,7 +24,7 @@ import nodes
 FORMAT = "vincula-node-setup"
 VERSION = 1
 _DIGEST = re.compile(r"[0-9a-f]{64}")
-_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+_ALIAS = re.compile(r"[a-z][a-z0-9_-]{0,47}")
 _WINDOWS_RESERVED = re.compile(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", re.IGNORECASE)
 _FIELDS = {"format", "version", "operation_id", "registry_path", "origin_id", "node_id",
            "expected_revision", "invitation", "expected_fingerprint", "endpoint_index",

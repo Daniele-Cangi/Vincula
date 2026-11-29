@@ -2,14 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Actual JSON CLI subprocesses; explicit disposable state and no HOME override."""
 
+from contextlib import redirect_stdout
+import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 from uuid import UUID
 
 import jobs
+import node_owner
 import test_node_access as access_tests
 
 
@@ -133,15 +138,41 @@ class NodeOwnerCLITests(unittest.TestCase):
                 self.assertEqual(rejected["error"]["code"], "invalid_request")
         self.assertEqual(self.fixture.logical_state(), before)
 
-    def test_request_file_and_stdin_share_one_json_protocol(self):
-        request_file = self.fixture.parent / "owner-request.json"
+    def test_request_filenames_are_refused_before_any_input_or_filesystem_open(self):
+        request_file = self.fixture.base / "outside-request.json"
         request_file.touch(mode=0o600)
         request_file.write_text(json.dumps(self.request()), encoding="utf-8")
-        planned = self.call("plan", raw=b"not used", extra=["--request", str(request_file)])
+        before = self.fixture.logical_state()
+        for filename in (str(request_file), "../outside-request.json", "../../outside-request.json"):
+            with self.subTest(filename=filename):
+                rejected = self.call("plan", self.request(), extra=["--request", filename])
+                self.assertEqual(rejected["error"]["code"], "invalid_request")
+                output = io.StringIO()
+                arguments = ["plan", "--catalog", str(self.fixture.catalog), "--state-root", str(self.fixture.root),
+                             "--request", filename]
+                with patch("builtins.open", side_effect=AssertionError("No filename opener")), \
+                        patch.object(os, "open", side_effect=AssertionError("No native filename opener")), \
+                        patch.object(node_owner, "_request", side_effect=AssertionError("No input before rejection")), \
+                        patch.object(node_owner, "runtime_for", side_effect=AssertionError("No runtime or DB action")), \
+                        redirect_stdout(output):
+                    status = node_owner.main(arguments)
+                self.assertEqual(status, 1)
+                self.assertEqual(json.loads(output.getvalue())["error"]["code"], "invalid_request")
+        self.assertEqual(self.fixture.logical_state(), before)
+
+    def test_stdin_keeps_explicit_owner_authority_for_grants_outside_working_directory(self):
+        outside = self.fixture.base / "authorized-data-esterni-à-文"
+        outside.mkdir()
+        request = self.request(authorized_roots=[{"alias": "outside", "path": str(outside), "writable": True}])
+        planned = self.call("plan", raw=json.dumps(request, ensure_ascii=False).encode("utf-8-sig"),
+                            extra=["--request", "-"])
         self.assertTrue(planned["ok"], planned)
-        request_file.write_text(json.dumps(self.apply_request(planned)), encoding="utf-8")
-        applied = self.call("apply", raw=b"not used", extra=["--request", str(request_file)])
+        applied = self.call("apply", self.apply_request(planned), extra=["--request", "-"])
         self.assertTrue(applied["ok"], applied)
+        self.assertEqual(applied["policies"]["profile"], "full")
+        with self.fixture.db() as db:
+            self.assertEqual([dict(row) for row in db.execute("SELECT * FROM file_roots")],
+                             [{"alias": "outside", "directory": str(outside), "writable": 1}])
 
     def test_missing_core_and_bad_cli_arguments_return_json_without_initializing(self):
         missing = self.fixture.parent / "missing-core"
