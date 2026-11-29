@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import sqlite3
+import sys
 import unittest
 from uuid import uuid4
 
@@ -134,18 +135,23 @@ class IOAttestationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown I/O-worker"):
             snapshot(self.db)
 
-    def test_manifest_algorithm_matches_actual_27_helper_producer_without_importing_release(self):
+    def test_manifest_algorithm_matches_27_helper_mapping_on_all_platforms(self):
         self.assertEqual(set(core.HELPERS), set(controller.HELPERS))
         self.assertEqual(len(core.HELPERS), 27)
         manifest = {"files": {"agent/" + name: {"sha256": core.sha(name.encode())} for name in core.HELPERS}}
         expected = io.digest({name: core.sha(name.encode()) for name in controller.HELPERS})
         self.assertEqual(core.release_io_capability(manifest), {"version": 1, "helpers_sha256": expected})
+        manifest["files"]["agent/node_ssh.py"]["sha256"] = "f" * 64
+        self.assertNotEqual(core.release_io_capability(manifest)["helpers_sha256"], expected)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux-only controller helper reader")
+    def test_linux_helper_reader_matches_manifest_algorithm(self):
+        manifest = {"files": {"agent/" + name: {"sha256": core.sha(name.encode())} for name in core.HELPERS}}
+        expected = core.release_io_capability(manifest)["helpers_sha256"]
         with TemporaryDirectory() as directory:
             for name in core.HELPERS:
                 (Path(directory) / name).write_bytes(name.encode())
             self.assertEqual(controller.helper_digest(SimpleNamespace(__file__=str(Path(directory) / "jobs.py"))), expected)
-        manifest["files"]["agent/node_ssh.py"]["sha256"] = "f" * 64
-        self.assertNotEqual(core.release_io_capability(manifest)["helpers_sha256"], expected)
 
 
 class FourAttestationDrainIntegrationTests(binding_fixture.ThreeAttestationDrainIntegrationTests):
