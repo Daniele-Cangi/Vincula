@@ -51,7 +51,9 @@ class ParallelBenchmarkTests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.data = Path(folder.name)
+        # Windows TEMP may use an 8.3 alias; the public runner passes canonical
+        # paths to children, so keep the fixture's exact argv oracle canonical.
+        self.data = Path(folder.name).resolve(strict=True)
         self.program = self.data / 'fixture.py'
         self.program.write_bytes(b'# never executed\n')
         self.digest = sha256(self.program.read_bytes()).hexdigest()
