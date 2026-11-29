@@ -94,6 +94,12 @@ class LargeFileCheckpointTests(unittest.TestCase):
     def test_replaced_history_after_verification_cannot_receive_a_checkpoint(self):
         fixture = self.fixture
         exported, imported, size, digest, block, path = self.received_without_checkpoint()
+        # The producer already finished. Retire its original worker and retain
+        # the cleanup ownership barrier before changing durable history. A live
+        # worker must fail closed on that change; that is not this test's race.
+        fixture.cleanup()
+        self.assertTrue(fixture.workers)
+        self.assertTrue(all(worker.poll() == 0 for worker in fixture.workers))
         verify = jobs.transfer_storage.verify_stored_block
 
         def verify_then_replace(*args, **kwargs):
