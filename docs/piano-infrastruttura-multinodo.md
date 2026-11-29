@@ -4,23 +4,23 @@ L’evoluzione di Vincula usa su ciascun host lo stesso catalogo locale per agen
 
 Il piano parte da `main` dopo la PR #8, commit `b470517`. I collaudi su ASUS Ubuntu, Lenovo Windows e Kali X260 hanno verificato inventario, lavori, trasferimenti e perdita della rete di Kali. La verifica del crash del worker richiede una prova distinta. Le valutazioni del testo allegato vengono confrontate con riproduzioni e misure prima di scegliere la soluzione.
 
-## Stato corrente: 28 novembre 2026
+## Stato corrente: 29 novembre 2026
 
 Le sezioni cronologiche successive conservano gli esiti delle singole revisioni;
 questa tabella distingue ciò che è disponibile dai requisiti ancora aperti.
-La base di questo incremento Core è `main` `be3989356c23`.
+La base di questo incremento è `main` `d9f2ce3d177b`, dopo il merge delle PR #26 e #27.
 
 | Componente | Stato verificato | Lavoro ancora necessario |
 | --- | --- | --- |
-| MCP multinodo ed esecuzione generale | Sessioni dalle tre origini; opt-in nativo e `ask`/`full`; nove lavori reali del rollout con log ed exit code | Conservare i collaudi a ogni rollout che modifica il runtime |
-| Core senza desktop | Ricevente Kali qualificato dopo boot e sblocco disco, senza login grafico; controller Linux con identità di servizio | Controller Windows indipendente dal login; qualificazione post-boot distinta per ciascun ruolo controller |
+| MCP multinodo ed esecuzione generale | Core a nove helper installato sui tre PC; tre nuove sessioni SDK dalle configurazioni salvate vedono 27 strumenti e i tre nodi. Piano nativo con tre exit 0, recuperato da Kali e Windows senza riesecuzioni; [ricevuta del 29 novembre](collaudi/2026-11-29-installed-core-mcp.json) | Conservare i collaudi a ogni rollout; i client Codex già aperti non sono stati interrotti per ricaricare i quattro strumenti nuovi |
+| Core senza desktop | Ricevente Kali qualificato dopo boot e sblocco disco senza login grafico; identità controller Linux di sistema | Worker Ubuntu ancora unità utente con `Linger=no`; worker Windows interattivo e provider controller Windows headless da completare. Qualificare post-boot ogni ruolo, con riavvio concordato |
 | Aggiungi nodo | Catalogo comune, inviti con UUID e confronto impronta, GUI/CLI e verifica autenticata degli helper | Autorizzazione iniziale, installazione e verifica del worker effettivamente attivo; il solo invito resta `registered`; rotta legacy Windows→Ubuntu da integrare nella verifica |
-| Desktop su tre PC | [PR #26](https://github.com/Daniele-Cangi/Vincula/pull/26), ancora in bozza: una sola app Windows coordina Ubuntu—Windows—Kali; input e sei direzioni appunti confermati dall’operatore | Revisione e merge separati; i quattro alert Sonar sono triagiati e conservati come limite, non eliminati |
-| Stop del desktop | Nella PR #26 stop durante SFTP, perdita del collegamento desktop Kali e revoca reale del consenso GNOME; il Core continua a eseguire lavori | Mantenere distinzione fra test manuali, osservazioni automatiche e revisioni installate |
+| Desktop su tre PC | [PR #26](https://github.com/Daniele-Cangi/Vincula/pull/26) unita e installata: una sola app Windows coordina Ubuntu—Windows—Kali; input e sei direzioni appunti confermati, successivo aggiornamento accettato dall’operatore | Conservare consensi Wayland e distinzione dal Core; i quattro alert Sonar triagiati restano follow-up |
+| Stop del desktop | PR #26: stop durante SFTP, perdita del collegamento desktop Kali e revoca reale del consenso GNOME; il Core continua a eseguire lavori | Mantenere distinzione fra test manuali, osservazioni automatiche e revisioni installate |
 | Crash worker e recupero piani | Prove isolate Linux con discendenti; recupero batch/capability da altre origini; CI Windows/Linux | Contenimento forte se viene ucciso anche il guardian; i test isolati non equivalgono a SIGKILL del servizio produttivo |
 | Benchmark | Dodici casi, diciotto lavori exit 0, digest uguali; totale mediano distribuito 24,637 s contro locale 20,491 s | Ripetere le misure quando cambiano scheduling e protocollo dei trasferimenti |
-| Scheduler e concorrenza | [PR #27](https://github.com/Daniele-Cangi/Vincula/pull/27) in bozza; [suite native e piano su tre receiver reali temporanei](collaudo-scheduler-risorse.md) qualificati, CI/review dell’head `85f559a` passate | Rollout e benchmark aggiornato; quote cooperative, senza limiti OS CPU/RAM/GPU; un timeout intermittente osservato resta dichiarato |
-| Dataset grandi | [Primo incremento protocollo 2](large-file-protocol.md), disabilitato per impostazione predefinita: 137 controlli nativi per PC e [sei direzioni SSH reali](collaudo-file-grandi.md) con file oltre 64 MiB, hash, exit code e cleanup corretti; CI/review `e52914e` passate | Review dell’head documentale finale, crash reale del coordinatore e ripresa da altra origine fisica; controller automatico e relay con quote persistenti restano nel [piano completo](large-file-transfers.md). Nessun rollout; i tool legacy conservano 64 MiB |
+| Scheduler e concorrenza | [PR #27](https://github.com/Daniele-Cangi/Vincula/pull/27) unita su main; runtime `6a6877c` installato e sessioni SDK da tre origini fisiche qualificate; [ambito e ricevute](collaudo-scheduler-risorse.md) | Benchmark aggiornato; quote cooperative senza hard cap OS CPU/RAM/GPU; timeout Windows intermittente storico dichiarato. La rotta Wi-Fi Kali è stata ripristinata ma non qualificata dopo un altro cambio rete o boot |
+| Dataset grandi | Protocollo a blocchi [PR #28](https://github.com/Daniele-Cangi/Vincula/pull/28), controller #29, binding #30 e runtime I/O #31 esistono in branch separati, non ancora uniti. Le prove del primo incremento comprendono 137 controlli nativi per PC e [sei direzioni SSH reali](collaudo-file-grandi.md) oltre 64 MiB | Riallineare, correggere e riesaminare ogni incremento prima del merge; poi qualificare runtime autonomo sui PC reali, perdita del peer, Stop da Windows, ripresa esplicita e digest finale. Nessun rollout dataset grandi; file legacy ancora 64 MiB |
 
 Il test GUI con file da 1 GiB non modifica il protocollo MCP dei file. Il recupero
 di un piano da un’altra origine non implica l’esecuzione automatica degli effetti
@@ -28,6 +28,13 @@ ancora mancanti: i piani batch/capability esistenti restano di lettura. Il nuovo
 tipo nativo introduce separatamente un replay esplicito con autorità fissa,
 stessi UUID e controlli della cronologia sul destinatario. Nuovi riavvii di Kali
 richiedono accordo con l’operatore; nessun riavvio è necessario ai test isolati.
+
+Il 29 novembre la PR #17 è stata chiusa come superata: il ponte SSH desktop
+è già incluso e migliorato in main. Non è stato riunito il ramo precedente.
+Il prossimo ordine è integrare la sequenza #28–31, ripetere il benchmark,
+collegare l’enrollment a un worker verificato e completare la disponibilità Core
+indipendente dal login. I collaudi dei guasti del servizio usano prima unità
+isolate, senza fermare altri agenti o worker produttivi.
 
 ## Core e Desktop separati
 

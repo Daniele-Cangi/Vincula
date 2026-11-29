@@ -115,7 +115,8 @@ def preserve_file_attestations(before, after, *, successor=False, expected_gener
         require(after["generation"] == before["generation"] and current.keys() == previous.keys(),
                 "Predecessor file-worker identities changed")
         require(all(current[generation] == seen for generation, seen in previous.items()
-                    if generation != before["generation"]), "Historical file-worker attestation changed")
+                    if before["retired"] or generation != before["generation"]),
+                "Historical file-worker attestation changed")
         return after
     generation = after["generation"]
     require(generation is not None and generation != before["generation"] and generation not in previous,

@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import core_service as core
@@ -62,6 +63,14 @@ class FileAttestationProjectionTests(unittest.TestCase):
         self.db.execute("UPDATE large_file_workers SET seen=11 WHERE generation=?", (self.old,))
         with self.assertRaisesRegex(ValueError, "Historical"):
             core.preserve_file_attestations(self.before, core.file_worker_snapshot(self.db))
+
+    def test_generation_retired_before_snapshot_has_no_mutable_seen(self):
+        resources.worker_stopped(self.db, self.current, now=21)
+        retired = core.file_worker_snapshot(self.db)
+        self.assertTrue(retired["retired"])
+        self.db.execute("UPDATE large_file_workers SET seen=999 WHERE generation=?", (self.current,))
+        with self.assertRaisesRegex(ValueError, "Historical"):
+            core.preserve_file_attestations(retired, core.file_worker_snapshot(self.db))
 
     def test_successor_appends_only_its_fresh_generation_preserving_old_rows(self):
         retired = core.file_worker_snapshot(self.db)
@@ -204,6 +213,108 @@ class FileAttestationInstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "endpoint I/O remains active"):
                 self.installer.plan()
         self.assert_no_shutdown(); self.assertFalse(self.installer.unit_file.exists())
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux Core receiver fixture")
+class FileResourceDrainIntegrationTests(unittest.TestCase):
+    """Existing initialized runtime -> first system service; OS calls simulated.
+
+    Resource/transfer schemas, worker start/heartbeat/retirement APIs, setup
+    transactions and preserved histories are real SQLite. This does not test
+    OS-unit upgrades, install new runtime schemas or start a real service.
+    """
+    def setUp(self):
+        self.case = service_fixture.CoreServiceTests(methodName="runTest")
+        self.case.setUp(); self.addCleanup(self.case.doCleanups)
+        self.installer, self.dbpath = self.case.installer, self.case.database
+        with closing(sqlite3.connect(self.dbpath)) as db:
+            db.executescript(resources.SCHEMA + files.SCHEMA)
+        self.drain_mutation = None
+        self.file_events = []
+        commands = self.case.commands
+        original_start, original_stop = commands.start_resource_worker, commands.stop_resource_worker
+        def start():
+            generation = original_start()
+            with closing(sqlite3.connect(self.dbpath)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                files.worker_seen(db, generation)
+            self.file_events.append(("start-attestation", generation))
+            return generation
+        def stop():
+            with closing(sqlite3.connect(self.dbpath)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                generation = db.execute("SELECT generation FROM resource_worker WHERE id=1").fetchone()[0]
+                resources.heartbeat(db, generation)
+                files.worker_seen(db, generation)
+                self.final_seen = db.execute("SELECT seen FROM large_file_workers WHERE generation=?", (generation,)).fetchone()[0]
+                if self.drain_mutation is not None:
+                    mutation, self.drain_mutation = self.drain_mutation, None
+                    mutation(db)
+            self.file_events.append(("drain-attestation", generation))
+            original_stop()
+        commands.start_resource_worker, commands.stop_resource_worker = start, stop
+        original_retire = resources.worker_stopped
+        def attest_historical(db, generation, **kwargs):
+            files.worker_seen(db, generation)
+            return original_retire(db, generation, **kwargs)
+        with patch.object(resources, "worker_stopped", side_effect=attest_historical):
+            self.historical, self.predecessor = self.case.resource_fixture()
+        with closing(sqlite3.connect(self.dbpath)) as db:
+            self.before_seen = dict(db.execute("SELECT generation,seen FROM large_file_workers"))
+            self.before_stops = dict(db.execute("SELECT generation,stopped FROM resource_worker_stops"))
+        self.before = self.installer.state_snapshot()
+
+    def assert_system_start_not_requested(self):
+        self.assertFalse(any("enable" in argv and core.UNIT in argv and not options.get("user")
+                             for argv, options in self.case.commands.calls))
+        self.assertFalse(any("core_owner_setup" in item for argv, _ in self.case.commands.calls for item in argv))
+
+    def test_live_G_drain_then_fresh_S_preserves_file_and_retirement_history(self):
+        result = self.case.apply()
+        self.assertTrue(result["applied"], result)
+        with closing(sqlite3.connect(self.dbpath)) as db:
+            db.execute("BEGIN")
+            snapshot = core.file_worker_snapshot(db)
+            seen = dict(snapshot["rows"])
+            stops = dict(db.execute("SELECT generation,stopped FROM resource_worker_stops"))
+        successor = snapshot["generation"]
+        self.assertNotIn(successor, self.before_seen)
+        self.assertEqual(set(seen), set(self.before_seen) | {successor})
+        self.assertEqual(seen[self.historical], self.before_seen[self.historical])
+        self.assertEqual(seen[self.predecessor], self.final_seen)
+        self.assertEqual(stops[self.historical], self.before_stops[self.historical])
+        self.assertEqual(set(stops), set(self.before_stops) | {self.predecessor})
+        self.assertTrue(core.file_worker_fresh(snapshot))
+        protected = set(self.before["tables"]) - {"resource_worker_stops", "large_file_workers"}
+        after = self.installer.state_snapshot()
+        self.assertEqual({key: after["tables"][key] for key in protected},
+                         {key: self.before["tables"][key] for key in protected})
+        self.assertIn(("stop", self.predecessor), self.case.commands.resource_events)
+        self.assertIn(("start", successor), self.case.commands.resource_events)
+        events = list(self.case.commands.resource_events), list(self.file_events)
+        self.assertTrue(self.case.apply()["already_configured"])
+        self.assertEqual((self.case.commands.resource_events, self.file_events), events)
+
+    def test_foreign_retirement_during_G_drain_is_rejected_before_starting_S(self):
+        foreign = str(uuid4())
+        self.drain_mutation = lambda db: db.execute("INSERT INTO resource_worker_stops VALUES(?,?)", (foreign, time.time()))
+        result = self.case.apply()
+        self.assertFalse(result["applied"], result)
+        self.assert_system_start_not_requested()
+        with closing(sqlite3.connect(self.dbpath)) as db:
+            stops = dict(db.execute("SELECT generation,stopped FROM resource_worker_stops"))
+        self.assertIn(foreign, stops, "An integrity failure must not restore over actual history")
+        self.assertEqual(stops[self.historical], self.before_stops[self.historical])
+
+    def test_old_file_seen_tamper_during_G_drain_is_rejected_before_starting_S(self):
+        altered = self.before_seen[self.historical] + 1
+        self.drain_mutation = lambda db: db.execute("UPDATE large_file_workers SET seen=? WHERE generation=?", (altered, self.historical))
+        result = self.case.apply()
+        self.assertFalse(result["applied"], result)
+        self.assert_system_start_not_requested()
+        with closing(sqlite3.connect(self.dbpath)) as db:
+            self.assertEqual(db.execute("SELECT seen FROM large_file_workers WHERE generation=?", (self.historical,)).fetchone()[0], altered)
+            self.assertEqual(db.execute("SELECT stopped FROM resource_worker_stops WHERE generation=?", (self.historical,)).fetchone()[0], self.before_stops[self.historical])
 
 
 if __name__ == "__main__":
