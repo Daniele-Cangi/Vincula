@@ -84,6 +84,7 @@ ATTESTATIONS = {
     "large_copy_worker_attestations": ("copy", ("generation", "state_id")),
     "copy_binding_workers": ("binding", ("generation", "state_id")),
 }
+INVALID_WORKER_PREFIX = "Invalid "
 
 def worker_attestation_snapshot(db, table):
     """Read one explicitly known attestation schema in the caller's transaction."""
@@ -102,10 +103,10 @@ def worker_attestation_snapshot(db, table):
     for row in rows:
         for value in row[:-1]:
             require(isinstance(value, str) and str(UUID(value)) == value,
-                    "Invalid " + label + "-worker identity")
+                    INVALID_WORKER_PREFIX + label + "-worker identity")
         seen = row[-1]
         require(type(seen) in (int, float) and math.isfinite(seen) and seen >= 0,
-                "Invalid " + label + "-worker attestation time")
+                INVALID_WORKER_PREFIX + label + "-worker attestation time")
     worker = db.execute("SELECT generation,protocol,heartbeat FROM resource_worker WHERE id=1").fetchone() if "resource_worker" in tables else None
     generation = worker[0] if worker else None
     if generation is not None:
@@ -118,7 +119,7 @@ def worker_attestation_snapshot(db, table):
     if "state_id" in identity:
         row = db.execute("SELECT state_id FROM resource_identity WHERE id=1").fetchone()
         require(row is not None and isinstance(row[0], str) and str(UUID(row[0])) == row[0],
-                "Invalid " + label + "-worker resource state identity")
+                INVALID_WORKER_PREFIX + label + "-worker resource state identity")
         snapshot["state_id"] = row[0]
     return snapshot
 
