@@ -22,12 +22,14 @@ La base di questo incremento è `main` `d9f2ce3d177b`, dopo il merge delle PR #2
 | Scheduler e concorrenza | [PR #27](https://github.com/Daniele-Cangi/Vincula/pull/27) unita su main; runtime `6a6877c` installato e sessioni SDK da tre origini fisiche qualificate; [ambito e ricevute](collaudo-scheduler-risorse.md) | Benchmark aggiornato; quote cooperative senza hard cap OS CPU/RAM/GPU; timeout Windows intermittente storico dichiarato. La rotta Wi-Fi Kali è stata ripristinata ma non qualificata dopo un altro cambio rete o boot |
 | Dataset grandi | Protocollo a blocchi [PR #28](https://github.com/Daniele-Cangi/Vincula/pull/28), controller #29, binding #30 e runtime I/O #31 esistono in branch separati, non ancora uniti. Le prove del primo incremento comprendono 137 controlli nativi per PC e [sei direzioni SSH reali](collaudo-file-grandi.md) oltre 64 MiB | Riallineare, correggere e riesaminare ogni incremento prima del merge; poi qualificare runtime autonomo sui PC reali, perdita del peer, Stop da Windows, ripresa esplicita e digest finale. Nessun rollout dataset grandi; file legacy ancora 64 MiB |
 
+La PR #29 aggiunge i metadati del futuro controller, qualificati con 45 metodi su ogni PC. La PR #30 aggiunge il binding sul destinatario, con 731 test locali e [77 metodi nativi per PC dopo la review](collaudi/2026-11-28-copy-endpoint-review-fixes.json). Restano bozze: non avviano ancora l’intera copia in autonomia e non modificano le installazioni produttive. La prova di migrazione fisica del client resta distinta.
+
 Il test GUI con file da 1 GiB non modifica il protocollo MCP dei file. Il recupero
 di un piano da un’altra origine non implica l’esecuzione automatica degli effetti
 ancora mancanti: i piani batch/capability esistenti restano di lettura. Il nuovo
 tipo nativo introduce separatamente un replay esplicito con autorità fissa,
-stessi UUID e controlli della cronologia sul destinatario. Nuovi riavvii di Kali
-richiedono accordo con l’operatore; nessun riavvio è necessario ai test isolati.
+stessi UUID e controlli della cronologia sul destinatario. Qualsiasi riavvio
+richiede accordo con l’operatore; nessun riavvio è necessario ai test isolati.
 
 Il 29 novembre la PR #17 è stata chiusa come superata: il ponte SSH desktop
 è già incluso e migliorato in main. Non è stato riunito il ramo precedente.
