@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -70,6 +71,11 @@ class ProcessTransportTests(unittest.TestCase):
 
 
 class ProcessStdinTests(unittest.TestCase):
+    # CLI initialization includes imports, OS ACLs, SQLite schema and helper
+    # copies. Keep its one-time preparation budget separate from frame tests.
+    INIT_TIMEOUT_SECONDS = 60
+    FRAME_TIMEOUT_SECONDS = 10
+
     def setUp(self):
         temporary = TemporaryDirectory(prefix="vincula-process-stdin-")
         self.addCleanup(temporary.cleanup)
@@ -77,18 +83,31 @@ class ProcessStdinTests(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
                         LOCALAPPDATA=str(self.home / "AppData"))
         self.root = self.home / ("AppData/Vincula-Jobs" if jobs.WINDOWS else ".local/share/vincula-jobs")
-        subprocess.run([sys.executable, str(Path(jobs.__file__).resolve()), "init"], env=self.env,
-                       capture_output=True, timeout=10, check=True)
+        source = Path(jobs.__file__).resolve()
+        started = time.monotonic()
+        try:
+            subprocess.run([sys.executable, str(source), "init"], env=self.env,
+                           capture_output=True, timeout=self.INIT_TIMEOUT_SECONDS, check=True)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            print("Process stdin fixture: phase=init-cli elapsed={:.3f}s budget={}s exit_code={} "
+                  "root_exists={} database_exists={}".format(
+                      time.monotonic() - started, self.INIT_TIMEOUT_SECONDS, getattr(error, "returncode", None),
+                      self.root.is_dir(), (self.root / "jobs.sqlite3").is_file()), file=sys.stderr, flush=True)
+            raise  # Preserve the original child error/code and captured output.
         self.helper = self.root / "jobs.py"
-        with closing(sqlite3.connect(self.root / "jobs.sqlite3")) as db, db:
-            db.execute("UPDATE direct_execution_policy SET enabled=1")
+        self.assertTrue(self.root.resolve().is_relative_to(self.home))
+        self.assertEqual(self.helper.read_bytes(), source.read_bytes())
+        database = self.root / "jobs.sqlite3"
+        with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
+            self.assertEqual(db.execute("UPDATE direct_execution_policy SET enabled=1").rowcount, 1)
             db.execute("INSERT INTO worker_environment VALUES(1,?,?)",
                        (str(Path(sys.executable).parent), ".EXE;.COM;.BAT;.CMD"))
 
     def invoke(self, raw):
         raw = f"{len(raw):08x}\n".encode() + raw
         answer = subprocess.run([sys.executable, "-IB", str(self.helper), "process-stdin"],
-                                input=raw, env=self.env, capture_output=True, timeout=10, check=True)
+                                input=raw, env=self.env, capture_output=True, timeout=self.FRAME_TIMEOUT_SECONDS, check=True)
         return answer.stdout
 
     def request(self):
