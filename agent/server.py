@@ -20,7 +20,7 @@ from uuid import UUID, uuid5
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PlainValidator
 
 import batches
 import jobs
@@ -38,6 +38,18 @@ import windows_ssh
 
 NodeId = Annotated[str, Field(pattern=node_registry.SELECTOR_PATTERN)]
 Availability = Literal["available", "unavailable", "not_configured"]
+
+
+def _literal_optional_text(value):
+    if value is not None and not isinstance(value, str):
+        raise ValueError("Use literal text or null.")
+    return value
+
+
+# The pinned MCP SDK pre-parses JSON strings for non-str annotations. Keep a
+# str annotation so JSON input and the word "null" remain literal bytes, while
+# the validator and published schema retain the existing nullable contract.
+OptionalLiteralText = Annotated[str, PlainValidator(_literal_optional_text, json_schema_input_type=str | None)]
 
 mcp = MCPServer("vincula", instructions="Inspect Vincula nodes and execute work under each node owner's access policy.")
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -552,8 +564,8 @@ async def get_process_execution_info(node_id: NodeId) -> ProcessExecutionInfo:
 
 
 @mcp.tool()
-async def execute_process(node_id: NodeId, job_id: UUID, argv: list[str], cwd: str | None = None,
-                          env: dict[str, str] | None = None, stdin_text: str | None = None,
+async def execute_process(node_id: NodeId, job_id: UUID, argv: list[str], cwd: OptionalLiteralText = None,
+                          env: dict[str, str] | None = None, stdin_text: OptionalLiteralText = None,
                           timeout_seconds: Annotated[int, Field(ge=1, le=3600, strict=True)] = 300,
                           resources: ProcessResources | None = None, expected_state_id: UUID | None = None) -> ProcessDetails:
     """Execute native argv without preregistration when the owner enabled it. Ask requires exact approval;
