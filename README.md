@@ -13,7 +13,7 @@ The project consists of two complementary components:
 | **Vincula Core** | Node discovery, authenticated remote execution, persistent jobs, distributed batches, reusable capabilities, file access and recovery. |
 | **Vincula Desktop** | Remote desktop, machine status, file transfers, shared mouse, keyboard and clipboard. The existing two-computer workflow is separate from the multi-node desktop backend under development. |
 
-**Current validation:** three physical computers running Ubuntu, Windows and Kali Linux; nine successful origin-to-destination execution checks on November 26, 2026. See the [rollout report](docs/collaudo-rollout-core.md) for the exact test scope and remaining limitations.
+**Current validation:** three physical computers running Ubuntu, Windows and Kali Linux. On November 29, 2026, two native three-node plans changed input files and partitions without registering new programs; fresh clients recovered the original results from Kali and the Windows worker. See the [installed-runtime plan report](docs/collaudo-piani-nativi-installati.md) for the 11 test jobs, exact evidence and limits.
 
 ## Architecture
 
