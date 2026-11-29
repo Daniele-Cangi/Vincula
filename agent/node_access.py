@@ -266,6 +266,18 @@ def plan(runtime, *, operation_id, catalog_path, node_id, profile, authorized_ro
     return {"ok": True, "state": "planned", "ready": False, "plan": body, "plan_sha256": _digest(body)}
 
 
+def _apply_policy_changes(runtime, db, before, requested, new_grants):
+    """Run the reviewed setters inside the caller's existing transaction."""
+    runtime.set_mode(db, requested["profile"])
+    runtime.direct_execution.set_enabled(db, True)
+    for root in requested["authorized_roots"]:
+        if root["alias"] in new_grants:
+            runtime.files.grant(db, root["alias"], root["path"], root["writable"])
+    for name, module in _policies(runtime).items():
+        if before[name]["enabled"] != requested[name]:
+            module.set_policy(db, {**before[name], "enabled": requested[name]}, module.digest(before[name]))
+
+
 def apply(runtime, *, plan, expected_plan_sha256):
     """Apply exactly the reviewed preimage in one DB transaction, with no retry."""
     _require(type(plan) is dict and type(expected_plan_sha256) is str and DIGEST.fullmatch(expected_plan_sha256),
@@ -295,14 +307,7 @@ def apply(runtime, *, plan, expected_plan_sha256):
             raise AccessConflict("Owner path identity changed before apply.")
         if _roots(runtime, roots) != request["authorized_roots"]:
             raise AccessConflict("An authorized directory changed before apply.")
-        runtime.set_mode(db, request["profile"])
-        runtime.direct_execution.set_enabled(db, True)
-        for root in request["authorized_roots"]:
-            if root["alias"] in body["effects"]["new_grants"]:
-                runtime.files.grant(db, root["alias"], root["path"], root["writable"])
-        for name, module in _policies(runtime).items():
-            if before[name]["enabled"] != request[name]:
-                module.set_policy(db, {**before[name], "enabled": request[name]}, module.digest(before[name]))
+        _apply_policy_changes(runtime, db, before, request, body["effects"]["new_grants"])
         if _roots(runtime, roots) != request["authorized_roots"]:
             raise AccessConflict("An authorized directory changed during apply; DB changes were rolled back.")
         if _paths(runtime, body["catalog"]["path"], body["node_id"]) != {name: body[name] for name in ("root", "database", "catalog")}:

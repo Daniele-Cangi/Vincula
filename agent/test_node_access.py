@@ -97,7 +97,7 @@ class NodeAccessTests(unittest.TestCase):
         self.assertFalse(result["ready"])
         self.assertEqual(result["plan"]["node_id"], self.node_id)
         self.assertEqual(result["plan"]["catalog"]["path"], str(self.catalog))
-        self.assertEqual(result["plan"]["requested"]["authorized_roots"][0]["writable"], False)
+        self.assertFalse(result["plan"]["requested"]["authorized_roots"][0]["writable"])
         self.runtime.initialize.assert_not_called()
 
     def test_plan_native_ids_are_decimal_strings_matching_stat_and_open_descriptor(self):
