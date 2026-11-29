@@ -651,28 +651,7 @@ class InvitationEditor(Gtk.Window):
                 self.submit_button.set_label("Registra e verifica")
                 self.submit_button.set_sensitive(True)
                 return
-            steps = reply.get("remaining_steps", reply.get("next_steps", []))
-            details = "\n".join(str(step) for step in steps) if isinstance(steps, list) else str(steps)
-            if "stages" in reply:
-                details = ("Sul nuovo PC: autorizza il collegamento e configura runtime e profilo.\n"
-                           "Verifica il worker con un lavoro autorizzato.\n"
-                           "Per mouse e tastiera, completa il gruppo e il consenso desktop.")
-            stage_labels = {"registry": "Registro", "ssh": "SSH", "identity": "Identità", "runtime": "Runtime",
-                            "worker": "Worker", "permissions": "Permessi", "desktop": "Desktop"}
-            states = {"registered": "registrato", "authenticated": "autenticato", "match": "verificata",
-                      "compatible_on_disk": "helper compatibili su disco",
-                      "unchecked": "da verificare", "unverified": "non verificato",
-                      "mismatch": "UUID diverso: identità non confermata", "ambiguous": "identità discordante",
-                      "unavailable": "non disponibile", "missing": "non presente",
-                      "requires_destination_owner": "da configurare sul nuovo PC", "failed": "non riuscito"}
-            stages = reply.get("stages", {})
-            observations = "\n".join(f"{caption}: {states.get(stages.get(key, {}).get('state'), 'da verificare')}"
-                                      for key, caption in stage_labels.items()) if stages else ""
-            self.message.set_text("Nodo registrato. " + ("Verifica completata; consulta le fasi del piano.\n"
-                                  if reply.get("state") == "checked" else "Configurazione ancora da completare.\n")
-                                  + observations + "\n" + details)
-            self.owner.nodes_status.set_text("Nodo registrato; collegamento, runtime e desktop da verificare.")
-            self.node_check_button.set_sensitive(True)
+            self._finish_registration(reply)
             return
         dialog = Gtk.FileChooserNative.new("Salva invito pubblico", self, Gtk.FileChooserAction.SAVE, "Salva", "Annulla")
         dialog.set_current_name("vincula-invito.json")
@@ -689,6 +668,30 @@ class InvitationEditor(Gtk.Window):
             dialog.destroy()
             self.form.set_sensitive(True)
             self.submit_button.set_sensitive(True)
+
+    def _finish_registration(self, reply):
+        steps = reply.get("remaining_steps", reply.get("next_steps", []))
+        details = "\n".join(str(step) for step in steps) if isinstance(steps, list) else str(steps)
+        if "stages" in reply:
+            details = ("Sul nuovo PC: autorizza il collegamento e configura runtime e profilo.\n"
+                       "Verifica il worker con un lavoro autorizzato.\n"
+                       "Per mouse e tastiera, completa il gruppo e il consenso desktop.")
+        stage_labels = {"registry": "Registro", "ssh": "SSH", "identity": "Identità", "runtime": "Runtime",
+                        "worker": "Worker", "permissions": "Permessi", "desktop": "Desktop"}
+        states = {"registered": "registrato", "authenticated": "autenticato", "match": "verificata",
+                  "compatible_on_disk": "helper compatibili su disco",
+                  "unchecked": "da verificare", "unverified": "non verificato",
+                  "mismatch": "UUID diverso: identità non confermata", "ambiguous": "identità discordante",
+                  "unavailable": "non disponibile", "missing": "non presente",
+                  "requires_destination_owner": "da configurare sul nuovo PC", "failed": "non riuscito"}
+        stages = reply.get("stages", {})
+        observations = "\n".join(f"{caption}: {states.get(stages.get(key, {}).get('state'), 'da verificare')}"
+                                  for key, caption in stage_labels.items()) if stages else ""
+        self.message.set_text("Nodo registrato. " + ("Verifica completata; consulta le fasi del piano.\n"
+                              if reply.get("state") == "checked" else "Configurazione ancora da completare.\n")
+                              + observations + "\n" + details)
+        self.owner.nodes_status.set_text("Nodo registrato; collegamento, runtime e desktop da verificare.")
+        self.node_check_button.set_sensitive(True)
 
 
 class DesktopEditor(Gtk.Window):

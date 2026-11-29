@@ -102,11 +102,11 @@ def _inputs(path, *, operation_id, expected_revision, invitation, expected_finge
     enrollment._check_import_parameters(invitation, expected_revision, expected_fingerprint, endpoint_index)
     connection = enrollment._connection(local_connection)
     configuration = _configuration(requested_profile, authorized_roots, invitation["node"]["family"])
-    return dict(format=FORMAT, version=VERSION, operation_id=operation_id,
-                registry_path=str(path), node_id=invitation["node"]["id"],
-                expected_revision=expected_revision, invitation=invitation,
-                expected_fingerprint=expected_fingerprint, endpoint_index=endpoint_index,
-                local_connection=connection, requested_owner_configuration=configuration)
+    return {"format": FORMAT, "version": VERSION, "operation_id": operation_id,
+            "registry_path": str(path), "node_id": invitation["node"]["id"],
+            "expected_revision": expected_revision, "invitation": invitation,
+            "expected_fingerprint": expected_fingerprint, "endpoint_index": endpoint_index,
+            "local_connection": connection, "requested_owner_configuration": configuration}
 
 
 def _stages(registered=False, checks=None):
