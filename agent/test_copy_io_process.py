@@ -53,11 +53,13 @@ class ClaimTests(unittest.TestCase):
             jobs.claim_document(value, intent_sha256="b" * 64, proof=True)
 
     def test_windows_rejects_io_before_popen_or_ticket_io(self):
+        value, entered = claim(), False
         with patch.object(jobs, "WINDOWS", True), patch.object(jobs, "read_io_launch", side_effect=AssertionError("No I/O")), \
                 patch.object(subprocess, "Popen", side_effect=AssertionError("No process")):
             with self.assertRaises(ValueError):
-                with jobs.io_program_process(claim(), None, None, 1, 2, intent_sha256="b" * 64):
-                    self.fail("Unsupported launcher yielded")
+                with jobs.io_program_process(value, None, None, 1, 2, intent_sha256="b" * 64):
+                    entered = True
+        self.assertFalse(entered, "Unsupported launcher yielded")
 
     @unittest.skipUnless(sys.platform == "linux", "Linux guardian instruction boundary")
     def test_constructor_return_before_proc_store_cannot_publish_never_launched(self):
@@ -231,10 +233,12 @@ class TicketTests(unittest.TestCase):
 
     def test_wrong_ticket_pin_rejects_before_process_creation(self):
         jobs.prepare_io_launch(self.value)
+        entered = False
         with patch.object(subprocess, "Popen", side_effect=AssertionError("No process")) as create:
             with self.assertRaises(ValueError):
                 with jobs.io_program_process(self.value, None, None, 0, 1, intent_sha256="b" * 64):
-                    self.fail("Wrong pin launched")
+                    entered = True
+            self.assertFalse(entered, "Wrong pin launched")
             create.assert_not_called()
 
     def fake_process(self):
@@ -250,14 +254,17 @@ class TicketTests(unittest.TestCase):
     def test_missing_cleanup_retains_original_guardian_channels_and_claim(self):
         pin = jobs.prepare_io_launch(self.value)["intent_sha256"]
         process, out, err = self.fake_process(), io.BytesIO(), io.BytesIO()
+        entered = False
         with (self.root / "worker.lock").open("a+b") as worker, (self.root / "controller.lock").open("a+b") as controller:
+            worker_fd, controller_fd = worker.fileno(), controller.fileno()
             with patch.object(subprocess, "Popen", return_value=process), patch.object(jobs, "exited", return_value=True), \
                     patch.object(jobs, "confirm_linux_launch", side_effect=jobs.UnconfirmedLaunchError("Synthetic lost ACK")):
                 with self.assertRaises(jobs.IOProcessUnconfirmed) as raised:
-                    with jobs.io_program_process(self.value, out, err, worker.fileno(), controller.fileno(), intent_sha256=pin):
-                        self.fail("No ACK")
+                    with jobs.io_program_process(self.value, out, err, worker_fd, controller_fd, intent_sha256=pin):
+                        entered = True
         owner = raised.exception.owner
         try:
+            self.assertFalse(entered, "No ACK")
             self.assertIs(owner["process"], process)
             self.assertEqual(process.waits, 1)
             self.assertEqual(owner["claim"], self.value)
@@ -284,17 +291,20 @@ class TicketTests(unittest.TestCase):
                 self.assertIs(frame.f_locals["owner"]["process"], process)
                 raise interruption
             return trace
+        entered = False
         with (self.root / "worker.lock").open("a+b") as worker, (self.root / "controller.lock").open("a+b") as controller:
+            worker_fd, controller_fd = worker.fileno(), controller.fileno()
             previous = sys.gettrace()
             try:
                 sys.settrace(trace)
                 with patch.object(subprocess, "Popen", return_value=process), patch.object(jobs, "exited", return_value=True), \
                         patch.object(jobs, "read_cleanup", return_value=receipt):
                     with self.assertRaises(KeyboardInterrupt) as raised:
-                        with jobs.io_program_process(self.value, None, None, worker.fileno(), controller.fileno(), intent_sha256=pin):
-                            self.fail("Interrupted before ACK")
+                        with jobs.io_program_process(self.value, None, None, worker_fd, controller_fd, intent_sha256=pin):
+                            entered = True
             finally:
                 sys.settrace(previous)
+        self.assertFalse(entered, "Interrupted before ACK")
         self.assertIs(raised.exception, interruption)
         self.assertEqual(process.waits, 1)
         self.assertEqual(interruption.io_owner["receipt"], receipt)

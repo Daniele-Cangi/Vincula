@@ -214,8 +214,9 @@ class CopyFlowTests(unittest.TestCase):
         self.start("copy")
         with jobs.transaction() as db:
             jobs.copy_endpoint_bindings.emergency_stop(db, self.export["id"])
+        client = self.client()
         with self.assertRaises(ValueError):
-            copy_flow.execute(jobs.LOCAL_RUNTIME, self.ticket, self.client(), pause=self.pause)
+            copy_flow.execute(jobs.LOCAL_RUNTIME, self.ticket, client, pause=self.pause)
         self.assertFalse(any(request["operation"] in {"reserve", "queue", "bind", "block-read", "block-write", "cleanup"}
                              for _, request, _, _ in self.recorded))
         with jobs.transaction() as db:
