@@ -1,0 +1,102 @@
+{
+  "format": "vincula-core-copy-local-qualification",
+  "version": 1,
+  "recorded_at": "2026-11-28T20:22:06.657876+00:00",
+  "source_helpers_sha256": {
+    "jobs.py": "fd8d867705d75f008c1e932fa08c5c6e4d524e71718c5312ef28fc83ad4da30e",
+    "direct_execution.py": "f01d2f226db281632f210791247ea6d5110e4adb7af2e55ec9fc9601db96a4e4",
+    "plan_journal.py": "5f1aa0e9739eebaa49e6ff3454a8b98bbaee2a5375cc07184fada626c42f8160",
+    "vincula_capabilities.py": "6558cb92bed0314579f3ee3fcadb94c981519e44ecbd77f0884f7cfe8ca861c6",
+    "vincula_files.py": "f08bf48a6821083ae3c07d86713db42efd3af804bde92bb1ee87bd53e1faf50e",
+    "wire_framing.py": "88050f812f3e37ba6a0a8e8761788464c7fb8b8bd48a782ad98b8a70e107e330",
+    "resource_policy.py": "663e870ad36121be973fc74fdf0dec18592f4288efc08cab32ef64ddc872564d",
+    "worker_resources.py": "73f5062da82645584cab900bdcc38ccc9e02607e1fd3a9aa251182783fca9f53",
+    "execution_plans.py": "48ba11895b8725b06b49b4cf51e0fa4b9afba3515fe1132362035c16f820d303",
+    "transfer_state.py": "dec4028e1977dba5d28c6a2fd50b37d0535ed348aafbed097f01096e84522f08",
+    "transfer_storage.py": "dc2e9b624f87387cc51850a030b5306710151df251ae05572eb86ff8549b42eb",
+    "transfer_wire.py": "7e0827c36bbf5185d20b8984ac4b163552803957da2df6f32cfffe39f73569ff",
+    "large_transfer_plans.py": "69c057ef45f0a39166d320fe18c73291447c612aea54fd2867f23172d71b2910",
+    "large_files.py": "bfbc948a8135b9627ef3cfa574eaab9a688e9d4640ef20e8e82f2ada22728430",
+    "node_registry.py": "1de09309d644a9024dbbbab986246bafb0a1bb2abfea0c46ebcc3d7bc7221d15",
+    "node_ssh.py": "916d804112e804585d91c93029c0232f46172036547d8a24472c11851da89614",
+    "large_copy_state.py": "92b9843f33e7fd3ac9843e552103b67c00c8bb01c90edfaffb0a841fdc50c940",
+    "large_copy_runtime.py": "214a389e668c6ff9d06edbabfc882c943e328ccf5dbfcb7bd1b1d8af717fa451",
+    "copy_endpoint_bindings.py": "a35732a27dbc1440b889193fa38618eb868f30f51c95801499d34f4c32759c7f",
+    "copy_endpoint_runtime.py": "1c396d50aacf7881ebc68d9e4dfb5bdcea6644655a1aafd84971c3bb659c1a55",
+    "copy_io_state.py": "1695a1b6390dc28f444a691b95d31900b01d9f3f7609026ff3a87b2ff6a1d940",
+    "copy_io_exchange.py": "3bf30f06cfe4f8b4aa3d026b9f536447cfa4c94abfeaa2140e3611b8e8f8c1d6",
+    "copy_transport.py": "39cbb48352bede13ced76795694a7a54098478dd3055710e31512c54ea73389b",
+    "copy_flow.py": "9e1bdac4a55b6527bf6b4744b9467a52b67208a3eb780f5e763450226cbe3a59",
+    "copy_controller.py": "09c24a13c1d248573842dc247f5d66c8fd76a8cc744f86d5c888788affaa76b7",
+    "copy_io_worker.py": "6bcbf6fd102ab3fec2805fd9fa841e2572f8f60b6417f034d05d98f7daa6c62d",
+    "copy_runtime_api.py": "45c93069aaca0300098a760804bfd0ad44eee3157732e5cf39c20c84c218eff1"
+  },
+  "harness_sha256": "2c09e4c1d00924c92349832e68d4d82648b3317386cd6137aee22bf7a2ff53c9",
+  "platform": "linux",
+  "production_changed": false,
+  "full_suite_baseline": {
+    "tests": 841,
+    "skipped": 21,
+    "seconds": 183.768,
+    "result": "pass",
+    "scope": "Before final two I/O pool error-path fixes and additive probe/smoke updates; not an exact final-source qualification.",
+    "log_sha256": "55d29d6d0a8a812492254790e625e2ded5b49528e159684f4bf27b688bab0e47"
+  },
+  "final_targeted_suite": {
+    "tests": 161,
+    "skipped": 0,
+    "seconds": 64.684,
+    "warnings_as_errors": true,
+    "result": "pass",
+    "log_sha256": "0c1940d00ae1354e0aa2b0c1306eb617563466169fbb53ba4cc33c8c88d9a07d"
+  },
+  "sdk_smoke": {
+    "result": "pass",
+    "tools": 39,
+    "scope": "Isolated legacy and dynamic three-node profiles; remote SSH deliberately not configured.",
+    "log_sha256": "ce152226c3817ebeaf70f0ae09143d94f8bf955037160f2a20c6ba5adc2e6dfb"
+  },
+  "real_core_flow": {
+    "workers": 3,
+    "scope": "Three actual temporary Core workers, Linux guardian and endpoint processes on one host. SSH is replaced by an owned local exec adapter; no network authentication qualification.",
+    "bytes": 67109121,
+    "blocks": 17,
+    "sha256": "fe4b61259a80197c720de4ee545f543dbda87b438d31bb0648e7270b572eecb3",
+    "cpu_slots_per_worker": 1,
+    "original_mcp_stdio_closed_before_data_rpc": true,
+    "copy_completed_after_mcp_closed": true,
+    "actual_publication_receipt_validated": true,
+    "actual_guardian_cleanup_receipt_validated": true,
+    "endpoint_staging_cleaned": true,
+    "local_io_slots_after_copy": 0,
+    "original_workers_exit_codes": [
+      0,
+      0,
+      0
+    ],
+    "temporary_fixture_removed_only_after_confirmed_cleanup": true
+  },
+  "additional_checks": {
+    "benchmark_fixture_tests": 2,
+    "smoke_diagnostic_tests": 7,
+    "gtk_fixture_compiles": true,
+    "git_diff_check": "pass"
+  },
+  "independent_review": {
+    "guardian": "closed",
+    "io_pool_final": "closed; nine focused executor/SQL tests independently repeated",
+    "ledger": "closed; saved descriptor revalidation and exact integer proofs",
+    "flow": "closed; minimum approved logical window enforced before effects",
+    "controller_result": "closed; result requires actual recorded header, ACKs, cleanup and publication",
+    "mcp_hooks": "closed"
+  },
+  "not_qualified": [
+    "Real SSH paths for this new autonomous runtime",
+    "Physical Windows-origin to Kali connectivity",
+    "Migration from a different physical MCP origin",
+    "Windows headless outgoing copy authority",
+    "Automatic relaunch after uncertain worker/controller crash",
+    "OS hard CPU/RAM limits or guaranteed bandwidth",
+    "Production rollout or system reboot"
+  ]
+}

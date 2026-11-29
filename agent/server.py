@@ -1368,6 +1368,80 @@ async def get_large_file_info(node_id: NodeId) -> dict[str, JsonValue]:
     return await large_info(node_id)
 
 
+@mcp.tool(annotations=READ_ONLY)
+async def get_copy_runtime_info(authority_node_id: NodeId) -> dict[str, JsonValue]:
+    """Read Linux autonomous-copy opt-in and worker readiness. Endpoint preflight is separate.
+    Windows may receive files; originating this autonomous helper currently requires Linux.
+    """
+    node = registered_node(authority_node_id)
+    before = monotonic()
+    reply = await asyncio.to_thread(destination_request, node.node_id,
+        {"action": "copy-runtime", "operation": "info", "protocol_version": 1})
+    reply = dict(reply)
+    worker = dict(reply["worker"])
+    worker["fresh_remaining_seconds"] = max(0, worker["fresh_remaining_seconds"] - (monotonic() - before))
+    worker["fresh"] = worker["fresh"] and worker["fresh_remaining_seconds"] > 0
+    reply.update(worker=worker, local_worker_ready=reply["local_worker_ready"] and worker["fresh"])
+    return reply
+
+
+@mcp.tool()
+async def prepare_large_copy(transfer_id: UUID, authority_node_id: NodeId,
+                             expected_authority_state_id: UUID, expected_manifest_sha256: str,
+                             source_epoch: Annotated[int, Field(ge=1)],
+                             destination_epoch: Annotated[int, Field(ge=1)],
+                             relay_budget_bytes: Annotated[int, Field(ge=4 * 1024 * 1024)]) -> dict[str, JsonValue]:
+    """Prepare the exact owner-readable copy intent for an existing large transfer.
+    Proposed epochs are not authenticated observations. Ask requires the owner's exact
+    intent approval; this operation never approves, binds or launches a copy.
+    """
+    node = registered_node(authority_node_id)
+    return await asyncio.to_thread(destination_request, node.node_id, {"action": "copy-metadata",
+        "operation": "prepare", "protocol_version": 1, "transfer_id": str(transfer_id),
+        "expected_authority_state_id": str(expected_authority_state_id), "expected_manifest_sha256": expected_manifest_sha256,
+        "proposed_endpoint_epochs": {"source": source_epoch, "destination": destination_epoch}, "relay_budget_bytes": relay_budget_bytes})
+
+
+@mcp.tool()
+async def start_large_copy_run(run_id: UUID, authority_node_id: NodeId, controller_id: UUID,
+                               purpose: Literal["enrollment", "copy"],
+                               expected_controller_epoch: Annotated[int, Field(ge=1)],
+                               expected_authority_state_id: UUID, expected_intent_sha256: str) -> dict[str, JsonValue]:
+    """Queue one durable Linux Core run; reuse the same UUID and exact request after a lost reply.
+    Enrollment authenticates both bindings. After it is reconciled, request copy with
+    a new UUID. The Core owns copying after the MCP client closes; queued is not complete.
+    No automatic relaunch after an uncertain crash; inspect the original run first.
+    """
+    node = registered_node(authority_node_id)
+    return await asyncio.to_thread(destination_request, node.node_id, {"action": "copy-runtime",
+        "operation": "enqueue", "protocol_version": 1, "run_id": str(run_id), "controller_id": str(controller_id),
+        "purpose": purpose, "expected_controller_epoch": expected_controller_epoch,
+        "expected_authority_state_id": str(expected_authority_state_id), "expected_intent_sha256": expected_intent_sha256})
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_large_copy_run(run_id: UUID, authority_node_id: NodeId,
+                            expected_authority_state_id: UUID) -> dict[str, JsonValue]:
+    """Read original run, confirmed local cleanup and separate endpoint reconciliation."""
+    node = registered_node(authority_node_id)
+    return await asyncio.to_thread(destination_request, node.node_id, {"action": "copy-runtime",
+        "operation": "read", "protocol_version": 1, "run_id": str(run_id),
+        "expected_authority_state_id": str(expected_authority_state_id)})
+
+
+@mcp.tool()
+async def stop_large_copy_run(run_id: UUID, authority_node_id: NodeId,
+                             expected_controller_epoch: Annotated[int, Field(ge=1)],
+                             expected_authority_state_id: UUID) -> dict[str, JsonValue]:
+    """Fence the original run and request local guardian shutdown. Remote effects may remain.
+    This does not certify rollback or remote quiescence; retain the original handle.
+    """
+    node = registered_node(authority_node_id)
+    return await asyncio.to_thread(destination_request, node.node_id, {"action": "copy-runtime",
+        "operation": "stop", "protocol_version": 1, "run_id": str(run_id),
+        "expected_controller_epoch": expected_controller_epoch, "expected_authority_state_id": str(expected_authority_state_id)})
+
+
 async def large_manifest(transfer_id, authority):
     reachable = False
     try:

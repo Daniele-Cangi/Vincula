@@ -140,7 +140,7 @@ class LargeFilesRuntimeTests(unittest.TestCase):
                 output.write(data); digest.update(data); remaining -= len(data)
         return path, size, digest.hexdigest()
 
-    def request_pair(self, *, access="full", size=64 * 1024 * 1024 + 257):
+    def request_pair(self, *, access="full", size=64 * 1024 * 1024 + 257, bind_destination=True):
         path, size, digest = self.fixture_source(size)
         with jobs.transaction() as db:
             jobs.set_mode(db, access)
@@ -164,12 +164,13 @@ class LargeFilesRuntimeTests(unittest.TestCase):
         if access == "ask":
             target = self.approve(target)
         self.assertTrue(self.rpc("reserve", target)[0]["reservation"]["reserved"])
-        target = self.rpc("bind", target, header=export["header"])[0]
-        if access == "ask":
-            self.assertEqual(target["approval_stage"], "content")
-            with self.assertRaises(ValueError):
-                self.rpc("queue", target)
-            target = self.approve(target)
+        if bind_destination:
+            target = self.rpc("bind", target, header=export["header"])[0]
+            if access == "ask":
+                self.assertEqual(target["approval_stage"], "content")
+                with self.assertRaises(ValueError):
+                    self.rpc("queue", target)
+                target = self.approve(target)
         return export, target, size, digest
 
     def request_export(self, size=4 * 1024 * 1024 + 19):

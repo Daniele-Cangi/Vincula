@@ -435,15 +435,18 @@ class CopyEndpointBindingTests(unittest.TestCase):
         # Only the disposable SQLite database is file backed; no file payload I/O.
         with TemporaryDirectory(prefix="vincula-binding-cas-") as directory:
             path = directory + "/metadata.sqlite3"
-            # Copy only synthetic SQL state into two independent connections.
-            dump = "\n".join(self.db.iterdump())
-            first = sqlite3.connect(":memory:")
-            first.executescript(dump)
-            # Publish an isolated snapshot for two independent SQLite handles.
+            # Preserve REAL heartbeat bits. A SQL text dump can round a stamp
+            # into the future of the fixture's exact authorization clock.
+            self.db.commit()
             disk = sqlite3.connect(path)
-            first.backup(disk);disk.close();first.close()
+            try:
+                self.db.backup(disk)
+            finally:
+                disk.close()
+                self.db.execute("BEGIN IMMEDIATE")
             first = sqlite3.connect(path);second = sqlite3.connect(path)
             try:
+                self.assertEqual(first.execute("SELECT heartbeat FROM resource_worker WHERE id=1").fetchone()[0], self.now)
                 first.execute("BEGIN IMMEDIATE")
                 binding.set_policy(first, dict(binding.DEFAULT_POLICY, enabled=True))
                 proposal = self.proposal()

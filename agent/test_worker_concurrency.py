@@ -387,7 +387,30 @@ class WorkerConcurrencyTests(unittest.TestCase):
         self.assertFalse(c.exists())
         self.assertEqual(jobs.rpc("read", third["id"])["state"], "queued")
         gate_a.touch()
+
+        def first_cleaned():
+            with jobs.transaction() as db:
+                terminal = db.execute("SELECT state,exit_code FROM jobs WHERE id=?", (first,)).fetchone()
+                claim = db.execute("SELECT released FROM resource_claims WHERE id=?", (first,)).fetchone()
+                return (terminal is not None and tuple(terminal) == ("completed", 7)
+                        and claim is not None and claim[0] is not None)
+
+        def third_admitted():
+            with jobs.transaction() as db:
+                row = db.execute("SELECT state FROM jobs WHERE id=?", (third["id"],)).fetchone()
+                claim = db.execute("SELECT released FROM resource_claims WHERE id=?", (third["id"],)).fetchone()
+                return row is not None and row[0] == "running" and claim is not None and claim[0] is None
+
+        # Cleanup, admission and the adapter's own child startup are distinct
+        # asynchronous phases. Do not spend the child-marker budget waiting for
+        # the first guardian to drain or for its CPU slot to become available.
+        self.wait(first_cleaned)
+        self.wait(third_admitted)
         self.wait(c.exists)
+        self.assertEqual(jobs.rpc("read", native["id"])["state"], "running")
+        with jobs.transaction() as db:
+            claims = {row[0] for row in db.execute("SELECT id FROM resource_claims WHERE released IS NULL")}
+        self.assertEqual(claims, {native["id"], third["id"]})
         gate_b.touch(); gate_c.touch()
         self.wait(lambda: all(jobs.rpc("read", key)["state"] == "completed"
                               for key in (first, native["id"], third["id"])))

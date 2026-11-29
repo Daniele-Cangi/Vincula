@@ -100,6 +100,8 @@ class BindingAttestationTests(unittest.TestCase):
         for table, (label, _) in core.ATTESTATIONS.items():
             core.preserve_worker_attestations(before[table], after[table], successor=True,
                                              expected_generation=successor, now=22, label=label)
+            if after[table] is None:
+                self.assertIsNone(before[table]); continue
             self.assertEqual([row for row in after[table]["rows"] if row[0] != successor], before[table]["rows"])
             self.assertTrue(core.file_worker_fresh(after[table], now=22))
         self.assertEqual(next(row for row in after[TABLE]["rows"] if row[0] == successor), [successor, self.state, 22])

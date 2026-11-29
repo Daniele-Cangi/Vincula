@@ -28,8 +28,18 @@ class LargeTransferMCPTests(unittest.IsolatedAsyncioTestCase):
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
             new = {"get_large_file_info", "start_large_transfer", "advance_large_transfer", "get_large_transfer",
                    "stop_large_transfer", "resume_large_transfer", "cleanup_large_transfer"}
-            self.assertEqual(len(tools), 34)
+            self.assertEqual(len(tools), 39)
             self.assertTrue(new <= tools.keys())
+            copy = {"get_copy_runtime_info", "prepare_large_copy", "start_large_copy_run", "get_large_copy_run", "stop_large_copy_run"}
+            self.assertTrue(copy <= tools.keys())
+            self.assertEqual({name for name in copy if tools[name].annotations and tools[name].annotations.read_only_hint},
+                             {"get_copy_runtime_info", "get_large_copy_run"})
+            copy_info = await client.call_tool("get_copy_runtime_info", {"authority_node_id": harness.node})
+            self.assertFalse(copy_info.is_error, copy_info.content)
+            self.assertFalse(copy_info.structured_content["policy"]["enabled"])
+            self.assertFalse(copy_info.structured_content["local_worker_ready"])
+            self.assertFalse(copy_info.structured_content["automatic_crash_relaunch"])
+            self.assertTrue(copy_info.structured_content["explicit_request_required"])
             self.assertEqual({name for name in new if tools[name].annotations and tools[name].annotations.read_only_hint},
                              {"get_large_file_info", "get_large_transfer"})
             deadline = time.monotonic() + 10

@@ -50,7 +50,7 @@ def dispatch(runtime, operation, protocol_version=1, endpoint_id=None, **fields)
     if operation == "info" and endpoint_id is None and not fields:
         with runtime.transaction() as db:
             return dict(bindings.info(db), enforcement_implemented=True,
-                        autonomous_copy_implemented=False)
+                        autonomous_copy_implemented=False, framed_binding_rpc_version=1)
     if operation == "prepare" and endpoint_id is None:
         return _prepare(runtime, fields)
     key = plans.identity(endpoint_id)

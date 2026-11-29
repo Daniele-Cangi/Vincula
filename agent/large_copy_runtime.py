@@ -8,6 +8,7 @@ Attestation, binding acknowledgements and cleanup proofs are NOT wire actions.
 The operator-selected catalog is read outside SQLite transactions.
 """
 import json
+import time
 from pathlib import Path
 
 import large_copy_state as state
@@ -99,8 +100,13 @@ def _stop(runtime, controller_id, fields):
                                 (controller_id,)).fetchone()
         pending = db.execute("SELECT side FROM large_copy_outbox WHERE controller_id=? AND epoch=? AND phase='pending'",
                              (controller_id, stopped["intent"]["controller_epoch"])).fetchall()
+        io_owner = db.execute("SELECT 1 FROM copy_io_runs WHERE controller_id=? AND reconciled=0",
+                              (controller_id,)).fetchone()
+        for key, in db.execute("SELECT run_id FROM copy_io_runs WHERE controller_id=? AND reconciled=0",
+                               (controller_id,)).fetchall():
+            runtime.copy_io_state._stop_io(db, runtime.copy_io_state.details(db, key), time.time(), "stop")
         if (stopped["phase"] == "stopping" and original[0] is None and original[2] is None
-                and dispatched is None and {row[0] for row in pending} == set(state.SIDES)):
+                and io_owner is None and dispatched is None and {row[0] for row in pending} == set(state.SIDES)):
             evidence = {"controller_id": controller_id, "controller_epoch": stopped["controller_epoch"],
                         "previous_controller_epoch": original[1], "worker_generation": original[0],
                         "runtime_run_id": None}

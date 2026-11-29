@@ -8,7 +8,7 @@ Il piano parte da `main` dopo la PR #8, commit `b470517`. I collaudi su ASUS Ubu
 
 Le sezioni cronologiche successive conservano gli esiti delle singole revisioni;
 questa tabella distingue ciò che è disponibile dai requisiti ancora aperti.
-La base di questo incremento è `main` `d9f2ce3d177b`, dopo il merge delle PR #26 e #27.
+La base comprende `main` `e0c7cf83cd60`, dopo le PR #26–#29, e i successivi incrementi binding/I/O. Lo stato installato resta distinto dal codice dei branch.
 
 | Componente | Stato verificato | Lavoro ancora necessario |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ La base di questo incremento è `main` `d9f2ce3d177b`, dopo il merge delle PR #2
 | Crash worker e recupero piani | Prove isolate Linux con discendenti; recupero batch/capability da altre origini; CI Windows/Linux | Contenimento forte se viene ucciso anche il guardian; i test isolati non equivalgono a SIGKILL del servizio produttivo |
 | Benchmark | Dodici casi, diciotto lavori exit 0, digest uguali; totale mediano distribuito 24,637 s contro locale 20,491 s | Ripetere le misure quando cambiano scheduling e protocollo dei trasferimenti |
 | Scheduler e concorrenza | [PR #27](https://github.com/Daniele-Cangi/Vincula/pull/27) unita su main; runtime `6a6877c` installato e sessioni SDK da tre origini fisiche qualificate; [ambito e ricevute](collaudo-scheduler-risorse.md) | Benchmark aggiornato; quote cooperative senza hard cap OS CPU/RAM/GPU; timeout Windows intermittente storico dichiarato. La rotta Wi-Fi Kali è stata ripristinata ma non qualificata dopo un altro cambio rete o boot |
-| Dataset grandi | Protocollo a blocchi [PR #28](https://github.com/Daniele-Cangi/Vincula/pull/28), controller #29, binding #30 e runtime I/O #31 esistono in branch separati, non ancora uniti. Le prove del primo incremento comprendono 137 controlli nativi per PC e [sei direzioni SSH reali](collaudo-file-grandi.md) oltre 64 MiB | Riallineare, correggere e riesaminare ogni incremento prima del merge; poi qualificare runtime autonomo sui PC reali, perdita del peer, Stop da Windows, ripresa esplicita e digest finale. Nessun rollout dataset grandi; file legacy ancora 64 MiB |
+| Dataset grandi | Incrementi #28–#31: protocollo a blocchi, metadati, binding e runtime I/O Linux; controlli e ricevute nelle rispettive PR. Il protocollo ha prove su sei direzioni SSH oltre 64 MiB; il runtime autonomo ha ancora trasporto sostitutivo nelle fixture | Qualificare runtime installato, chiusura client, perdita peer, Stop da Windows, ripresa esplicita e digest finale. Prima dell’attivazione correggere lo Stop locale dei vecchi client sui nuovi job file. Nessun rollout dataset grandi; installato ancora Core9/27 strumenti e file legacy64MiB |
 
 La PR #29 aggiunge i metadati del futuro controller, qualificati con 45 metodi su ogni PC. La PR #30 aggiunge il binding sul destinatario, con 731 test locali e [77 metodi nativi per PC dopo la review](collaudi/2026-11-28-copy-endpoint-review-fixes.json). Restano bozze: non avviano ancora l’intera copia in autonomia e non modificano le installazioni produttive. La prova di migrazione fisica del client resta distinta.
 
@@ -33,7 +33,8 @@ richiede accordo con l’operatore; nessun riavvio è necessario ai test isolati
 
 Il 29 novembre la PR #17 è stata chiusa come superata: il ponte SSH desktop
 è già incluso e migliorato in main. Non è stato riunito il ramo precedente.
-Il prossimo ordine è integrare la sequenza #28–31, ripetere il benchmark,
+Il prossimo ordine è completare l’integrazione e la compatibilità dei client,
+qualificare il rollout dei 27 helper e 39 strumenti, ripetere il benchmark,
 collegare l’enrollment a un worker verificato e completare la disponibilità Core
 indipendente dal login. I collaudi dei guasti del servizio usano prima unità
 isolate, senza fermare altri agenti o worker produttivi.
@@ -145,3 +146,21 @@ Autorizzazione iniziale delle chiavi pubbliche, verifica del runtime effettivame
 ## Aggiornamento operativo del 26 novembre
 
 Il [collaudo del rollout Core e dei cataloghi](collaudo-rollout-core.md) documenta la release installata sui tre PC, i puntatori aggiornati delle due app e l’uso del catalogo Core anche dal launcher Ubuntu. Il controller Kali usa ora un’identità di servizio dedicata autorizzata su Ubuntu e Windows e un profilo MCP senza bootstrap grafico. Nove esecuzioni dalle tre origini verificano log e codice di uscita; le limitazioni del primo tentativo SSH Windows, del test senza nuovo boot e delle GUI rimaste aperte sono conservate nel resoconto. Le indicazioni precedenti sul controller Kali e sulla migrazione dei cataloghi descrivono lo stato prima di questo rollout. Restano da completare l’autorizzazione iniziale automatizzata di nuovi nodi, il provider Windows headless e la fase desktop multinodo.
+
+
+## Compatibilità prima dell’attivazione dei file grandi
+
+Le normali chiamate MCP non installano o migrano gli helper. Un client già
+aperto conserva però il proprio modulo locale: lo Stop dei client `ed40e6f`
+e `6a6877c` non conosce i nuovi job `@file-v2`. La riproduzione con moduli Git
+originali e producer attuale in TEMP annulla la riga del job, lasciando endpoint
+in preparazione, cleanup non confermato e prenotazione disco trattenuta; gli
+scan del runtime non la riparano. Le stesse chiamate remote usano invece il
+receiver installato.
+
+Le funzionalità nuove restano disabilitate durante la correzione separata.
+Il vecchio Stop deve fallire senza modificare righe quando non può eseguire
+gli hook richiesti; la verifica comprende endpoint già fermati e transazioni
+che ripristinano anche hook e permit in caso di errore. Questa compatibilità
+non richiede di interrompere i client che continuano a usare i lavori legacy.
+Le nuove azioni di copia saranno qualificate con sessioni MCP aggiornate.
