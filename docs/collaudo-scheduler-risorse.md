@@ -90,3 +90,72 @@ a freddo precedente, più lento del locale nel totale. Il protocollo file Core
 resta limitato a 64 MiB. Il rollout dei nuovi tool nelle sessioni installate,
 il benchmark aggiornato e gli altri incrementi del [piano](piano-infrastruttura-multinodo.md)
 rimangono attività distinte.
+
+## Integrazione del 29 novembre con il desktop già unito
+
+La revisione `52788ec22412ebc9423a7aed59ae625ec30716e7` integra `main`
+dopo la PR #26 e corregge il controllo di preservazione del setup Linux.
+La telemetria `resource_worker` deve poter cambiare durante startup e heartbeat;
+identità, policy, richieste, claim e storia degli arresti rimangono protetti.
+La sola nuova retirement del predecessore verificato è ammessa durante il drain.
+Le regressioni riproducevano il falso fallimento prima della correzione.
+
+Su quella revisione passano 627 test locali, con 21 esclusioni di piattaforma,
+cinque test tool e lo smoke MCP stdio isolato. Copie temporanee sui tre PC
+eseguono 69 test ciascuna: nessuna esclusione su Ubuntu/Kali e 47 test Linux
+esclusi su Windows. Sono verificati setup, pool, catalogo comune e MCP privato;
+file dei worker produttivi invariati e processi di prova terminati con exit 0.
+Nel setup i comandi systemctl e le lock sono ancora simulati: le API delle
+risorse e SQLite sono reali, senza installare servizi sui PC.
+
+La matrice hosted di `52788ec` passa tre host su quattro. Windows/Python 3.10
+incontra una scadenza nella preparazione della fixture desktop a tre endpoint,
+prima dell'asserzione sulla perdita dell'origine. La correzione successiva
+modifica soltanto il test: clock controllato condiviso da coordinatore e
+supervisori, expiry esplicita dopo la barriera `running`, nessun rinnovo né
+nuovo avvio della sessione scaduta. TCP, autenticazione, thread, processi guardian
+e timeout socket/asyncio rimangono reali; il clock riprende prima del cleanup.
+I 24 test del coordinatore passano. Questa prova verifica l'ordine degli eventi,
+senza misurare una SLA di startup; nessun timeout di prodotto è stato cambiato.
+I check sull'head successivo documentano separatamente l'esito finale della CI.
+
+
+## Core installato e origini fisiche, 29 novembre
+
+Il runtime `6a6877cb9b9539c1e0892285c52699b9c74f265d` è ora installato su
+Ubuntu, Windows e Kali: nove helper, worker protocollo 2 e accesso completo
+con esecuzione nativa preautorizzata. La [ricevuta del rollout MCP](collaudi/2026-11-29-installed-core-mcp.json)
+separa queste prove dai receiver temporanei del 28 novembre. Cronologia,
+identità, policy e permessi dei file sono stati conservati. Su Kali un primo
+avvio dell'operatore è fallito nel controllo di una directory scrivibile dal
+gruppo, lasciando chiusa l'ammissione. Il recupero esplicito della stessa
+operazione ha verificato i file e lo stato già migrato, completato il solo
+avvio mancante e riaperto l'ammissione; non ha ripetuto migrazione o pubblicazione.
+
+Le configurazioni MCP salvate sui tre PC puntano al sorgente nuovo. È cambiata
+solo l'ultima stringa degli argomenti Vincula: comando, flag, ambiente e altri
+byte TOML sono rimasti invariati. I permessi dei file sono conservati; su
+Windows il descrittore finale è identico. Su Ubuntu e Kali è stata rimossa
+la sola scrittura del gruppo dalla cartella `.codex` (`0775` → `0755`).
+
+Tre nuove sessioni SDK MCP stdio, una per origine fisica e avviate con quelle
+configurazioni, vedono 27 strumenti, tre nodi disponibili e risorse fresche.
+Ubuntu ha fissato un piano con tre piccoli comandi nativi: un comando per PC,
+tutti conclusi con exit code 0. Kali e Windows hanno prima letto il piano
+originale, poi ripetuto la richiesta immutabile: stesso manifest, stessi job e
+stessi orari di creazione e fine. Nessuna nuova esecuzione o registrazione.
+Windows è stato verificato in una task temporanea interattiva dello stesso
+utente, a integrità Medium, rimossa solo dopo la conclusione positiva del
+processo originale. Nessuna task esistente è stata cambiata.
+
+Un precedente driver Windows avviato dentro SSH non riusciva a consegnare lo
+stdin framed; la sessione indipendente passa anche verso Kali. Non viene
+attribuita una causa non dimostrata al limite del driver annidato. Su Kali
+è stato necessario ripristinare la rotta locale Wi-Fi mancante: il presente
+collaudo non prova che la rotta persista dopo un altro cambio rete o reboot.
+
+Non sono stati riavviati PC o client Codex già aperti, né modificati desktop,
+appunti o credenziali. La prova usa veri client SDK e worker installati;
+non è un nuovo collaudo guidato dal modello nell'app Codex. I client già
+collegati rimangono compatibili e non sono stati interrotti per ricaricare
+i quattro nuovi strumenti. Non sono stati misurati speedup o hard cap OS.

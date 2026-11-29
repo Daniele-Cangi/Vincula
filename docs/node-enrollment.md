@@ -24,6 +24,8 @@ L’operatore confronta l’impronta con quella mostrata direttamente sul comput
 
 `agent/nodes.py` legge una richiesta JSON da stdin e restituisce un risultato JSON. Non richiede MCP né una sessione grafica. Eseguire i comandi dalla radice della repository, usando il registro locale corretto tramite `VINCULA_NODE_REGISTRY`; il registro del Core e quello usato dall’app possono avere percorsi differenti. Non copiare un registro di un’altra origine per selezionarlo.
 
+Le app passano `--desktop-catalog` per usare la stessa selezione privata del controller del gruppo, inclusa l'eventuale scelta del catalogo Core. Anche l'operatore può usare questo argomento dalla CLI. Non installa servizi, non cambia permessi e non sincronizza cataloghi fra origini; senza argomento il comportamento headless rimane invariato. I dettagli e la precedenza sono descritti nel [catalogo GUI](catalogo-gui.md).
+
 Su Linux, per esempio:
 
 ```bash
