@@ -22,6 +22,10 @@ import jobs
 
 
 class ProcessMCPTests(unittest.IsolatedAsyncioTestCase):
+    # Initialization includes imports, OS ACLs, SQLite schema and helper copies;
+    # its preparation budget is separate from cli() and MCP operation deadlines.
+    INIT_TIMEOUT_SECONDS = 60
+
     async def asyncSetUp(self):
         asyncio.get_running_loop().set_debug(False)
 
@@ -33,8 +37,22 @@ class ProcessMCPTests(unittest.IsolatedAsyncioTestCase):
                         LOCALAPPDATA=str(self.home / "AppData"), XDG_CONFIG_HOME=str(self.home / ".config"))
         self.env.pop("VINCULA_NODE_REGISTRY", None)
         self.source = Path(jobs.__file__).resolve()
-        self.cli("init")
         self.root = self.home / ("AppData/Vincula-Jobs" if jobs.WINDOWS else ".local/share/vincula-jobs")
+        started = time.monotonic()
+        try:
+            subprocess.run([sys.executable, str(self.source), "init"], env=self.env,
+                           capture_output=True, timeout=self.INIT_TIMEOUT_SECONDS, check=True)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            print("Process MCP fixture: phase=init-cli elapsed={:.3f}s budget={}s exit_code={} "
+                  "sdk_executable={!r} sdk_version={} root_exists={} database_exists={}".format(
+                      time.monotonic() - started, self.INIT_TIMEOUT_SECONDS, getattr(error, "returncode", None),
+                      sys.executable, ".".join(str(part) for part in sys.version_info[:3]),
+                      self.root.is_dir(), (self.root / "jobs.sqlite3").is_file()), file=sys.stderr, flush=True)
+            raise  # Preserve the original child error/code and captured output.
+        self.assertTrue(self.root.resolve().is_relative_to(self.home))
+        self.assertEqual((self.root / "jobs.py").read_bytes(), self.source.read_bytes())
+        with closing(sqlite3.connect((self.root / "jobs.sqlite3").as_uri() + "?mode=rw", uri=True)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
         self.node = "windows" if jobs.WINDOWS else "ubuntu"
         self.worker = subprocess.Popen([sys.executable, str(self.source), "worker"], env=self.env,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
