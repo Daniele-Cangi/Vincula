@@ -44,6 +44,7 @@ Vincula Core uses Python, SQLite, OpenSSH and MCP over standard input/output. Th
 | Capability | Interface / documentation |
 | --- | --- |
 | Discover enrolled nodes and read CPU, memory, OS and availability | `list_nodes`, `get_node_status` — [Node discovery](docs/agent-mcp.md) |
+| Observe optional Discovery associations and existing Core links | `get_discovery_info` — [Discovery bridge](docs/discovery-core-bridge.md) |
 | Execute registered programs or new commands and arguments | `start_job`, `execute_process` — [Jobs](docs/lavori-mcp.md), [native execution](docs/native-process-mcp.md) |
 | Read job state, output and exit codes; request cancellation | `read_job`, `read_process`, `stop_job` — [Jobs](docs/lavori-mcp.md) |
 | Discover installed commands and maintain catalog-based sessions | `discover_tools`, `open_shell`, `send_shell_command` — [Sessions](docs/sessioni-mcp.md) |
@@ -58,7 +59,9 @@ Vincula Core uses Python, SQLite, OpenSSH and MCP over standard input/output. Th
 | Use an OS-managed outgoing SSH identity on Linux controllers | [Controller identity](docs/controller-identity.md) |
 | Add nodes through verified public invitations using the GUI or local JSON CLI | [Node enrollment](docs/node-enrollment.md), [registry](docs/registro-nodi.md) |
 
-The current [MCP server](agent/server.py) exposes 39 tools. Enrollment, service installation and local policy configuration are separate operator-facing functions. Resource budgets govern declared admission; CPU, RAM and GPU OS hard limits are not enforced. Large-file transfers and the new [Linux Core copy runtime](docs/core-copy-runtime.md) are disabled by default. The manual protocol uses bounded advancement calls; the Core runtime owns the copy after its MCP client closes. Automatic relaunch after an uncertain crash and a Windows headless outgoing provider remain future work. Source changes do not imply installation on existing nodes.
+The current [MCP server](agent/server.py) exposes 40 tools, including optional local Discovery inspection. The bridge reads an installed provider through its versioned JSON contract and observes existing D8 links; it does not grant Core execution or convert discovery addresses into SSH routes. Enrollment, service installation and local policy configuration are still separate operator-facing functions. Resource budgets govern declared admission; CPU, RAM and GPU OS hard limits are not enforced. Large-file transfers and the new [Linux Core copy runtime](docs/core-copy-runtime.md) are disabled by default. The manual protocol uses bounded advancement calls; the Core runtime owns the copy after its MCP client closes. Automatic relaunch after an uncertain crash and a Windows headless outgoing provider remain future work. Source changes do not imply installation on existing nodes.
+
+The next product milestone is one flow for professionals and small teams: add a computer, associate it, authorize Ask or Full, and make it usable by an agent without repeated SSH, credential or runtime configuration. The [multinode plan](docs/piano-infrastruttura-multinodo.md) tracks this work, PTY/ConPTY and login-independent operation. Native commands remain available without program preregistration or a mandatory orchestration framework.
 
 ### Example workflow
 
@@ -124,6 +127,13 @@ The November 22 benchmark split an identical Python CPU workload across three ph
 Distributed computing reduced the critical compute time, but with inputs initially on Ubuntu it was slower overall than local Ubuntu execution because of transfer and coordination overhead. This is a fixed-partition CPU benchmark, not evidence of pooled RAM/VRAM, general GPU acceleration or universal speedup.
 
 [Benchmark methodology, raw records and reproducible workload](docs/benchmark-cpu-tre-nodi.md).
+
+The [November 29 native benchmark](docs/collaudo-benchmark-nativo.md) adds a local
+parallel baseline and prepositioned inputs: median serial 20.127 s, local
+parallel 10.157 s, distributed 11.142 s. Distributed beats serial here but takes
+9.70% longer than local parallel. This is a separate scenario from the earlier
+benchmark with data transfers. The [reproduction protocol](docs/benchmark-native-tre-nodi.md)
+preserves all nine samples and the same CPU workload.
 
 ## Getting started with Core
 
