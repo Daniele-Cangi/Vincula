@@ -179,7 +179,8 @@ class CopyIOStateTests(unittest.TestCase):
     def test_complete_descriptor_wal_and_one_inflight_no_implicit_resend(self):
         key,_,context,ticket=self.start();descriptor=self.descriptor(key,context);handle=io.begin_call(self.db,ticket,1,descriptor,self.now)
         self.assertEqual(io.calls(self.db,key)[0]['descriptor'],descriptor)
-        with self.assertRaises(ValueError):io.begin_call(self.db,ticket,2,self.descriptor(key,context,sequence=2),self.now)
+        next_descriptor = self.descriptor(key,context,sequence=2)
+        with self.assertRaises(ValueError):io.begin_call(self.db,ticket,2,next_descriptor,self.now)
         with self.assertRaises(ValueError):io.begin_call(self.db,ticket,1,descriptor,self.now)
         io.record_call_result(self.db,handle,result_kind='ack',result={'job':None},now=self.now)
         self.assertEqual(io.begin_call(self.db,ticket,2,self.descriptor(key,context,sequence=2),self.now)['sequence'],2)
@@ -222,7 +223,8 @@ class CopyIOStateTests(unittest.TestCase):
 
     def test_zero_launch_requires_original_executor_drain_and_full_pins(self):
         value,context=self.controller();key=self.enqueue(value,context);ticket=io.launch_ticket(io.claim_io(self.db,key,self.generation,io.digest(context),self.now))
-        with self.assertRaises(ValueError):io.finish_local(self.db,self.receipt(ticket),'cancelled',self.now)
+        undrained_receipt = self.receipt(ticket)
+        with self.assertRaises(ValueError):io.finish_local(self.db,undrained_receipt,'cancelled',self.now)
         receipt=self.receipt(ticket,'executor-drained-never-launched')
         for change in ({'cleanup_nonce':str(uuid4())},{'intent_sha256':'f'*64},{'controller_epoch':True},{'proof':True},{'protocol_version':True}):
             with self.subTest(change=change),self.assertRaises(ValueError):io.finish_local(self.db,dict(receipt,**change),'cancelled',self.now)

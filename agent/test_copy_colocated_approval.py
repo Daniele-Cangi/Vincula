@@ -99,8 +99,9 @@ class ColocatedApprovalTests(unittest.TestCase):
                 with jobs.transaction() as db:
                     state.request_run_stop(db, h.run_id, expected_controller_epoch=1, expected_authority_state_id=h.f.state_id)
             h.pause(seconds)
+        client = h.client()
         with self.assertRaises(ValueError):
-            copy_flow.execute(jobs.LOCAL_RUNTIME, h.ticket, h.client(), pause=stop_after_two_polls)
+            copy_flow.execute(jobs.LOCAL_RUNTIME, h.ticket, client, pause=stop_after_two_polls)
         self.assertEqual(self.waits, 2)
         self.assertFalse(any(request["operation"] in {"block-read", "block-write", "queue", "cleanup"} for _, request, _, _ in h.recorded))
         self.assertFalse((h.f.target / "received.bin").exists())

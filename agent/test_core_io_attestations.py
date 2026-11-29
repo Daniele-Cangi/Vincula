@@ -64,12 +64,14 @@ class IOAttestationTests(unittest.TestCase):
         resources.worker_stopped(self.db, self.current, now=21)
         before = snapshot(self.db)
         self.db.execute("UPDATE copy_io_workers SET seen=999 WHERE generation=?", (self.current,))
+        changed_seen = snapshot(self.db)
         with self.assertRaisesRegex(ValueError, "Historical"):
-            preserve(before, snapshot(self.db))
+            preserve(before, changed_seen)
         self.db.execute("UPDATE copy_io_workers SET seen=20 WHERE generation=?", (self.current,))
         self.db.execute("UPDATE copy_io_workers SET capability=? WHERE generation=?", (io.canonical(CAPABILITY), self.old))
+        changed_capability = snapshot(self.db)
         with self.assertRaisesRegex(ValueError, "identities changed"):
-            preserve(before, snapshot(self.db))
+            preserve(before, changed_capability)
         self.assertEqual(self.db.execute("SELECT count(*) FROM copy_io_workers").fetchone()[0], 2)
 
     def test_live_generation_cannot_change_state_or_capability(self):
@@ -78,8 +80,9 @@ class IOAttestationTests(unittest.TestCase):
                 self.db.execute("SAVEPOINT change")
                 try:
                     self.db.execute("UPDATE copy_io_workers SET " + column + "=? WHERE generation=?", (value, self.current))
+                    observed = snapshot(self.db)
                     with self.assertRaisesRegex(ValueError, "identities changed"):
-                        preserve(self.before, snapshot(self.db))
+                        preserve(self.before, observed)
                 finally:
                     self.db.execute("ROLLBACK TO change"); self.db.execute("RELEASE change")
 
@@ -96,8 +99,9 @@ class IOAttestationTests(unittest.TestCase):
             with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, "not fresh"):
                 preserve(before, after, successor=True, now=22, expected_capability=expected)
         self.db.execute("UPDATE copy_io_workers SET state_id=? WHERE generation=?", (str(uuid4()), successor))
+        wrong_state = snapshot(self.db)
         with self.assertRaisesRegex(ValueError, "not fresh"):
-            preserve(before, snapshot(self.db), successor=True, now=22, expected_capability=CAPABILITY)
+            preserve(before, wrong_state, successor=True, now=22, expected_capability=CAPABILITY)
 
     def test_io_row_set_cannot_delete_insert_or_reassign_a_generation(self):
         for sql, args in (
@@ -109,8 +113,9 @@ class IOAttestationTests(unittest.TestCase):
                 self.db.execute("SAVEPOINT change")
                 try:
                     self.db.execute(sql, args)
+                    observed = snapshot(self.db)
                     with self.assertRaisesRegex(ValueError, "identities changed"):
-                        preserve(self.before, snapshot(self.db))
+                        preserve(self.before, observed)
                 finally:
                     self.db.execute("ROLLBACK TO change"); self.db.execute("RELEASE change")
 
