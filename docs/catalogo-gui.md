@@ -1,6 +1,6 @@
 # Catalogo dei nodi nelle applicazioni
 
-La scheda **Nodi** legge e modifica il registro comune di Vincula. Il salvataggio aggiorna l’identità e il percorso SSH del computer; non collauda la connessione. **Layout desktop e prerequisiti** configura il gruppo e mostra l’anteprima descritta sotto. Le altre schede continuano a usare il profilo legacy a due PC.
+La scheda **Nodi** legge e modifica il registro comune di Vincula. Il salvataggio aggiorna l’identità e il percorso SSH del computer; non collauda la connessione. **Layout desktop e prerequisiti** configura il gruppo e mostra l’anteprima descritta sotto. **Avvia gruppo**, nella scheda Mouse e tastiera, usa i membri del catalogo e i relativi prerequisiti desktop. Stato Windows, trasferimenti e PowerShell conservano il profilo della coppia originale.
 
 Il pannello mostra nome, famiglia, UUID e descrizione del collegamento. **Aggiungi**, **Modifica** e **Rimuovi** usano il CLI JSON `agent/nodes.py`. Il modulo contiene UUID, nome, famiglia, tipo di collegamento, indirizzo, porta, utente, file identità, file known_hosts e rete. Per aggiungere un computer remoto usa il suo UUID Vincula verificato. L’UUID di un nodo già registrato è immutabile. I campi non esposti dal modulo, inclusi gli alias, vengono conservati. Su Linux il modulo espone anche `identity_agent` e indirizzo di bind, conservando la rotta Core quando si modifica nome o indirizzo.
 
@@ -19,9 +19,11 @@ La ricerca automatica usa la cartella dell’app, la radice della checkout ricav
 | Linux | `~/.local/share/vincula/runtime` | Lo stesso Python della GUI |
 | Windows | `%LOCALAPPDATA%\Vincula\runtime` | `py -3` |
 
-`VINCULA_PYTHON` può indicare il percorso di un interprete Python dedicato. Il CLI del catalogo usa soltanto la libreria standard. Il registro segue `VINCULA_NODE_REGISTRY` se impostata, altrimenti i percorsi descritti in `registro-nodi.md`.
+`VINCULA_PYTHON` può indicare il percorso di un interprete Python dedicato. Le due app chiamano il CLI con `--desktop-catalog`: `VINCULA_NODE_REGISTRY` ha precedenza, poi viene letta la selezione privata `catalog.json` predisposta dal servizio grafico, infine il percorso standard. La selezione è la stessa di «Avvia gruppo», quindi un nodo aggiunto dalla scheda Nodi compare nel catalogo usato dal gruppo. Il CLI senza questo argomento conserva la scelta headless precedente.
 
-Per una distribuzione minima del pannello si possono copiare `nodes.py`, `node_registry.py` e `desktop_layout.py` in una cartella `agent` accanto all’app. Le azioni sugli inviti richiedono anche `node_enrollment.py`; se manca, viene richiesto di aggiornare il runtime, mentre il catalogo manuale resta compatibile. Il runtime completo condiviso con MCP è il percorso di installazione raccomandato per gli incrementi successivi.
+La selezione si trova in `~/.local/share/vincula-desktop/catalog.json` su Linux e `%LOCALAPPDATA%\Vincula-Desktop\catalog.json` su Windows. Un file presente ma non valido, non privato, collegato o troppo grande produce un errore: non viene aperto silenziosamente un catalogo alternativo. Stop e stato d'emergenza continuano a ignorare la selezione e il mutex del registro.
+
+Per una distribuzione minima del pannello si possono copiare `nodes.py`, `node_registry.py` e `desktop_layout.py` in una cartella `agent` accanto all’app. Senza una selezione desktop privata il catalogo manuale resta disponibile. Se tale selezione è presente, serve anche `desktop_security.py` per verificarne i permessi; un runtime incompleto richiede l'aggiornamento. Le azioni sugli inviti richiedono anche `node_enrollment.py`. Il runtime completo condiviso con MCP è il percorso di installazione raccomandato per gli incrementi successivi. Le nuove GUI richiedono il CLI aggiornato che riconosce `--desktop-catalog`.
 
 ## Distribuzione delle GUI
 
@@ -56,7 +58,7 @@ La verifica non cambia registro, credenziali o permessi e non avvia lavori sul d
 
 Lo stop della condivisione resta indipendente dalla verifica e dalle operazioni di trasferimento. Il ponte GUI concede alla nuova azione 75 secondi, mentre le azioni precedenti mantengono 15 secondi; i limiti del trasporto e della raccolta sono descritti nel [contratto di verifica](node-enrollment.md). L’eventuale arresto non confermato del processo di verifica è indicato esplicitamente, senza presentare un esito riuscito.
 
-Serve un runtime completo con `agent/node_probe.py` e le sue dipendenze, oltre a `node_enrollment.py`. Un runtime minimo precedente conserva il catalogo manuale e chiede di aggiornarsi per la nuova azione. La verifica usa il catalogo selezionato da `VINCULA_NODE_REGISTRY`, o quello standard della GUI: configurare il profilo Core di Codex non migra automaticamente il catalogo Desktop. Questo incremento non distribuisce le nuove GUI sulle installazioni operative.
+Serve un runtime completo con `agent/node_probe.py` e le sue dipendenze, oltre a `node_enrollment.py`. Un runtime minimo precedente conserva il catalogo manuale e chiede di aggiornarsi per la nuova azione. La verifica usa lo stesso catalogo dell'app e del gruppo. La selezione desktop può riferirsi al catalogo Core locale; configurare il solo profilo MCP di Codex non crea quella selezione e non migra i dati. Questo incremento non distribuisce le nuove GUI sulle installazioni operative.
 
 ## Layout desktop e controlli preliminari
 
@@ -70,6 +72,6 @@ Le opzioni previste richiedono TLS e verifica delle impronte. Gli appunti produc
 
 Il preflight inventaria localmente il binario Deskflow e l’esistenza dei file SSH. **Presente** non significa collaudato. Le capacità dei nodi remoti, autenticazione, forwarding, certificati TLS e consenso grafico sono indicati come mancanti o da verificare. Una chiave host SSH verificata non autentica il certificato TLS Deskflow. Su Wayland occorre verificare i portali InputCapture/RemoteDesktop e Clipboard e il relativo consenso locale; su X11 occorre l’accesso alla sessione grafica. Il preflight non richiede né sostituisce quel consenso e non modifica i livelli agente `ask`/`full`.
 
-L’anteprima restituisce sempre `launchable:false`, `preflight.ready:false` e `active:false`. Il [supervisore](desktop-supervisor.md) e il [coordinatore](desktop-coordinator.md), con lease e stop circoscritto, esistono in moduli separati su main ma non sono integrati nelle GUI. La PR #19 aggiunge anche [contratti e anteprime dei profili Deskflow](desktop-backend.md), che restano non attivabili: integrazione dei trasporti, provisioning e motore gestito sono ancora da completare. Il collegamento MCP di Kali non abilita automaticamente il desktop condiviso; restano da verificare identità TLS, rete e consenso grafico. Il salvataggio del layout non altera una condivisione legacy già attiva.
+L’anteprima restituisce sempre `launchable:false`, `preflight.ready:false` e `active:false`: salvare o visualizzare un layout non avvia il desktop. Il percorso separato **Avvia gruppo** integra [supervisore](desktop-supervisor.md), [coordinatore](desktop-coordinator.md), trasporto e motore gestito, con lease, pin e stop circoscritto. Richiede deployment desktop approvato, rete, sessione e consensi verificati; la connessione MCP da sola non basta. La [qualificazione multinodo](desktop-multinode-implementation.md) descrive sorgenti, installazioni e collaudi distinti. Il primo backend supporta Windows principale. Il salvataggio del layout non altera una condivisione legacy già attiva.
 
-L’instradamento delle altre schede verso il nodo selezionato e l’attivazione Deskflow multinodo appartengono all’incremento successivo.
+L’instradamento delle altre schede verso il nodo selezionato rimane un incremento distinto.

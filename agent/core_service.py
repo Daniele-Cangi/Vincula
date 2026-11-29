@@ -55,6 +55,8 @@ def sha(raw):
 def table_digests(db):
     """Durable values, with live timestamps projected out explicitly.
 
+    Retirement history, identity, policy, requests and claims remain protected.
+    Only the verified predecessor retirement is admitted during its drain.
     File attestation generations stay in this digest. Their scoped row changes
     and historical timestamps are checked separately during worker cutover.
     Keep this function self-contained: the owner command embeds its source.
@@ -528,6 +530,39 @@ class Installer:
             time.sleep(0.2)
         require(self.show(unit, user=user).get("ActiveState") != "active" and self.state_snapshot()["active"] == 0, "Graceful worker drain not confirmed; no forced stop")
 
+    def _resource_history(self):
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+            db.execute("BEGIN")
+            tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            history = dict(db.execute("SELECT generation,stopped FROM resource_worker_stops")) if "resource_worker_stops" in tables else {}
+            row = db.execute("SELECT generation FROM resource_worker WHERE id=1").fetchone() if "resource_worker" in tables else None
+        generation = row[0] if row is not None and row[0] not in history else None
+        if generation is not None:
+            require(isinstance(generation, str) and str(UUID(generation)) == generation, "Invalid predecessor worker generation")
+        return history, generation
+
+    def _drain_predecessor(self, before):
+        history, generation = self._resource_history()
+        if "resource_worker_stops" in before["tables"]:
+            require(sha(repr(sorted(history.items(), key=repr)).encode()) == before["tables"]["resource_worker_stops"],
+                    "Worker retirement history changed before drain")
+        self._drain(OLD_UNIT, user=True)
+        self.ctl("stop", OLD_UNIT, user=True)
+        retired, _ = self._resource_history()
+        expected_history = dict(history)
+        if generation is not None:
+            stopped = retired.get(generation)
+            require(type(stopped) in (int, float) and math.isfinite(stopped) and stopped >= 0,
+                    "Predecessor worker retirement not confirmed")
+            expected_history[generation] = stopped
+        require(retired == expected_history, "Worker retirement history changed outside the drained generation")
+        after = self.state_snapshot()
+        expected = dict(before, tables=dict(before["tables"]))
+        if generation is not None:
+            expected["tables"]["resource_worker_stops"] = sha(repr(sorted(expected_history.items(), key=repr)).encode())
+        require(after == expected, "Existing state changed during worker drain")
+        return expected
+
     def _rollback(self, plan):
         require(self.state_snapshot()["active"] == 0, "Rollback deferred: new work exists")
         for path in self.created:
@@ -586,8 +621,7 @@ class Installer:
         if plan["old_unit"].get("ActiveState") == "active":
             self._file_io_idle()
             self.user_stopped = True
-            self._drain(OLD_UNIT, user=True)
-            self.ctl("stop", OLD_UNIT, user=True)
+            preserved = self._drain_predecessor(preserved)
         require(not self.lock_owners() and self.state_snapshot()["active"] == 0, "Previous worker/work still present")
         preserved, retired = self._file_preserved(preserved, plan["file_workers"])
         plan["retired_file_workers"] = retired

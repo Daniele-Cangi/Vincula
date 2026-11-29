@@ -201,6 +201,15 @@ vecchi `running`/`stopping` privi di ownership del ledger, anziché dichiararne
 la pulizia. Inizializzare e distribuire tutti gli helper insieme; la sola copia
 di `jobs.py` non costituisce un aggiornamento compatibile.
 
+Il setup del ricevente distingue la telemetria sostituibile `resource_worker`
+dai dati durabili: l’avvio e gli heartbeat del successore possono aggiornare
+la prima senza simulare una perdita della cronologia. Durante il drain del
+predecessore verificato è ammessa soltanto la sua nuova riga di arresto;
+tutte le righe storiche di `resource_worker_stops`, identità, policy, richieste,
+claim e ticket di lancio restano protetti. Un cambiamento estraneo blocca il
+passaggio, senza forzare l’arresto di processi. Questi controlli non aggiungono
+un aggiornamento automatico di un servizio di sistema già installato.
+
 ## Verifiche e limiti dell’incremento
 
 Le suite `test_resource_policy`, `test_worker_resources`, `test_execution_plans`
