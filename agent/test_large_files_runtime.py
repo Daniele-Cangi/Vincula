@@ -205,6 +205,14 @@ class LargeFilesRuntimeTests(unittest.TestCase):
         if operation == "blocks":
             self.rpc("queue", endpoint)
             self.complete_attempt(endpoint, "prepare")
+        # This test races receiver transactions, not a live worker's immutable
+        # state identity. Retire the original producer before replacing history;
+        # its heartbeat must continue to reject a foreign state in production.
+        (self.root / "worker.stop").touch()
+        for worker in self.workers:
+            self.assertEqual(worker.wait(timeout=20), 0, "The original producer did not retire before history replacement")
+        with jobs.exclusive_worker():
+            pass  # Require the original worker/guardian lock to be released.
         original = jobs.transaction
         enters, changed = 0, []
 
@@ -216,6 +224,7 @@ class LargeFilesRuntimeTests(unittest.TestCase):
                 # This COMMIT precedes the receiver's second operation TX.
                 # Calling the original context prevents recursion into the hook.
                 with patch.object(jobs, "transaction", original):
+                    self.assertTrue(all(worker.poll() == 0 for worker in self.workers))
                     changed.append(self.replace_history(endpoint))
             with original() as db:
                 yield db
