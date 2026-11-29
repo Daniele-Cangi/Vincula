@@ -70,8 +70,9 @@ class BindingAttestationTests(unittest.TestCase):
                 self.db.execute("SAVEPOINT change")
                 try:
                     self.db.execute(sql, args)
+                    observed = snapshot(self.db)
                     with self.assertRaisesRegex(ValueError, "identities changed|Historical"):
-                        preserve(self.before, snapshot(self.db))
+                        preserve(self.before, observed)
                 finally:
                     self.db.execute("ROLLBACK TO change"); self.db.execute("RELEASE change")
 
@@ -80,8 +81,9 @@ class BindingAttestationTests(unittest.TestCase):
         before = snapshot(self.db)
         self.assertTrue(before["retired"])
         self.db.execute("UPDATE copy_binding_workers SET seen=999 WHERE generation=?", (self.current,))
+        observed = snapshot(self.db)
         with self.assertRaisesRegex(ValueError, "Historical"):
-            preserve(before, snapshot(self.db))
+            preserve(before, observed)
         self.assertEqual(self.db.execute("SELECT seen FROM copy_binding_workers WHERE generation=?", (self.current,)).fetchone()[0], 999)
         self.assertEqual(self.db.execute("SELECT count(*) FROM resource_worker_stops WHERE generation=?", (self.current,)).fetchone()[0], 1)
         self.assertEqual(len(snapshot(self.db)["rows"]), 2)
@@ -104,23 +106,26 @@ class BindingAttestationTests(unittest.TestCase):
             self.assertTrue(core.file_worker_fresh(after[table], now=22))
         self.assertEqual(next(row for row in after[TABLE]["rows"] if row[0] == successor), [successor, self.state, 22])
         self.db.execute("UPDATE copy_binding_workers SET state_id=? WHERE generation=?", (str(uuid4()), successor))
-        self.assertFalse(core.file_worker_fresh(snapshot(self.db), now=22))
+        wrong_state = snapshot(self.db)
+        self.assertFalse(core.file_worker_fresh(wrong_state, now=22))
         with self.assertRaisesRegex(ValueError, "not fresh"):
-            preserve(before[TABLE], snapshot(self.db), successor=True, now=22)
+            preserve(before[TABLE], wrong_state, successor=True, now=22)
 
     def test_missing_stale_wrong_or_historical_S_is_rejected(self):
         successor = str(uuid4())
         resources.worker_start(self.db, successor, "linux", now=22)
         self.assertFalse(core.file_worker_fresh(snapshot(self.db), now=22))
         self.attest(successor, now=22)
+        observed = snapshot(self.db)
         for options, message in (({"now": 28}, "not fresh"),
                                  ({"now": 22, "expected_generation": str(uuid4())}, "generation changed")):
             with self.assertRaisesRegex(ValueError, message):
-                preserve(self.before, snapshot(self.db), successor=True, **options)
+                preserve(self.before, observed, successor=True, **options)
         resources.worker_start(self.db, self.old, "linux", now=23)
         self.attest(self.old, now=23)
+        historical = snapshot(self.db)
         with self.assertRaisesRegex(ValueError, "fresh successor"):
-            preserve(self.before, snapshot(self.db), successor=True, now=23)
+            preserve(self.before, historical, successor=True, now=23)
 
     def test_worker_API_attests_linux_and_windows_without_enabling_binding(self):
         for platform in ("linux", "windows"):
