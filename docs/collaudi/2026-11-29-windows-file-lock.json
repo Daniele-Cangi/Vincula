@@ -52,5 +52,14 @@
     "configured_worker": "Interactive/Limited task",
     "original_failed_job_token_captured": false,
     "cross_token_end_to_end_resume_proven": false
+  },
+  "review_refactor_verification": {
+    "test_sha256": "b2e47cf3ea691661d5389cccffc6a86c137ef185b6fc55ad8b390dd2ea8592bc",
+    "product_sha256": "42d377b656aec0b25e3ba4b36b8176f6ab023901e2780b9fc07d4319fd342b3b",
+    "native_windows_tests": 4,
+    "skipped": 0,
+    "exit_code": 0,
+    "private_result_sha256": "541198a8ffd3ba59a2790d96da0a2103722fb43240fc23590f25eec6aaa7cb4e",
+    "scope": "Assertion naming and refusal-context refactor; product code unchanged. Initial qualification and original failed-transfer evidence above are preserved."
   }
 }

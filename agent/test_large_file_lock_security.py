@@ -27,13 +27,14 @@ class LargeFileLockSecurityTests(unittest.TestCase):
     def test_original_lock_inode_and_contents_survive_repeated_ownership(self):
         with jobs.large_files._owned(self.runtime, self.key):
             info = self.lock.lstat()
-            identity = (info.st_dev, info.st_ino)
+            expected_identity = (info.st_dev, info.st_ino)
         # Read/write outside the native lock: Windows byte-range locks prohibit
         # unrelated reads while held. The original sentinel must never truncate.
         self.lock.write_bytes(b"original endpoint lock")
         with jobs.large_files._owned(self.runtime, self.key):
             current = self.lock.lstat()
-            self.assertEqual((current.st_dev, current.st_ino), identity)
+            actual_identity = (current.st_dev, current.st_ino)
+            self.assertEqual(actual_identity, expected_identity)
             self.assertEqual(current.st_size, len(b"original endpoint lock"))
         self.assertEqual(self.lock.read_bytes(), b"original endpoint lock")
         if os.name != "nt":
@@ -45,7 +46,7 @@ class LargeFileLockSecurityTests(unittest.TestCase):
         _, account = jobs.transfer_storage._windows_account()
         trusted = {account, "S-1-5-18", "S-1-5-32-544"}
         with jobs.large_files._owned(self.runtime, self.key):
-            identity = (self.lock.stat().st_dev, self.lock.stat().st_ino)
+            expected_identity = (self.lock.stat().st_dev, self.lock.stat().st_ino)
             for path in (self.directory, self.lock):
                 jobs.transfer_storage._windows_security(path)
                 descriptor = security.GetNamedSecurityInfo(str(path), security.SE_FILE_OBJECT,
@@ -57,7 +58,8 @@ class LargeFileLockSecurityTests(unittest.TestCase):
                 self.assertEqual(set(allows), trusted)
                 self.assertTrue(all(mask & 0x1f01ff == 0x1f01ff for mask in allows.values()))
                 self.assertNotIn("S-1-3-4", allows)
-        self.assertEqual((self.lock.stat().st_dev, self.lock.stat().st_ino), identity)
+        actual_identity = (self.lock.stat().st_dev, self.lock.stat().st_ino)
+        self.assertEqual(actual_identity, expected_identity)
 
     @unittest.skipUnless(sys.platform == "win32", "Native preexisting OWNER_RIGHTS refusal")
     def test_existing_owner_rights_directory_is_refused_without_repair_or_lock_creation(self):
@@ -77,9 +79,10 @@ class LargeFileLockSecurityTests(unittest.TestCase):
             return ((info.st_dev, info.st_ino),
                     security.ConvertSecurityDescriptorToStringSecurityDescriptor(sd, 1, 0x7))
         original = before()
+        ownership = jobs.large_files._owned(self.runtime, self.key)
         with self.assertRaisesRegex(ValueError, "another Windows principal"):
-            with jobs.large_files._owned(self.runtime, self.key):
-                self.fail("Foreign OWNER_RIGHTS ACL must not admit endpoint I/O")
+            with ownership:
+                pass
         self.assertEqual(before(), original)
         self.assertFalse(self.lock.exists())
 
@@ -105,9 +108,10 @@ class LargeFileLockSecurityTests(unittest.TestCase):
         original = before()
         # A Limited token can fail the open first; an elevated owner can open
         # but must still reject OW. Neither outcome may rewrite the existing ACL.
+        ownership = jobs.large_files._owned(self.runtime, self.key)
         with self.assertRaises((ValueError, PermissionError)):
-            with jobs.large_files._owned(self.runtime, self.key):
-                self.fail("Existing foreign lock ACL must not be accepted")
+            with ownership:
+                pass
         self.assertEqual(before(), original)
 
 
