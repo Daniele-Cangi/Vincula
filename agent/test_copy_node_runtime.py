@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import site
 import sqlite3
 import subprocess
 import sys
@@ -23,6 +24,35 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import jobs
+
+
+def parent_sdk_package_roots():
+    """Only active package directories configured by this SDK's site module.
+
+    A .pth in the private site directory adds these roots without processing
+    their own .pth files. Arbitrary sys.path/PYTHONPATH sources are not copied.
+    """
+    recognized = set()
+    for value in site.getsitepackages():
+        path = Path(value)
+        if not path.is_absolute() or any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError("SDK package roots must be absolute single-line paths.")
+        if path.is_dir():
+            recognized.add(path.resolve(strict=True))
+    excluded = {Path.cwd().resolve(), Path(__file__).resolve().parent}
+    excluded.update(Path(value).resolve() for value in os.environ.get("PYTHONPATH", "").split(os.pathsep) if value)
+    roots = []
+    for value in sys.path:
+        path = Path(value)
+        if value and path.is_absolute() and path.is_dir():
+            resolved = path.resolve(strict=True)
+            if resolved in recognized and resolved not in excluded and resolved not in roots:
+                roots.append(resolved)
+    if not roots:
+        raise ValueError("The parent SDK has no active package roots outside source paths.")
+    if any(ord(char) < 32 or ord(char) == 127 for root in roots for char in str(root)):
+        raise ValueError("Resolved SDK package roots must be single-line paths.")
+    return roots
 
 
 @unittest.skipUnless(sys.platform == "linux", "Initial Core copy authority is Linux only")
@@ -120,9 +150,12 @@ class CopyNodeRuntimeTests(unittest.TestCase):
         private_stdlib = library / ("python" + ".".join(map(str, sys.version_info[:2])))
         private_stdlib.mkdir()
         for entry in stdlib.iterdir():
-            if entry.name != "site-packages":
+            if entry.name not in {"site-packages", "dist-packages"}:
                 (private_stdlib / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
-        (private_stdlib / "site-packages").symlink_to(Path(sysconfig.get_path("purelib")), target_is_directory=True)
+        packages = private_stdlib / "site-packages"
+        packages.mkdir(mode=0o700)
+        (packages / "parent-sdk.pth").write_text(
+            "".join(str(root) + "\n" for root in parent_sdk_package_roots()), encoding="utf-8")
         for shared in (Path(sys.base_prefix) / "lib").glob("libpython*.so*"):
             (library / shared.name).symlink_to(shared.resolve(strict=True))
         # Retain the actual base stdlib while making the private prefix a venv;
@@ -302,6 +335,63 @@ class CopyNodeRuntimeTests(unittest.TestCase):
                 self.temp._finalizer.detach()
                 if not self.quiescent:
                     self.fail("Preserved unconfirmed original TEMP owners: " + self.temp.name)
+
+
+@unittest.skipUnless(sys.platform == "linux", "Private Linux interpreter fixture")
+class PrivatePythonDependencyTests(unittest.TestCase):
+    def test_mixed_venv_and_debian_dist_packages_without_source_or_pth_execution(self):
+        with TemporaryDirectory(prefix="vincula-sdk-roots-") as directory:
+            home = Path(directory)
+            venv = home / "venv/lib/python3/site-packages"
+            distro = home / "usr/lib/python3/dist-packages"
+            injected = home / "injected/site-packages"
+            source = home / "source"
+            for path in (venv, distro, injected, source):
+                path.mkdir(parents=True)
+            (venv / "vincula_fixture_sdk.py").write_text(
+                "from vincula_fixture_distro import VALUE\nVALUE = 'venv:' + VALUE\n")
+            (distro / "vincula_fixture_distro.py").write_text("VALUE = 'apt'\n")
+            for path in (injected, source):
+                (path / "vincula_fixture_unwanted.py").write_text("VALUE = 'source'\n")
+            marker = home / "parent-pth-executed"
+            (venv / "unexpected.pth").write_text(
+                "import pathlib; pathlib.Path(" + repr(str(marker)) + ").touch()\n")
+            with patch.object(site, "getsitepackages", return_value=[str(venv), str(distro), str(source)]), \
+                    patch.object(sys, "path", [str(venv), str(distro), str(injected), str(source), str(venv)]), \
+                    patch.object(Path, "cwd", return_value=source), \
+                    patch.dict(os.environ, {"PYTHONPATH": str(injected)}):
+                roots = parent_sdk_package_roots()
+            self.assertEqual(roots, [venv, distro])
+            fixture = CopyNodeRuntimeTests("test_copy_continues_after_client_closed_with_cpu_slot_one_and_exact_receipt")
+            fixture.home = home
+            with patch(__name__ + ".parent_sdk_package_roots", return_value=roots):
+                python = fixture.private_python()
+            script = ("import importlib.util,json; import vincula_fixture_sdk as sdk, vincula_fixture_distro as distro; "
+                      "assert importlib.util.find_spec('vincula_fixture_unwanted') is None; "
+                      "print(json.dumps({'value':sdk.VALUE,'sdk':sdk.__file__,'distro':distro.__file__}))")
+            child = subprocess.run([str(python), "-I", "-B", "-c", script], cwd=source,
+                                   env=dict(os.environ, PYTHONPATH=str(injected)),
+                                   capture_output=True, check=True, timeout=15)
+            result = json.loads(child.stdout)
+            self.assertEqual(result, {"value": "venv:apt", "sdk": str(venv / "vincula_fixture_sdk.py"),
+                                      "distro": str(distro / "vincula_fixture_distro.py")})
+            self.assertFalse(marker.exists(), "Parent SDK .pth code must not be processed")
+            self.assertEqual(python.stat().st_mode & 0o777, 0o700)
+            self.assertIn("include-system-site-packages = false", (python.parent.parent / "pyvenv.cfg").read_text())
+
+    def test_newline_in_recognized_or_resolved_root_cannot_inject_pth_code(self):
+        with TemporaryDirectory(prefix="vincula-sdk-pth-") as directory:
+            root = Path(directory)
+            unsafe = root / "packages\nimport injected"
+            unsafe.mkdir()
+            alias = root / "site-packages"
+            alias.symlink_to(unsafe, target_is_directory=True)
+            for candidate in (unsafe, alias):
+                with self.subTest(candidate=candidate), \
+                        patch.object(site, "getsitepackages", return_value=[str(candidate)]), \
+                        patch.object(sys, "path", [str(candidate)]):
+                    with self.assertRaisesRegex(ValueError, "single-line"):
+                        parent_sdk_package_roots()
 
 
 if __name__ == "__main__":
