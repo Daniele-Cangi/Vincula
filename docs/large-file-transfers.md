@@ -6,6 +6,28 @@ Il [progetto del controller Core](large-copy-controller.md) dettaglia il prossim
 incremento: copia indipendente dal client, corsia I/O separata, binding degli
 endpoint, quota relay e Stop locale. Non descrive una capacità già operativa.
 
+## Lock Windows fra ricevente SSH e worker
+
+Il collaudo del runtime installato del 29 novembre ha trasferito 67.109.121 byte
+in 17 blocchi verso Windows, ma il job di pubblicazione è uscito con codice 1
+prima di ottenere il lock dell’endpoint. Non esiste una ricevuta di pubblicazione:
+la presenza dei blocchi non certifica un file finale consegnato.
+
+La directory creata con `mkdir(0700)` concedeva `OWNER_RIGHTS` al proprietario
+Administrators, senza un'ACE esplicita per l'account. Il task del worker è
+configurato Interactive/Limited; il token del job originale non è stato
+acquisito. Questa DACL è coerente con l'accesso negato osservato nel log,
+ma la ripresa effettiva rimane da verificare. La creazione usa ora il helper
+nativo dello storage, con ACE esplicite per account, SYSTEM e Administrators;
+prima di operare viene verificata anche la DACL del file di lock.
+
+I vecchi oggetti con DACL incompatibile vengono rifiutati, senza modificarli o
+sostituirne l’inode. Il loro recupero richiede una correzione locale circoscritta,
+con identità e contenuto originali verificati e nessuna operazione attiva.
+Il codice non applica riparazioni ricorsive delle ACL. La regressione nativa
+Windows copre nascita, riuso e rifiuto degli oggetti precedenti; i dati e i limiti
+di questa prova sono nella [ricevuta](collaudi/2026-11-29-windows-file-lock.json).
+
 ## Contratto del trasferimento
 
 Il nuovo protocollo deve avere una versione distinta e mantenere invariato quello esistente. La richiesta immutabile contiene UUID del trasferimento, endpoint identificati per UUID/root/percorso, dimensione massima autorizzata e politica di scadenza. Gli UUID di export e import derivano da quello del trasferimento. Il manifest del contenuto aggiunge dimensione effettiva, SHA-256 complessivo, dimensione dei blocchi e rispettivi digest.

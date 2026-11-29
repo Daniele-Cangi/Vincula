@@ -1,0 +1,65 @@
+{
+  "format": "vincula-file-lock-regression",
+  "version": 1,
+  "date": "2026-11-29",
+  "base_commit": "77ef16e9a074f34110ad5c91f516e23182197cd3",
+  "product_sha256": "42d377b656aec0b25e3ba4b36b8176f6ab023901e2780b9fc07d4319fd342b3b",
+  "test_sha256": "3e1f9c1d37e6b62166f1c8844e4cbfda7f3a9faadb0f41f8db8833bdc4bc31b7",
+  "original_transfer": {
+    "bytes_copied": 67109121,
+    "blocks_copied": 17,
+    "commit_exit_code": 1,
+    "cleanup_confirmed": true,
+    "publication_receipt": false,
+    "endpoint_phase": "stopped"
+  },
+  "windows_native_tests": {
+    "count": 4,
+    "skipped": 0,
+    "exit_code": 0,
+    "receipt_sha256": "52139dfa91affa965cc9f1e300fd020035937dc664f2e43d1a0140f45928c50f"
+  },
+  "linux_tests": {
+    "lock_security": {
+      "count": 4,
+      "skipped": 3,
+      "exit_code": 0
+    },
+    "large_files_runtime": {
+      "count": 10,
+      "exit_code": 0
+    },
+    "transfer_storage": {
+      "count": 22,
+      "exit_code": 0
+    }
+  },
+  "tested_invariants": [
+    "explicit account/System/Administrators access for a new directory and inherited lock",
+    "original inode and nonempty lock content survive reuse",
+    "preexisting OWNER_RIGHTS directory rejected without repair or lock creation",
+    "preexisting OWNER_RIGHTS lock rejected without inode or ACL repair"
+  ],
+  "limits": [
+    "native tests use isolated temporary objects, not production ACL repair",
+    "original installed helper bytes and worker are unchanged",
+    "original transfer has not yet been resumed at this receipt",
+    "six installed-runtime directions and autonomous I/O qualification remain incomplete"
+  ],
+  "private_evidence_sha256": "ecd21333666ff6956543fa66f04fc632a1bd29ac98f57778e1cb4d84e10d1b58",
+  "diagnosis_scope": {
+    "observed": "PermissionError before lock acquisition; directory and lock ACLs contain OWNER_RIGHTS for Administrators owner without explicit account ACE",
+    "configured_worker": "Interactive/Limited task",
+    "original_failed_job_token_captured": false,
+    "cross_token_end_to_end_resume_proven": false
+  },
+  "review_refactor_verification": {
+    "test_sha256": "b2e47cf3ea691661d5389cccffc6a86c137ef185b6fc55ad8b390dd2ea8592bc",
+    "product_sha256": "42d377b656aec0b25e3ba4b36b8176f6ab023901e2780b9fc07d4319fd342b3b",
+    "native_windows_tests": 4,
+    "skipped": 0,
+    "exit_code": 0,
+    "private_result_sha256": "541198a8ffd3ba59a2790d96da0a2103722fb43240fc23590f25eec6aaa7cb4e",
+    "scope": "Assertion naming and refusal-context refactor; product code unchanged. Initial qualification and original failed-transfer evidence above are preserved."
+  }
+}

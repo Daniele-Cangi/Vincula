@@ -127,10 +127,15 @@ def _authorize(runtime, key, epoch, *, claimed=True, expected_state=None, bindin
 def _owned(runtime, key):
     # Synchronous block handlers never fork. Their OS lock therefore excludes
     # every possible writer, including a handler whose SSH caller disconnected.
-    locks = runtime.ROOT / "large-file-locks"
-    locks.mkdir(mode=0o700, exist_ok=True)
-    runtime.files.regular_info(locks)
-    with runtime.process_lock(locks / (key + ".lock")):
+    # On Windows, mkdir(0700) grants OWNER_RIGHTS to the directory owner.
+    # An elevated RPC can be owned by Administrators while the Limited worker
+    # uses the same account with that group disabled. Use the storage helper's
+    # explicit account/System/Administrators ACL for both contexts instead.
+    locks = storage._directory(runtime.ROOT / "large-file-locks", private=True, create=True)
+    path = locks / (key + ".lock")
+    with runtime.process_lock(path):
+        if sys.platform == "win32":
+            storage._windows_security(path)
         yield
 
 
