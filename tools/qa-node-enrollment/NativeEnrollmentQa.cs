@@ -131,6 +131,50 @@ public static class NativeEnrollmentQa
             editor.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
             image.Save(destination, System.Drawing.Imaging.ImageFormat.Png);
         }
+        CheckFooter(editor, destination);
+        Size originalSize = editor.Size;
+        try
+        {
+            editor.Size = editor.MinimumSize;
+            Application.DoEvents();
+            CheckFooter(editor, Path.Combine(Path.GetDirectoryName(destination),
+                Path.GetFileNameWithoutExtension(destination) + "-minimum.png"));
+        }
+        finally
+        {
+            editor.Size = originalSize;
+            Application.DoEvents();
+        }
+    }
+
+    private static void CheckFooter(Form editor, string destination)
+    {
+        var body = editor.Controls.OfType<TableLayoutPanel>().Single();
+        var footer = (FlowLayoutPanel)body.GetControlFromPosition(0, 2);
+        var viewport = body.GetControlFromPosition(0, 0);
+        Rectangle footerBounds = editor.RectangleToClient(footer.RectangleToScreen(footer.ClientRectangle));
+        Rectangle viewportBounds = editor.RectangleToClient(viewport.RectangleToScreen(viewport.ClientRectangle));
+        var buttons = footer.Controls.OfType<Button>().ToArray();
+        var geometry = new Dictionary<string, object> {
+            { "client", editor.ClientRectangle.ToString() }, { "footer", footerBounds.ToString() },
+            { "footer_client", footer.ClientRectangle.ToString() }, { "viewport", viewportBounds.ToString() },
+            { "row_heights", body.GetRowHeights() },
+            { "buttons", buttons.Select(button => new Dictionary<string, object> {
+                { "text", button.Text }, { "bounds", button.Bounds.ToString() }, { "visible", button.Visible }
+            }).ToArray() }
+        };
+        File.WriteAllText(Path.ChangeExtension(destination, ".geometry.json"),
+            new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(geometry));
+        Require(editor.ClientRectangle.Contains(footerBounds), "Footer outside editor client: " + footerBounds
+            + "; client=" + editor.ClientRectangle);
+        Require(footerBounds.Top >= viewportBounds.Bottom, "Footer overlaps the scrolling form viewport");
+        foreach (Button button in buttons)
+        {
+            Rectangle bounds = editor.RectangleToClient(button.RectangleToScreen(button.ClientRectangle));
+            Require(button.Visible && footer.ClientRectangle.Contains(button.Bounds)
+                && editor.ClientRectangle.Contains(bounds), "Footer button outside its visible viewport: " + button.Text
+                + "; bounds=" + button.Bounds + "; footer=" + footer.ClientRectangle + "; editor=" + bounds);
+        }
     }
 
     public static string Run(string assemblyPath, string runtimeRoot, string outputDirectory)
@@ -200,16 +244,27 @@ public static class NativeEnrollmentQa
             Render(import, Path.Combine(outputDirectory, "windows-import-verified.png"), true);
             Invoke(import, "Submit");
             Wait(owner);
+            var planned = Map(Field(owner, "nodesSnapshot"));
+            Require(Convert.ToString(planned["state"]) == "planned", "Setup plan was not returned");
+            Require(before.SequenceEqual(File.ReadAllBytes(controller)), "Planning changed the catalog");
+            Require(submit.Enabled && !((Control)Field(import, "form")).Enabled, "Plan was not held for explicit confirmation");
+            Render(import, Path.Combine(outputDirectory, "windows-import-plan.png"), true);
+            Invoke(import, "Submit");
+            Wait(owner);
             var registered = Map(Field(owner, "nodesSnapshot"));
-            Require(Convert.ToString(registered["state"]) == "registered", "Registration did not return registered state");
-            Require(Map(registered["checks"]).Values.All(value => Convert.ToString(value) == "unchecked"), "Registration asserted an unverified capability");
+            Require(Convert.ToString(registered["state"]) == "partial", "Setup omitted its incomplete state");
+            Require(Convert.ToString(Map(Map(registered["stages"])["registry"])["state"]) == "registered", "Registration was not retained");
+            Require(!(bool)registered["owner_configuration_applied"], "Registration asserted destination owner configuration");
             var route = Map(((object[])Map(registered["registry"])["nodes"]).Select(Map)
                 .First(node => Convert.ToString(node["id"]) == newId)["ssh"]);
             Require(Convert.ToString(route["host"]) == "peer.example" && Convert.ToInt32(route["port"]) == 2222, "Wrong endpoint was saved");
             Require(Convert.ToString(route["identity_file"]) == identity && !File.Exists(identity), "Local identity path was changed or read-created");
-            Require(((TextBox)Field(import, "message")).Text.Contains("NON verificati"), "Registered UI omitted unchecked state");
+            Require(((TextBox)Field(import, "message")).Text.Contains("Configurazione ancora da completare"), "Registered UI omitted incomplete state");
             Require(!submit.Enabled && !((Control)Field(import, "form")).Enabled, "Registered editor stayed editable");
             Render(import, Path.Combine(outputDirectory, "windows-import-registered.png"), true);
+            Invoke(import, "Finish", new Dictionary<string, object> { { "state", "partial" },
+                { "stages", new Dictionary<string, object> { { "identity", new Dictionary<string, object> { { "state", "mismatch" } } } } } });
+            Require(((TextBox)Field(import, "message")).Text.Contains("UUID diverso: identità non confermata"), "Setup hid a mismatched identity");
             import.Dispose();
             import = null;
             export = (Form)Activator.CreateInstance(dialogType, Instance, null, new object[] { owner, null }, null);
@@ -234,7 +289,7 @@ public static class NativeEnrollmentQa
             try { PublicText(identity, 8192, true); } catch (IOException) { privateNameRejected = true; }
             Require(bounded && privateNameRejected, "Public document input guards failed");
             Require(!owner.Visible, "The main window was shown during isolated QA");
-            string result = "PASS: hidden DockWindow(false), no Shown/status/sharing; fingerprint gate, canonical preview, endpoint selection, local identity, registered/unchecked state, native dialog rendering, bounded public reads, runtime-validated export. Native file chooser was not automated.";
+            string result = "PASS: hidden DockWindow(false), no Shown/status/sharing; fingerprint gate, canonical preview, endpoint selection, local identity, dry plan and retained partial registration, native dialog rendering, bounded public reads, runtime-validated export. Native file chooser was not automated.";
             File.WriteAllText(Path.Combine(outputDirectory, "windows-qa-result.txt"), result + Environment.NewLine);
             return result;
         }

@@ -478,6 +478,8 @@ class InvitationEditor(Gtk.Window):
         super().__init__(title="Importa invito" if invitation else "Esporta invito")
         self.owner, self.invitation = owner, invitation
         self.revision = owner.nodes_snapshot["revision"]
+        self.operation_id = str(uuid4())
+        self.setup_plan = None
         self.saving = False
         self.fields, self.endpoints = {}, []
         self.get_style_context().add_class("dock")
@@ -517,6 +519,14 @@ class InvitationEditor(Gtk.Window):
             self.field("bind_address", "Indirizzo locale di partenza (facoltativo)", identity[2])
             self.note("Con un socket agent usa il selettore pubblico .pub della tua identità. "
                       "La chiave pubblica di questa origine deve essere autorizzata sul nuovo PC.")
+            add(self.form, label("Profilo richiesto al proprietario del nuovo PC"))
+            self.profile = Gtk.ComboBoxText()
+            self.profile.append("ask", "Richiedi approvazione")
+            self.profile.append("full", "Accesso completo preautorizzato")
+            self.profile.set_active_id("ask")
+            add(self.form, self.profile)
+            self.note("La richiesta del profilo viene inclusa nel piano. I permessi si applicano sul nuovo PC; "
+                      "la registrazione da qui non li modifica.")
             self.verified = Gtk.CheckButton(label="Ho confrontato l’impronta sul nuovo PC")
             self.verified.get_child().set_line_wrap(True)
             self.verified.get_child().set_max_width_chars(55)
@@ -537,7 +547,7 @@ class InvitationEditor(Gtk.Window):
         add(body, self.message)
         actions = Gtk.Box(spacing=9)
         add(actions, action_button("Chiudi", lambda *_: self.close()))
-        self.submit_button = action_button("Registra nodo" if invitation else "Genera e salva invito", self.submit, True)
+        self.submit_button = action_button("Prepara aggiunta" if invitation else "Genera e salva invito", self.submit, True)
         self.submit_button.set_sensitive(invitation is None)
         add(actions, self.submit_button)
         if invitation:
@@ -595,12 +605,17 @@ class InvitationEditor(Gtk.Window):
             if self.invitation:
                 if not self.verified.get_active():
                     return
-                connection = {key: entry.get_text().strip() for key, entry in self.fields.items() if entry.get_text().strip()}
-                if not connection.get("identity_file"):
-                    raise ValueError("Indica il percorso dell’identità SSH locale.")
-                payload = {"action": "enrollment_import", "invitation": self.invitation,
-                           "expected_revision": self.revision, "expected_fingerprint": self.invitation["ssh_host_key"]["fingerprint"],
-                           "endpoint_index": self.endpoint.get_active(), "local_connection": connection}
+                if self.setup_plan is not None:
+                    payload = {"action": "setup_apply", "plan": self.setup_plan["plan"],
+                               "expected_plan_sha256": self.setup_plan["plan_sha256"]}
+                else:
+                    connection = {key: entry.get_text().strip() for key, entry in self.fields.items() if entry.get_text().strip()}
+                    if not connection.get("identity_file"):
+                        raise ValueError("Indica il percorso dell’identità SSH locale.")
+                    payload = {"action": "setup_plan", "operation_id": self.operation_id, "invitation": self.invitation,
+                               "expected_revision": self.revision, "expected_fingerprint": self.invitation["ssh_host_key"]["fingerprint"],
+                               "endpoint_index": self.endpoint.get_active(), "local_connection": connection,
+                               "requested_profile": self.profile.get_active_id(), "authorized_roots": []}
             else:
                 endpoints = []
                 for fields in self.endpoints:
@@ -620,18 +635,23 @@ class InvitationEditor(Gtk.Window):
 
     def failed(self, error):
         self.saving = False
-        self.form.set_sensitive(True)
+        self.form.set_sensitive(self.setup_plan is None)
         self.submit_button.set_sensitive(not self.invitation or self.verified.get_active())
         self.message.set_text(error)
 
     def finished(self, reply):
         self.saving = False
         if self.invitation:
-            steps = reply.get("next_steps", [])
-            details = "\n".join(str(step) for step in steps) if isinstance(steps, list) else str(steps)
-            self.message.set_text("Nodo registrato. SSH, runtime e desktop NON verificati.\n" + details)
-            self.owner.nodes_status.set_text("Nodo registrato; collegamento, runtime e desktop da verificare.")
-            self.node_check_button.set_sensitive(True)
+            if reply.get("state") == "planned":
+                self.setup_plan = reply
+                profile = "accesso completo" if self.profile.get_active_id() == "full" else "richiedi approvazione"
+                self.message.set_text("Piano pronto: registra identità e rotta, poi verifica SSH e runtime.\n"
+                                      f"Profilo richiesto: {profile}; nessuna cartella autorizzata.\n"
+                                      "Permessi sul nuovo PC, worker e desktop restano da completare.")
+                self.submit_button.set_label("Registra e verifica")
+                self.submit_button.set_sensitive(True)
+                return
+            self._finish_registration(reply)
             return
         dialog = Gtk.FileChooserNative.new("Salva invito pubblico", self, Gtk.FileChooserAction.SAVE, "Salva", "Annulla")
         dialog.set_current_name("vincula-invito.json")
@@ -648,6 +668,30 @@ class InvitationEditor(Gtk.Window):
             dialog.destroy()
             self.form.set_sensitive(True)
             self.submit_button.set_sensitive(True)
+
+    def _finish_registration(self, reply):
+        steps = reply.get("remaining_steps", reply.get("next_steps", []))
+        details = "\n".join(str(step) for step in steps) if isinstance(steps, list) else str(steps)
+        if "stages" in reply:
+            details = ("Sul nuovo PC: autorizza il collegamento e configura runtime e profilo.\n"
+                       "Verifica il worker con un lavoro autorizzato.\n"
+                       "Per mouse e tastiera, completa il gruppo e il consenso desktop.")
+        stage_labels = {"registry": "Registro", "ssh": "SSH", "identity": "Identità", "runtime": "Runtime",
+                        "worker": "Worker", "permissions": "Permessi", "desktop": "Desktop"}
+        states = {"registered": "registrato", "authenticated": "autenticato", "match": "verificata",
+                  "compatible_on_disk": "helper compatibili su disco",
+                  "unchecked": "da verificare", "unverified": "non verificato",
+                  "mismatch": "UUID diverso: identità non confermata", "ambiguous": "identità discordante",
+                  "unavailable": "non disponibile", "missing": "non presente",
+                  "requires_destination_owner": "da configurare sul nuovo PC", "failed": "non riuscito"}
+        stages = reply.get("stages", {})
+        observations = "\n".join(f"{caption}: {states.get(stages.get(key, {}).get('state'), 'da verificare')}"
+                                  for key, caption in stage_labels.items()) if stages else ""
+        self.message.set_text("Nodo registrato. " + ("Verifica completata; consulta le fasi del piano.\n"
+                              if reply.get("state") == "checked" else "Configurazione ancora da completare.\n")
+                              + observations + "\n" + details)
+        self.owner.nodes_status.set_text("Nodo registrato; collegamento, runtime e desktop da verificare.")
+        self.node_check_button.set_sensitive(True)
 
 
 class DesktopEditor(Gtk.Window):

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Real supervised file jobs; only fresh owner-local temporary files, no SSH/GUI."""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from argparse import Namespace
 from hashlib import sha256
 import json
@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import select
+import sqlite3
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 import time
@@ -57,7 +58,11 @@ class LargeFilesRuntimeTests(unittest.TestCase):
             for row in db.execute("SELECT id FROM jobs WHERE state IN ('pending','queued','running','stopping')").fetchall():
                 jobs.request_stop(db, row[0])
         for worker in self.workers:
-            self.assertEqual(worker.wait(timeout=20), 0, "The original private worker did not drain cleanly")
+            code = worker.wait(timeout=20)
+            diagnostic = "The original private worker did not drain cleanly"
+            if code:
+                diagnostic += ": " + json.dumps(self.worker_logs())
+            self.assertEqual(code, 0, diagnostic)
         if not jobs.WINDOWS:
             import fcntl
 
@@ -100,7 +105,12 @@ class LargeFilesRuntimeTests(unittest.TestCase):
     def wait(self, predicate, seconds=20):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
-            result = predicate()
+            try:
+                result = predicate()
+            except Exception:
+                print("Private file worker observation failed: " + json.dumps(self.worker_logs()),
+                      file=sys.stderr, flush=True)
+                raise
             if result:
                 return result
             time.sleep(.025)
@@ -108,8 +118,29 @@ class LargeFilesRuntimeTests(unittest.TestCase):
             rows = [dict(row) for row in db.execute("SELECT " + jobs.SUMMARY + " FROM jobs")]
         for row in rows:
             row["stderr"] = jobs.tail(row["id"], "err")
-        logs = {path.name: path.read_text(errors="replace")[-4096:] for path in self.home.glob("worker-*.log")}
+        logs = self.worker_logs()
         self.fail("Private file worker timed out: " + json.dumps({"jobs": rows, "logs": logs}))
+
+    def worker_logs(self):
+        logs = {}
+        for path in sorted(self.home.glob("worker-*.log"))[:8]:
+            try:
+                with path.open("rb") as stream:
+                    stream.seek(max(0, stream.seek(0, 2) - 4096))
+                    logs[path.name] = stream.read(4096).decode("utf-8", "replace")
+            except OSError as error:
+                logs[path.name] = {"read_error": type(error).__name__}
+        return logs
+
+    @contextmanager
+    def read_database(self):
+        # The fixture's completion observer only reads committed state. Do not
+        # make its frequent SELECT compete for the worker's writer lease.
+        with closing(sqlite3.connect(jobs.DATABASE.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            yield db
 
     def rpc(self, operation, endpoint=None, *, payload=b"", **fields):
         if endpoint is not None:
@@ -242,11 +273,11 @@ class LargeFilesRuntimeTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM large_file_claims").fetchone()[0], 0)
 
     def complete_attempt(self, endpoint, kind):
-        with jobs.transaction() as db:
+        with self.read_database() as db:
             key = db.execute("SELECT job_id FROM large_file_jobs WHERE endpoint_id=? AND kind=? ORDER BY rowid DESC LIMIT 1",
                              (endpoint["id"], kind)).fetchone()[0]
         def complete():
-            with jobs.transaction() as db:
+            with self.read_database() as db:
                 row = db.execute("SELECT j.state,j.exit_code,a.cleanup_confirmed,a.outcome FROM jobs j "
                                  "JOIN large_file_attempts a ON a.id=j.id WHERE j.id=?", (key,)).fetchone()
             return row if row[0] not in jobs.ACTIVE and row[2] else None

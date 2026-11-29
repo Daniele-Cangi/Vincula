@@ -750,7 +750,7 @@ df -h -x tmpfs -x devtmpfs -x squashfs --output=target,used,avail,pcent"));
 
 internal static class NodeCatalog
 {
-    private static string RuntimeScript(bool enrollment, bool nodeCheck)
+    private static string RuntimeScript(bool enrollment, bool nodeCheck, bool setup = false)
     {
         string configured = Environment.GetEnvironmentVariable("VINCULA_RUNTIME");
         string app = AppDomain.CurrentDomain.BaseDirectory;
@@ -769,6 +769,8 @@ internal static class NodeCatalog
                     throw new IOException("Aggiorna il runtime Vincula: gli inviti richiedono agent/node_enrollment.py. Il catalogo manuale resta disponibile.");
                 if (nodeCheck && !File.Exists(Path.Combine(root, "agent", "node_probe.py")))
                     throw new IOException("Aggiorna il runtime Vincula: la verifica del nodo richiede agent/node_probe.py. Il catalogo manuale resta disponibile.");
+                if (setup && !File.Exists(Path.Combine(root, "agent", "node_setup.py")))
+                    throw new IOException("Aggiorna il runtime Vincula: il piano del nodo richiede agent/node_setup.py.");
                 return candidate;
             }
         }
@@ -858,10 +860,12 @@ internal static class NodeCatalog
     {
         var json = new JavaScriptSerializer();
         string action = Text(request, "action");
+        bool setup = action == "setup_plan" || action == "setup_apply";
         string interpreter = Environment.GetEnvironmentVariable("VINCULA_PYTHON");
         bool launcher = String.IsNullOrWhiteSpace(interpreter);
         var info = new ProcessStartInfo(launcher ? "py.exe" : interpreter,
-            (launcher ? "-3 " : "") + "\"" + RuntimeScript(action.StartsWith("enrollment_", StringComparison.Ordinal), action == "enrollment_check") + "\" --desktop-catalog") {
+            (launcher ? "-3 " : "") + "-B \"" + RuntimeScript(action.StartsWith("enrollment_", StringComparison.Ordinal) || setup,
+                action == "enrollment_check" || action == "setup_apply", setup) + "\" --desktop-catalog") {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false)
@@ -874,7 +878,7 @@ internal static class NodeCatalog
                 match => "\\u" + ((int)match.Value[0]).ToString("x4"));
             process.StandardInput.Write(payload);
             process.StandardInput.Close();
-            int timeout = action == "enrollment_check" ? 75 : 15;
+            int timeout = action == "enrollment_check" || action == "setup_apply" ? 75 : 15;
             if (!process.WaitForExit(timeout * 1000))
             {
                 process.Kill();
@@ -899,7 +903,9 @@ internal static class NodeCatalog
                 throw new IOException("Catalogo non aggiornato. " + Text(detail, "message", "Errore del runtime."));
             }
             bool invitationReply = action == "enrollment_export" || action == "enrollment_preview";
-            bool complete = invitationReply ? reply.ContainsKey("invitation") && reply["invitation"] is Dictionary<string, object>
+            bool complete = action == "setup_plan" ? reply.ContainsKey("plan") && reply["plan"] is Dictionary<string, object>
+                && reply.ContainsKey("plan_sha256")
+                : invitationReply ? reply.ContainsKey("invitation") && reply["invitation"] is Dictionary<string, object>
                 : reply.ContainsKey("registry") && reply.ContainsKey("revision");
             if (process.ExitCode != 0 || !complete)
                 throw new IOException("Risposta del runtime incompleta.");
@@ -2074,6 +2080,9 @@ internal sealed class DockWindow : Form
         private readonly DockWindow owner;
         private readonly Dictionary<string, object> invitation;
         private readonly object revision;
+        private readonly string operationId = Guid.NewGuid().ToString();
+        private Dictionary<string, object> setupPlan;
+        private readonly ComboBox profile = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Top };
         private readonly Dictionary<string, TextBox> fields = new Dictionary<string, TextBox>();
         private readonly List<Dictionary<string, TextBox>> endpoints = new List<Dictionary<string, TextBox>>();
         private readonly TableLayoutPanel form = new TableLayoutPanel();
@@ -2101,7 +2110,7 @@ internal sealed class DockWindow : Form
             StartPosition = FormStartPosition.CenterParent;
             var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(16) };
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 106));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 220));
             body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(body);
             var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
@@ -2145,6 +2154,13 @@ internal sealed class DockWindow : Form
                 AddField("identity_file", "Identità SSH su questo PC (solo percorso)", identities.Count == 1 ? identities[0][0] : "", true);
                 AddField("bind_address", "Indirizzo locale di partenza (facoltativo)", identities.Count == 1 ? identities[0][1] : "");
                 Note("La chiave pubblica di questa origine deve essere già autorizzata sul nuovo PC. Il contenuto dell’identità locale non viene letto. L’agent esplicito non è supportato su Windows.", 92);
+                AddControl(new Label { Text = "Profilo richiesto al proprietario del nuovo PC", AutoSize = true });
+                profile.BackColor = Inset;
+                profile.ForeColor = Ink;
+                profile.Items.AddRange(new object[] { "Richiedi approvazione", "Accesso completo preautorizzato" });
+                profile.SelectedIndex = 0;
+                AddControl(profile);
+                Note("La richiesta del profilo viene inclusa nel piano. I permessi si applicano sul nuovo PC; la registrazione da qui non li modifica.", 82);
                 verified.MaximumSize = new Size(540, 0);
                 verified.CheckedChanged += delegate { submit.Enabled = verified.Checked && !saving; };
                 AddControl(verified);
@@ -2171,7 +2187,7 @@ internal sealed class DockWindow : Form
             body.Controls.Add(message, 0, 1);
             var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
             actions.Controls.Add(ActionButton("Chiudi", Close, false));
-            submit = ActionButton(document == null ? "Genera e salva invito" : "Registra nodo", Submit);
+            submit = ActionButton(document == null ? "Genera e salva invito" : "Prepara aggiunta", Submit);
             submit.Enabled = document == null;
             actions.Controls.Add(submit);
             if (document != null)
@@ -2257,9 +2273,13 @@ internal sealed class DockWindow : Form
                     foreach (var field in fields)
                         if (!String.IsNullOrWhiteSpace(field.Value.Text))
                             connection[field.Key] = field.Value.Text.Trim();
-                    payload = new Dictionary<string, object> { { "action", "enrollment_import" }, { "invitation", invitation },
+                    payload = setupPlan != null
+                        ? new Dictionary<string, object> { { "action", "setup_apply" }, { "plan", setupPlan["plan"] },
+                            { "expected_plan_sha256", setupPlan["plan_sha256"] } }
+                        : new Dictionary<string, object> { { "action", "setup_plan" }, { "operation_id", operationId }, { "invitation", invitation },
                         { "expected_revision", revision }, { "expected_fingerprint", NodeCatalog.Map(invitation["ssh_host_key"])["fingerprint"] },
-                        { "endpoint_index", endpoint.SelectedIndex }, { "local_connection", connection } };
+                        { "endpoint_index", endpoint.SelectedIndex }, { "local_connection", connection },
+                        { "requested_profile", profile.SelectedIndex == 1 ? "full" : "ask" }, { "authorized_roots", new object[0] } };
                 }
                 else
                 {
@@ -2286,7 +2306,7 @@ internal sealed class DockWindow : Form
         private void Fail(string error)
         {
             saving = false;
-            form.Enabled = true;
+            form.Enabled = setupPlan == null;
             submit.Enabled = invitation == null || verified.Checked;
             message.Text = error;
         }
@@ -2296,12 +2316,47 @@ internal sealed class DockWindow : Form
             saving = false;
             if (invitation != null)
             {
+                if (NodeCatalog.Text(reply, "state") == "planned")
+                {
+                    setupPlan = reply;
+                    message.Text = "Piano pronto: registra identità e rotta, poi verifica SSH e runtime.\r\nProfilo richiesto: "
+                        + (profile.SelectedIndex == 1 ? "accesso completo" : "richiedi approvazione")
+                        + "; nessuna cartella autorizzata.\r\nPermessi sul nuovo PC, worker e desktop restano da completare.";
+                    submit.Text = "Registra e verifica";
+                    submit.Enabled = true;
+                    return;
+                }
                 object steps;
                 string details = "";
-                if (reply.TryGetValue("next_steps", out steps) && steps is object[])
+                if ((reply.TryGetValue("remaining_steps", out steps) || reply.TryGetValue("next_steps", out steps)) && steps is object[])
                     details = String.Join(Environment.NewLine, ((object[])steps).Select(Convert.ToString));
-                message.Text = "Nodo registrato. SSH, runtime e desktop NON verificati.\r\n"
-                    + details;
+                var observations = new List<string>();
+                object stagesValue;
+                if (reply.TryGetValue("stages", out stagesValue))
+                {
+                    details = "Sul nuovo PC: autorizza il collegamento e configura runtime e profilo.\r\n"
+                        + "Verifica il worker con un lavoro autorizzato.\r\n"
+                        + "Per mouse e tastiera, completa il gruppo e il consenso desktop.";
+                    var stages = NodeCatalog.Map(stagesValue);
+                    var labels = new Dictionary<string, string> { { "registry", "Registro" }, { "ssh", "SSH" },
+                        { "identity", "Identità" }, { "runtime", "Runtime" }, { "worker", "Worker" },
+                        { "permissions", "Permessi" }, { "desktop", "Desktop" } };
+                    var states = new Dictionary<string, string> { { "registered", "registrato" }, { "authenticated", "autenticato" },
+                        { "match", "verificata" }, { "compatible_on_disk", "helper compatibili su disco" },
+                        { "unchecked", "da verificare" }, { "unverified", "non verificato" },
+                        { "mismatch", "UUID diverso: identità non confermata" }, { "ambiguous", "identità discordante" },
+                        { "unavailable", "non disponibile" }, { "missing", "non presente" },
+                        { "requires_destination_owner", "da configurare sul nuovo PC" }, { "failed", "non riuscito" } };
+                    foreach (var label in labels)
+                    {
+                        object stage;
+                        string description;
+                        string state = stages.TryGetValue(label.Key, out stage) ? NodeCatalog.Text(NodeCatalog.Map(stage), "state") : "";
+                        observations.Add(label.Value + ": " + (states.TryGetValue(state, out description) ? description : "da verificare"));
+                    }
+                }
+                message.Text = "Nodo registrato. Configurazione ancora da completare.\r\n"
+                    + String.Join(Environment.NewLine, observations) + "\r\n" + details;
                 owner.nodesStatus.Text = "Nodo registrato; collegamento, runtime e desktop da verificare.";
                 nodeCheck.Enabled = true;
                 return;

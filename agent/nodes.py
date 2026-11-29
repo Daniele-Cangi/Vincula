@@ -312,6 +312,26 @@ def desktop_preview_request(request, path):
     return before
 
 
+def setup_request(request, path):
+    """Share the owner-local setup workflow without holding a network mutex."""
+    try:
+        import node_setup
+        import node_enrollment
+    except ModuleNotFoundError:
+        raise ValueError("Update Vincula before preparing a node setup.") from None
+    try:
+        if request["action"] == "setup_plan":
+            fields = {"operation_id", "invitation", "expected_fingerprint", "endpoint_index",
+                      "local_connection", "requested_profile", "authorized_roots"}
+            request_fields(request, fields, fields | {"expected_revision"})
+            return node_setup.plan(path, **{key: request[key] for key in fields | {"expected_revision"}})
+        fields = {"plan", "expected_plan_sha256"}
+        request_fields(request, fields, fields)
+        return node_setup.apply(path, plan=request["plan"], expected_plan_sha256=request["expected_plan_sha256"])
+    except node_enrollment.EnrollmentConflict as error:
+        raise ConflictError(str(error)) from None
+
+
 def execute(request, path):
     # A network observation owns its short snapshot locks, never the outer
     # process-wide Windows mutex. Local edits retain their original guard.
@@ -319,6 +339,8 @@ def execute(request, path):
         raise ValueError("Specify a JSON object with an action.")
     if request["action"] == "enrollment_check":
         return node_check_request(request, Path(path))
+    if request["action"] in {"setup_plan", "setup_apply"}:
+        return setup_request(request, Path(path))
     return _execute_locked(request, Path(path))
 
 
