@@ -371,13 +371,52 @@ class DesktopSupervisorTests(unittest.TestCase):
             self.assertFalse(any(alive(pid) for pid in json.loads(marker.read_text())))
 
     def test_prepared_session_expires_without_ever_starting_commands(self):
-        self.start(lease=0.5)
+        daemon = self.start(lease=0.5)
         plan = self.plan()
         self.call("prepare", plan=plan)
-        wait_until(lambda: self.state()["state"] == "expired")
+        observed = {"state": None, "status_timeout": None}
+
+        def expired():
+            self.assertIsNone(daemon.poll(), "The original supervisor exited while waiting for expiry.")
+            try:
+                status = self.state()
+            except socket.timeout as error:
+                # Expiry persists state under the control lock. Slow native
+                # storage can exceed one status RPC's budget; this test checks
+                # eventual expiry, not response latency. Retry only this read.
+                observed["status_timeout"] = str(error)
+                self.assertIsNone(daemon.poll(), "The original supervisor exited during a status timeout.")
+                return False
+            observed["state"] = status["state"]
+            return status["state"] == "expired"
+
+        try:
+            wait_until(expired)
+        except AssertionError as error:
+            raise AssertionError(f"{error} Original supervisor exit={daemon.poll()}; expiry observations={observed!r}") from error
         self.assertFalse((self.directory / "children.json").exists())
         self.assertEqual(self.state()["components"], [])
         self.assertFalse(desktop.request(self.directory, {"action": "commit", "session_id": plan["session_id"]})["ok"])
+
+    def test_prepared_expiry_tolerates_one_status_timeout_without_retrying_control(self):
+        request = desktop.request
+        actions, injected = [], []
+
+        def timeout_one_status(directory, payload, **options):
+            actions.append(payload["action"])
+            if payload == {"action": "status"} and not injected:
+                injected.append(True)
+                raise socket.timeout("Injected read-only status timeout")
+            return request(directory, payload, **options)
+
+        # Exercise the same expiry predicate with the real daemon/monitor and
+        # final authenticated wire checks; no lease or native I/O is mocked.
+        with patch.object(desktop, "request", side_effect=timeout_one_status):
+            self.test_prepared_session_expires_without_ever_starting_commands()
+        self.assertEqual(injected, [True])
+        self.assertEqual(actions.count("prepare"), 1)
+        self.assertEqual(actions.count("commit"), 1)
+        self.assertGreater(actions.count("status"), 1)
 
     def test_invalid_previous_identity_is_diagnostic_and_never_adopted(self):
         (self.directory / "state.json").write_text(json.dumps({"session_id": "invalid", "components": [{"pid": os.getpid()}]}))
