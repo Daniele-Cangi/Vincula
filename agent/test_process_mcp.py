@@ -14,6 +14,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from mcp import Client, StdioServerParameters
@@ -22,6 +23,10 @@ import jobs
 
 
 class ProcessMCPTests(unittest.IsolatedAsyncioTestCase):
+    # Initialization includes imports, OS ACLs, SQLite schema and helper copies;
+    # its preparation budget is separate from cli() and MCP operation deadlines.
+    INIT_TIMEOUT_SECONDS = 60
+
     async def asyncSetUp(self):
         asyncio.get_running_loop().set_debug(False)
 
@@ -33,8 +38,25 @@ class ProcessMCPTests(unittest.IsolatedAsyncioTestCase):
                         LOCALAPPDATA=str(self.home / "AppData"), XDG_CONFIG_HOME=str(self.home / ".config"))
         self.env.pop("VINCULA_NODE_REGISTRY", None)
         self.source = Path(jobs.__file__).resolve()
-        self.cli("init")
         self.root = self.home / ("AppData/Vincula-Jobs" if jobs.WINDOWS else ".local/share/vincula-jobs")
+        started = time.monotonic()
+        try:
+            subprocess.run([sys.executable, str(self.source), "init"], env=self.env,
+                           capture_output=True, timeout=self.INIT_TIMEOUT_SECONDS, check=True)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            try:
+                print("Process MCP fixture: phase=init-cli elapsed={:.3f}s budget={}s exit_code={} "
+                      "sdk_executable={!r} sdk_version={} root_exists={} database_exists={}".format(
+                          time.monotonic() - started, self.INIT_TIMEOUT_SECONDS, getattr(error, "returncode", None),
+                          sys.executable, ".".join(str(part) for part in sys.version_info[:3]),
+                          self.root.is_dir(), (self.root / "jobs.sqlite3").is_file()), file=sys.stderr, flush=True)
+            except Exception:
+                pass  # A broken diagnostic stream must not replace init's error.
+            raise  # Preserve the original child error/code and captured output.
+        self.assertTrue(self.root.resolve().is_relative_to(self.home))
+        self.assertEqual((self.root / "jobs.py").read_bytes(), self.source.read_bytes())
+        with closing(sqlite3.connect((self.root / "jobs.sqlite3").as_uri() + "?mode=rw", uri=True)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
         self.node = "windows" if jobs.WINDOWS else "ubuntu"
         self.worker = subprocess.Popen([sys.executable, str(self.source), "worker"], env=self.env,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -187,6 +209,45 @@ class ProcessMCPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([part["job"]["state"] for part in resumed["parts"]], ["cancelled", "cancelled"])
             self.assertEqual([marker.read_text() for marker in markers], ["X", "X"])
             self.assertEqual((await self.call(client, "list_jobs"))["programs"], [])
+
+
+class ProcessMCPFixtureFailureTests(unittest.TestCase):
+    def test_failed_diagnostics_preserve_original_init_error_without_starting_worker(self):
+        for failure_type in (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+            for log_failure in (BrokenPipeError, OSError, ValueError):
+                with self.subTest(init_error=failure_type.__name__, log_error=log_failure.__name__):
+                    error = (subprocess.TimeoutExpired(["fixture-init"], 60, output=b"original-output", stderr=b"original-error")
+                             if failure_type is subprocess.TimeoutExpired else
+                             subprocess.CalledProcessError(23, ["fixture-init"], output=b"original-output", stderr=b"original-error"))
+                    class BrokenDiagnostics:
+                        def write(self, _text):
+                            raise log_failure("diagnostic stream unavailable")
+                        def flush(self):
+                            raise log_failure("diagnostic stream unavailable")
+                    class CaptureOriginalError(unittest.TestResult):
+                        def addError(self, test, exception):
+                            self.original_error = exception[1]
+                            super().addError(test, exception)
+                    case = ProcessMCPTests("test_resource_plan_real_stdio_parallel_admission_ask_and_scoped_stop")
+                    result = CaptureOriginalError()
+                    try:
+                        with patch.object(subprocess, "run", side_effect=error) as initialize, \
+                                patch.object(subprocess, "Popen") as start, \
+                                patch.object(sys, "stderr", BrokenDiagnostics()):
+                            # run() establishes the IsolatedAsyncio runner needed
+                            # for its registered synchronous TEMP cleanup too.
+                            case.run(result)
+                            self.assertEqual(len(result.errors), 1)
+                            self.assertIs(result.original_error, error)
+                            self.assertEqual(error.output, b"original-output")
+                            self.assertEqual(error.stderr, b"original-error")
+                            self.assertEqual(initialize.call_count, 1)
+                            self.assertEqual(initialize.call_args.args[0][-1], "init")
+                            self.assertEqual(initialize.call_args.kwargs["timeout"], 60)
+                            start.assert_not_called()
+                    finally:
+                        case.doCleanups()  # Also guard an unexpected runner failure.
+                    self.assertFalse(case.home.exists())
 
 
 if __name__ == "__main__":
