@@ -1,0 +1,282 @@
+{
+  "checks": {
+    "all_11_exit_zero": true,
+    "all_11_single_launch_single_claim_and_released": true,
+    "max_jobs_per_node_unchanged": 1,
+    "no_extra_tagged_campaign_jobs": true,
+    "original_job_ids_and_created_times_preserved": true,
+    "os_reboots_or_network_disconnects": false,
+    "os_task_service_changes": false,
+    "program_catalogs_unchanged": true,
+    "saved_mcp_profiles_used_exactly_and_unchanged": true,
+    "software_registrations": 0,
+    "tools_per_client": 39,
+    "windows_controller_B_actual_integrity_rid": 8192,
+    "worker_policy_configuration_changes": false
+  },
+  "counts": {
+    "plan_parts": 6,
+    "preparation_jobs": 3,
+    "readonly_windows_controller_jobs": 2,
+    "total_native_jobs": 11
+  },
+  "evidence": [
+    {
+      "bytes": 47851,
+      "file": "02-submit-A.stdout.private",
+      "sha256": "1bcef6452bbcc3c40537b11c9ba9ab020038ee50e1b1b373751460e2a63c32d5"
+    },
+    {
+      "bytes": 72914,
+      "file": "03b-read-original-A-Kali.stdout.private",
+      "sha256": "cb700df14ade9e8e3995a73b9a06dac15a1c871591e8ff091077965c0e79647a"
+    },
+    {
+      "bytes": 29685,
+      "file": "worker-controller-original-full-report.json",
+      "sha256": "0d32375be984f9e3da1398e322cebd0afca7bc91b012e3cc3cf96419041e2f28"
+    },
+    {
+      "bytes": 1399,
+      "file": "A-serial-oracle.json",
+      "sha256": "94f7e25dfe38f0c02f3c1bfc715f64c28867204b168f670663b5b378933e8a15"
+    },
+    {
+      "bytes": 47823,
+      "file": "04-submit-B.stdout.private",
+      "sha256": "9620d319d74c90aeb84aa200b39a30e662262771a2f7bc7c20bcace1a925174d"
+    },
+    {
+      "bytes": 94309,
+      "file": "05-recover-B-Kali.stdout.private",
+      "sha256": "0cf13fd772c45f659f7ce714c78e7118a60f760ad6aef1a8a0f38255f2133020"
+    },
+    {
+      "bytes": 29813,
+      "file": "worker-controller-B-original-full-report.json",
+      "sha256": "fbedc4722e35b91ea5465dee5601896a2274733ae2db7c4b4cc46de8367d7bc5"
+    },
+    {
+      "bytes": 1409,
+      "file": "B-serial-oracle.json",
+      "sha256": "4a66a1bf833c2465b9126305e09abaadaa2e1b3f7832707bf7e9fc5c35895561"
+    },
+    {
+      "bytes": 16879,
+      "file": "campaign.py",
+      "sha256": "7fb3bc29f59f7c8ca18de687a851a46ca23ffa0660d782888927b5ff19134a40"
+    },
+    {
+      "bytes": 22289,
+      "file": "campaign-spec.json",
+      "sha256": "23c1ea87738152458c679783a21baf10583ae90b667323d5de7052d9eaa06ce5"
+    },
+    {
+      "bytes": 430,
+      "file": "B-authorized-request-oracle.json",
+      "sha256": "f33b6a298202855ec7e821ad0d5a99c0165a2ece29d0ce4692ab21018b9c9bf6"
+    },
+    {
+      "bytes": 2753,
+      "file": "sql_audit_v2.py",
+      "sha256": "cd55214e8f900178e8159b6e1673e4bea918f517a134cc41a4a3f5263a09178b"
+    },
+    {
+      "bytes": 4193,
+      "file": "sql-audit-v2-result.json",
+      "sha256": "7d19fc638503e975acc63f0eea675d5ef63a649e2afecf541f0f693005be7839"
+    },
+    {
+      "bytes": 18964,
+      "file": "03-recover-A-Windows.ssh.stdout.private",
+      "sha256": "ac1ca4ddc0281f0fee207a3ac74fc0746b26dcfb484d8089271c6974df9fe30a"
+    },
+    {
+      "bytes": 16037,
+      "file": "v2.stdout.private",
+      "sha256": "a1d5e5920b44173d78b487e48b5be0623c854d87be371c0e9f32324348d8ada3"
+    },
+    {
+      "bytes": 19883,
+      "file": "base64.stdout.private",
+      "sha256": "21e00e91395b776f6a8ffb9e243d2ae7176948d2eeeb927eb9c7f96ceab56e0f"
+    },
+    {
+      "bytes": 2007,
+      "file": "tiny.stdout.private",
+      "sha256": "e6575ea6b8f5479fa8525b996e42590a4d3aa6d2bf7c65b0163d7aaadb3d531a"
+    }
+  ],
+  "input_generation": {
+    "a": "i*i + 3*i + 17 for i in range(300)",
+    "b": "i*i*i - 2*i + 31 for i in range(300)",
+    "integer_arithmetic": "Python arbitrary precision integers; no JavaScript numeric conversion.",
+    "json_metadata": "version=1; node=<assigned node label>; values=<formula values>",
+    "oracle": "Sum each selected interval from the corresponding node-local values; do not treat distinct input-file hashes as replicas of one byte-identical file."
+  },
+  "limitations": [
+    "An SSH-launched Windows SDK could discover the original plan and read its local part but remote stdin RPC timed out; this failed harness evidence is retained.",
+    "The same saved Windows profile and installed code recovered both plans from actual Windows worker SDK children. B measured Medium integrity; the SSH diagnostic measured High. This is a context correlation, not a proven integrity-level cause or repaired SSH transport.",
+    "Small synthetic inputs validate correctness and recovery, not computational speedup or throughput.",
+    "No new-node enrollment, PTY, headless desktop, autonomous IO resume, OS power-cut or network-failure qualification."
+  ],
+  "nodes": {
+    "kali": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+    "ubuntu": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+    "windows": "a197f389-14b2-4716-86a2-70314e2ee4e2"
+  },
+  "plans": {
+    "A": {
+      "candidates_per_task": 2,
+      "input_basename": "a.json",
+      "input_scope": "Distinct node-local JSON inputs; node metadata differs, numeric values use the same specified formula. Each selected interval is read from its assigned node-local input.",
+      "manifest_sha256": "e8bef2adae769210e8829df97cc414157a6707330835344f16f870c3d7f5384d",
+      "original_ubuntu_client_closed_at": 1795981133.6088314,
+      "parts": [
+        {
+          "created": 1795981131.8573203,
+          "exit_code": 0,
+          "finished": 1795981138.2042904,
+          "job_id": "112067a4-f5e3-55ef-a38c-cc180aa885db",
+          "node": "ubuntu",
+          "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+          "result": {
+            "count": 100,
+            "end": 100,
+            "file": "a.json",
+            "file_sha256": "9d4c33b5cf76b4e763f009b7a3071f3e081081e251b58e83e159e23cd120f65e",
+            "node": "ubuntu",
+            "output_marker": "4adc6813-b00b-46c5-b89f-10f6798757f8:0",
+            "squares": 2112001180,
+            "start": 0,
+            "total": 344900
+          }
+        },
+        {
+          "created": 1795981133.1510692,
+          "exit_code": 0,
+          "finished": 1795981139.7177677,
+          "job_id": "3e6fa597-8e0b-523d-93a7-438509646bd0",
+          "node": "windows",
+          "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+          "result": {
+            "count": 100,
+            "end": 200,
+            "file": "a.json",
+            "file_sha256": "033030df5b30dcaf4bf4924430a80a6e7240678e99697ee71ad8e0608c783d60",
+            "node": "windows",
+            "output_marker": "4adc6813-b00b-46c5-b89f-10f6798757f8:1",
+            "squares": 63582621180,
+            "start": 100,
+            "total": 2364900
+          }
+        },
+        {
+          "created": 1795981132.960783,
+          "exit_code": 0,
+          "finished": 1795981139.5237372,
+          "job_id": "01fd0977-d4e4-56bf-bbb2-faaf8cd4f56c",
+          "node": "kali",
+          "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+          "result": {
+            "count": 100,
+            "end": 300,
+            "file": "a.json",
+            "file_sha256": "897fb6c060ba22b87e95cbae9a8a0588b71619652b8ef5853759197030fdea0f",
+            "node": "kali",
+            "output_marker": "4adc6813-b00b-46c5-b89f-10f6798757f8:2",
+            "squares": 428723241180,
+            "start": 200,
+            "total": 6384900
+          }
+        }
+      ],
+      "plan_id": "4adc6813-b00b-46c5-b89f-10f6798757f8",
+      "recovered_from_kali_and_windows_worker_sdk": true,
+      "serial_oracle": 9094700,
+      "total": 9094700,
+      "ubuntu_part_finished_after_client_closed": true
+    },
+    "B": {
+      "candidates_per_task": 2,
+      "input_basename": "b.json",
+      "input_scope": "Distinct node-local JSON inputs; node metadata differs, numeric values use the same specified formula. Each selected interval is read from its assigned node-local input.",
+      "manifest_sha256": "fd97cbab92e552f73f2fcdd3535e8da63be52f891342c7d6460258eaaf479d10",
+      "original_ubuntu_client_closed_at": 1795982523.5802822,
+      "parts": [
+        {
+          "created": 1795982522.8795538,
+          "exit_code": 0,
+          "finished": 1795982529.5330706,
+          "job_id": "2ad17cee-6b2a-57e8-8600-ddf4b724b150",
+          "node": "kali",
+          "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+          "result": {
+            "count": 40,
+            "end": 40,
+            "file": "b.json",
+            "file_sha256": "9b5d7d3c078c8fedfc3d2601a3e77b53b86d0b8840d91a6823299fba8426cd9d",
+            "node": "kali",
+            "output_marker": "04ad49f6-1840-4038-9a44-f30a950057c8:0",
+            "squares": 21369762972,
+            "start": 0,
+            "total": 608080
+          }
+        },
+        {
+          "created": 1795982521.8500943,
+          "exit_code": 0,
+          "finished": 1795982528.3329148,
+          "job_id": "00973a26-9631-5336-94a0-fb3930c6aca1",
+          "node": "ubuntu",
+          "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+          "result": {
+            "count": 140,
+            "end": 180,
+            "file": "b.json",
+            "file_sha256": "6909b656f7df28e2ac5b6f2135b6bd9c422759c8308bb3b4b3010a202918c98f",
+            "node": "ubuntu",
+            "output_marker": "04ad49f6-1840-4038-9a44-f30a950057c8:1",
+            "squares": 857534064560202,
+            "start": 40,
+            "total": 258897380
+          }
+        },
+        {
+          "created": 1795982523.024,
+          "exit_code": 0,
+          "finished": 1795982529.9375396,
+          "job_id": "fd0e5493-be62-5f45-a8ec-aa73c660dacc",
+          "node": "windows",
+          "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+          "result": {
+            "count": 120,
+            "end": 300,
+            "file": "b.json",
+            "file_sha256": "bf1941ef03cb130dff34d68958129ac1bc783f14c351868d8337ce333f3609ac",
+            "node": "windows",
+            "output_marker": "04ad49f6-1840-4038-9a44-f30a950057c8:2",
+            "squares": 30020213612976116,
+            "start": 180,
+            "total": 1751936640
+          }
+        }
+      ],
+      "plan_id": "04ad49f6-1840-4038-9a44-f30a950057c8",
+      "recovered_from_kali_and_windows_worker_sdk": true,
+      "serial_oracle": 2011442100,
+      "total": 2011442100,
+      "ubuntu_part_finished_after_client_closed": true
+    }
+  },
+  "sanitization": {
+    "reason": "Synthetic plan/task output correlation marker, not an authentication credential. Raw results and original manifest/evidence hashes are unchanged.",
+    "result_field_rename": {
+      "token": "output_marker"
+    }
+  },
+  "scope": "Two installed native execution plans across three real PCs; original-client closure and cross-origin result recovery",
+  "source_commit": "6badd90694c6820993fe849699fcffa0184f8f15",
+  "status": "passed",
+  "version": 1
+}
