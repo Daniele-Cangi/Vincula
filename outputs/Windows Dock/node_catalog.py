@@ -15,7 +15,7 @@ class CatalogError(Exception):
     pass
 
 
-def runtime_script(enrollment=False, node_check=False):
+def runtime_script(enrollment=False, node_check=False, setup=False):
     override = os.environ.get("VINCULA_RUNTIME")
     if override:
         roots = [Path(override)]
@@ -31,6 +31,8 @@ def runtime_script(enrollment=False, node_check=False):
             if node_check and not (root / "agent/node_probe.py").is_file():
                 raise CatalogError("Aggiorna il runtime Vincula: la verifica del nodo richiede agent/node_probe.py. "
                                    "Il catalogo manuale resta disponibile.")
+            if setup and not (root / "agent/node_setup.py").is_file():
+                raise CatalogError("Aggiorna il runtime Vincula: il piano del nodo richiede agent/node_setup.py.")
             return script
     raise CatalogError("Runtime dei nodi incompleto. Installa nodes.py, node_registry.py e desktop_layout.py "
                        "nella cartella agent dell’app oppure imposta VINCULA_RUNTIME alla radice di Vincula.")
@@ -50,9 +52,11 @@ def request(payload):
     interpreter = os.environ.get("VINCULA_PYTHON") or sys.executable
     action = str(payload.get("action", ""))
     invitation_reply = action in ("enrollment_export", "enrollment_preview")
-    timeout = 75 if action == "enrollment_check" else 15
+    setup = action in ("setup_plan", "setup_apply")
+    timeout = 75 if action in ("enrollment_check", "setup_apply") else 15
     try:
-        result = subprocess.run([interpreter, str(runtime_script(action.startswith("enrollment_"), action == "enrollment_check")), "--desktop-catalog"], input=json.dumps(payload),
+        result = subprocess.run([interpreter, "-B", str(runtime_script(action.startswith("enrollment_") or setup,
+                                action in ("enrollment_check", "setup_apply"), setup)), "--desktop-catalog"], input=json.dumps(payload),
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         raise CatalogError(f"Il runtime non ha risposto entro {timeout} secondi. Aggiorna l’elenco per verificarne lo stato.") from None
@@ -66,7 +70,10 @@ def request(payload):
         raise CatalogError("Risposta del runtime non valida.")
     if reply.get("ok") is not True:
         _raise_runtime_error(reply.get("error"), action)
-    complete = isinstance(reply.get("invitation"), dict) if invitation_reply else "registry" in reply and "revision" in reply
+    if action == "setup_plan":
+        complete = isinstance(reply.get("plan"), dict) and isinstance(reply.get("plan_sha256"), str)
+    else:
+        complete = isinstance(reply.get("invitation"), dict) if invitation_reply else "registry" in reply and "revision" in reply
     if result.returncode or not complete:
         raise CatalogError("Risposta del runtime incompleta.")
     return reply

@@ -155,15 +155,25 @@ def run():
         images.append(render(editor, "gtk-import-verified.png", bottom=True))
         editor.submit()
         wait(owner)
-        assert owner.nodes_snapshot["state"] == "registered"
-        assert set(owner.nodes_snapshot["checks"].values()) == {"unchecked"}
+        assert owner.nodes_snapshot["state"] == "planned"
+        assert controller.read_bytes() == before
+        assert editor.setup_plan["plan"]["requested_owner_configuration"] == {"profile": "ask", "authorized_roots": []}
+        assert editor.submit_button.get_sensitive() and not editor.form.get_sensitive()
+        images.append(render(editor, "gtk-import-plan.png", bottom=True))
+        editor.submit()
+        wait(owner)
+        assert owner.nodes_snapshot["state"] == "partial"
+        assert owner.nodes_snapshot["stages"]["registry"]["state"] == "registered"
+        assert owner.nodes_snapshot["owner_configuration_applied"] is False
         route = next(node for node in owner.nodes_snapshot["registry"]["nodes"] if node["id"] == new_id)["ssh"]
         assert route["host"] == "peer.example" and route["port"] == 2222
         assert route["identity_file"] == identity and route["identity_agent"] == agent
-        assert "NON verificati" in editor.message.get_text()
+        assert "Configurazione ancora da completare" in editor.message.get_text()
         assert not Path(identity).exists() and not Path(agent).exists()
         assert not editor.form.get_sensitive() and not editor.submit_button.get_sensitive()
         images.append(render(editor, "gtk-import-registered.png", bottom=True))
+        editor.finished({"state": "partial", "stages": {"identity": {"state": "mismatch"}}})
+        assert "UUID diverso: identità non confermata" in editor.message.get_text()
         editor.destroy()
 
         export = gui.InvitationEditor(owner)
@@ -195,7 +205,7 @@ def run():
         owner.destroy()
         report = {"ok": True, "scope": "temporary registry, hidden owner, offscreen dialog body only",
                   "checks": ["fingerprint gate blocks GUI and direct submit", "canonical preview and endpoint selection",
-                             "local agent identity prefill without identity file access", "registered and unchecked state",
+                             "local agent identity prefill without identity file access", "dry plan, explicit apply and retained partial registration",
                              "labels and buttons have complete Pango allocations", "invalid export cannot open save picker",
                              "validated export preserves local UUID and both endpoints"], "images": images}
         (OUTPUT / "gtk-qa-result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")

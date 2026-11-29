@@ -92,6 +92,38 @@ class EnrollmentCLITests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"]["code"], "invalid_request")
 
+    def test_setup_plan_and_apply_preserve_registration_when_identity_is_missing(self):
+        invitation = self.export()
+        destination = self.profile("setup-destination", str(uuid4()))
+        before = self.call({"action": "list"}, destination)
+        original = destination.read_bytes()
+        request = {"action": "setup_plan", "operation_id": str(uuid4()), "invitation": invitation,
+                   "expected_revision": before["revision"],
+                   "expected_fingerprint": invitation["ssh_host_key"]["fingerprint"], "endpoint_index": 0,
+                   "local_connection": {"identity_file": str(destination.parent / "missing-identity.pub")},
+                   "requested_profile": "full", "authorized_roots": []}
+        planned = self.call(request, destination)
+        self.assertTrue(planned["ok"], planned)
+        self.assertEqual(planned["state"], "planned")
+        self.assertEqual(destination.read_bytes(), original)
+        apply = {"action": "setup_apply", "plan": planned["plan"],
+                 "expected_plan_sha256": planned["plan_sha256"]}
+        applied = self.call(apply, destination)
+        self.assertTrue(applied["ok"], applied)
+        self.assertEqual(applied["state"], "partial")
+        self.assertFalse(applied["ready"])
+        self.assertFalse(applied["owner_configuration_applied"])
+        self.assertEqual(applied["stages"]["registry"]["state"], "registered")
+        self.assertEqual(applied["requested_owner_configuration"]["profile"], "full")
+        saved = destination.read_bytes()
+        retried = self.call(apply, destination)
+        self.assertTrue(retried["registration_retained"])
+        self.assertEqual(destination.read_bytes(), saved)
+        apply["expected_plan_sha256"] = "0" * 64
+        refused = self.call(apply, destination)
+        self.assertFalse(refused["ok"])
+        self.assertEqual(destination.read_bytes(), saved)
+
     @unittest.skipUnless(sys.platform == "win32", "Windows TEMP short-name alias")
     def test_roundtrip_with_windows_short_temp_alias(self):
         import ctypes

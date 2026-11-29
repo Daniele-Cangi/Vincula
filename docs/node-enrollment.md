@@ -168,6 +168,35 @@ L’origine deve eseguire il runtime Vincula completo, inclusi `node_probe.py` e
 
 Entrambe le interfacce acquisiscono il file pubblico, chiedono al backend la preview e mostrano identità, endpoint e impronta. La conferma esplicita dell’operatore deve avvenire dopo il confronto dell’impronta; i percorsi dell’identità e l’eventuale bind sono inseriti sull’origine. Le app usano le stesse azioni CLI, senza una seconda implementazione del formato di invito. La registrazione non attiva automaticamente mouse, tastiera, appunti o accesso agente.
 
+### Percorso comune con piano e verifica
+
+«Prepara aggiunta» usa ora `setup_plan`, senza scrivere il registro o aprire
+connessioni. Il piano conserva UUID dell’operazione e dell’origine, invito,
+revisione del catalogo, rotta selezionata, impronta confrontata e profilo
+richiesto. Il secondo pulsante «Registra e verifica» invia `setup_apply` con
+il piano esatto e il suo digest SHA-256. CLI e app chiamano lo stesso backend
+`agent/node_setup.py`.
+
+La richiesta `setup_plan` contiene i campi di `enrollment_import`, più
+`operation_id` (UUID canonico), `requested_profile` (`ask` oppure `full`) e
+`authorized_roots`. Ogni root richiesta contiene `alias`, `path` assoluto del
+destinatario e `writable` booleano. Le app richiedono inizialmente una lista
+vuota; non concedono implicitamente accesso alle cartelle. `setup_apply`
+riceve soltanto `action`, `plan` e `expected_plan_sha256`.
+
+Il piano è un documento locale dell’origine: include percorsi di configurazione
+e non va condiviso come invito pubblico. Il digest identifica il contenuto
+approvato, senza sostituire il confronto indipendente dell’impronta SSH.
+
+Se la registrazione riesce ma la verifica fallisce, il risultato conserva
+registro e pin, restituisce `state: partial` e descrive le fasi residue. Un
+retry riutilizza la stessa operazione e la stessa rotta; non ruota chiavi né
+avvia lavori. `state: checked` certifica soltanto le osservazioni della sonda
+su SSH, identità, helper su disco e policy. `ready` resta `false`: il proprietario
+del destinatario deve ancora applicare il profilo richiesto e le root,
+qualificare il worker con un lavoro e, se desiderato, configurare il desktop.
+Questa prima fase comune non installa servizi e non modifica i permessi remoti.
+
 ## Pubblicazione, conflitti e recupero
 
 Il registro resta locale a ogni origine: lo stesso invito può selezionare endpoint e identità differenti da Windows, Ubuntu o un altro nodo. Copiare lo stesso registro tra sistemi non costituisce una sincronizzazione corretta.
