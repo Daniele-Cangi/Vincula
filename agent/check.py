@@ -38,7 +38,7 @@ async def check_node(client, origin, definition, node, include_remotes):
 
 async def check(topology, include_remotes: bool, env: dict[str, str]) -> None:
     params = StdioServerParameters(
-        command=sys.executable, args=[str(Path(__file__).with_name("server.py").resolve())], env=env,
+        command=sys.executable, args=["-B", str(Path(__file__).with_name("server.py").resolve())], env=env,
     )
     async with Client(params, read_timeout_seconds=20) as client:
         tools = (await client.list_tools()).tools

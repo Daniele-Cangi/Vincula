@@ -27,7 +27,7 @@ Su Ubuntu, dalla radice del repository:
 ```sh
 python3 -m venv work/vincula-mcp
 work/vincula-mcp/bin/python -m pip install -r agent/requirements.txt
-work/vincula-mcp/bin/python agent/check.py
+work/vincula-mcp/bin/python -B agent/check.py
 ```
 
 Su Windows, da PowerShell nella radice del repository:
@@ -35,12 +35,18 @@ Su Windows, da PowerShell nella radice del repository:
 ```powershell
 py -3 -m venv work\vincula-mcp
 .\work\vincula-mcp\Scripts\python.exe -m pip install -r agent\requirements.txt
-.\work\vincula-mcp\Scripts\python.exe agent\check.py
+.\work\vincula-mcp\Scripts\python.exe -B agent\check.py
 ```
 
 Nel client MCP configura come comando il percorso assoluto del Python
-dell’ambiente virtuale e come unico argomento il percorso assoluto di
-`agent/server.py`. Usa il trasporto `stdio`.
+dell’ambiente virtuale e come argomenti `-B` seguito dal percorso assoluto di
+`agent/server.py`. Usa il trasporto `stdio`. Il flag evita la creazione di cache
+Python nella release: è necessario per mantenere invariato un albero sorgente
+verificato dal servizio Core.
+
+Il [collaudo del runtime installato sui tre PC](collaudo-core27-installato.md)
+riporta le verifiche di Ubuntu, Windows e Kali e distingue le primitive provate
+dalle policy file/copia ancora da attivare.
 
 Per avviare, ritrovare e fermare programmi consulta la [guida ai lavori autorizzati](lavori-mcp.md).
 Per scoprire i comandi presenti sul nodo e inviarli uno alla volta consulta la
