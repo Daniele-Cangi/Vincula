@@ -233,12 +233,16 @@ class FileStopCompatibilityTests(unittest.TestCase):
                 db.execute("UPDATE jobs SET state='cancelled' WHERE id=?", (key,))
 
     def test_real_worker_expiry_path_still_finalizes_without_permit_or_process(self):
-        key, _ = self.produce("running", expires_in=0.05)
-        with jobs.transaction() as db:
-            row = dict(db.execute("SELECT id,program,argv FROM jobs WHERE id=?", (key,)).fetchone())
-        time.sleep(0.075)
-        with patch.object(jobs, "program_process", side_effect=AssertionError("Expired job must not launch")) as launch:
-            jobs.run_one(row)
+        # Complete admission before advancing the shared wall clock. A short
+        # real-time expiry could elapse during reserve/queue on a busy runner.
+        admitted_at = time.time()
+        with patch.object(time, "time", return_value=admitted_at) as clock:
+            key, _ = self.produce("running", expires_in=600)
+            with jobs.transaction() as db:
+                row = dict(db.execute("SELECT id,program,argv FROM jobs WHERE id=?", (key,)).fetchone())
+            clock.return_value = admitted_at + 601
+            with patch.object(jobs, "program_process", side_effect=AssertionError("Expired job must not launch")) as launch:
+                jobs.run_one(row)
         launch.assert_not_called()
         with jobs.transaction() as db:
             self.assertEqual(jobs.job(db, key)["state"], "failed")
