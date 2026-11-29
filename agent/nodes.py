@@ -11,6 +11,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
@@ -23,16 +24,54 @@ class ConflictError(ValueError):
     """The configuration changed after the caller read it."""
 
 
-@node_registry.synchronized
-def registry_path():
-    override = os.environ.get("VINCULA_NODE_REGISTRY")
+def desktop_catalog_selection():
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Vincula-Desktop/catalog.json"
+    return Path.home() / ".local/share/vincula-desktop/catalog.json"
+
+
+def selected_registry_path(selection=None, *, configured=True):
+    """Locate the catalog without its edit mutex, including for emergency stop."""
+    def absolute(path):
+        return Path(os.path.abspath(path)) if sys.platform == "win32" else Path(path).resolve()
+
+    override = os.environ.get("VINCULA_NODE_REGISTRY") if configured else None
     if override:
-        return Path(override).resolve()
+        return absolute(override)
+    if configured and selection is not None and (selection.exists() or selection.is_symlink()):
+        info = selection.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ValueError("Invalid operator desktop catalog file.")
+        try:
+            import desktop_security
+        except ModuleNotFoundError:
+            raise ValueError("Update the desktop runtime to validate its selected catalog.") from None
+        desktop_security.private_file(selection)
+        with selection.open("rb") as stream:
+            raw = stream.read(16385)
+        if len(raw) > 16384:
+            raise ValueError("Desktop catalog selection exceeds its limit.")
+        # invitation_json also rejects duplicate fields and non-finite constants;
+        # this is a local selection document, never a public invitation import.
+        value = invitation_json(raw.decode("utf-8"))
+        if not isinstance(value, dict) or set(value) != {"registry"} or not isinstance(value["registry"], str) \
+                or not Path(value["registry"]).is_absolute():
+            raise ValueError("Invalid operator desktop catalog selection.")
+        return absolute(value["registry"])
     if sys.platform == "win32":
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Vincula"
     else:
         base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vincula"
     return base / "nodes.json"
+
+
+@node_registry.synchronized
+def registry_path(*, desktop=False):
+    # Editing resolves aliases under the common mutex. Emergency stop only
+    # needs the lexical Windows location returned by selected_registry_path.
+    selection = desktop_catalog_selection() if desktop else None
+    path = selected_registry_path(selection)
+    return path.resolve() if desktop or os.environ.get("VINCULA_NODE_REGISTRY") else path
 
 
 def validation_legacy():
@@ -310,10 +349,13 @@ def _execute_locked(request, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument("--desktop-catalog", action="store_true",
+                        help="Use the operator-selected desktop catalog, as the group controller does.")
+    arguments = parser.parse_args()
     try:
         request = json.load(sys.stdin)
-        result = execute(request, registry_path())
+        path = registry_path(desktop=True) if arguments.desktop_catalog else registry_path()
+        result = execute(request, path)
     except ConflictError as error:
         result = {"ok": False, "error": {"code": "conflict", "message": str(error)}}
     except (ValueError, TypeError, KeyError, UnicodeError) as error:
