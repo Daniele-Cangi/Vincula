@@ -69,7 +69,8 @@ def table_digests(db):
     for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
         if name not in {"policy", "direct_execution_policy", "worker_environment", "resource_worker"}:
             columns = {"large_file_workers": "generation",
-                       "large_copy_worker_attestations": "generation,state_id"}.get(name, "*")
+                       "large_copy_worker_attestations": "generation,state_id",
+                       "copy_binding_workers": "generation,state_id"}.get(name, "*")
             rows = [tuple(row) for row in db.execute('SELECT ' + columns + ' FROM "' + name.replace('"', '""') + '"')]
             tables[name] = hashlib.sha256(repr(sorted(rows, key=repr)).encode()).hexdigest()
     return tables
@@ -81,6 +82,7 @@ def require(condition, message):
 ATTESTATIONS = {
     "large_file_workers": ("file", ("generation",)),
     "large_copy_worker_attestations": ("copy", ("generation", "state_id")),
+    "copy_binding_workers": ("binding", ("generation", "state_id")),
 }
 
 def worker_attestation_snapshot(db, table):
@@ -116,7 +118,7 @@ def worker_attestation_snapshot(db, table):
     if "state_id" in identity:
         row = db.execute("SELECT state_id FROM resource_identity WHERE id=1").fetchone()
         require(row is not None and isinstance(row[0], str) and str(UUID(row[0])) == row[0],
-                "Invalid copy-worker resource state identity")
+                "Invalid " + label + "-worker resource state identity")
         snapshot["state_id"] = row[0]
     return snapshot
 

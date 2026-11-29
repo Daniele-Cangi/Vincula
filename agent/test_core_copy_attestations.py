@@ -83,6 +83,8 @@ class CopyAttestationProjectionTests(unittest.TestCase):
         for table, (label, _) in core.ATTESTATIONS.items():
             core.preserve_worker_attestations(retired[table], observed[table], successor=True,
                                              expected_generation=successor, now=22, label=label)
+            if observed[table] is None:
+                self.assertIsNone(retired[table]); continue
             self.assertEqual([row for row in observed[table]["rows"] if row[0] != successor],
                              retired[table]["rows"])
         self.assertEqual(observed["large_copy_worker_attestations"]["state_id"], self.state)
