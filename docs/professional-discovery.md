@@ -13,7 +13,7 @@ nell'ambiente Python indicato con `--discovery-python`. Il percorso
   rappresentano la presenza del nodo. Le rotte di esecuzione sono
   gestite dal Core.
 - `runtime-prepare` e `runtime-authorize` controllano l'hash approvato
-  dell'artefatto locale. Per ripetere una richiesta dopo la perdita
+  del manifest `_release-manifest.json` nella directory `--release-dir`. Per ripetere una richiesta dopo la perdita
   della risposta si riusa lo stesso UUID di operazione. La ricevuta
   riguarda l'autorizzazione. L'installazione richiede la procedura
   Core e il consenso del proprietario.

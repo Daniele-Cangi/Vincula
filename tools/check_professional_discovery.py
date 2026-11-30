@@ -70,7 +70,7 @@ def trial(python, root):
             artifact = root / "_release-manifest.json"
             artifact.write_bytes(b'{"fixture":"release with no executable content"}')
             digest = sha256(artifact.read_bytes()).hexdigest()
-            inputs = ["--node", node_id, "--release", "test", "--artifact", str(artifact),
+            inputs = ["--node", node_id, "--release", "test", "--release-dir", str(artifact.parent),
                       "--approved-sha256", digest]
             grant = run([*core, "runtime-prepare", *inputs])
             grant_file = root / "grant.json"

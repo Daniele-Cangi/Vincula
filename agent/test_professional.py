@@ -61,12 +61,23 @@ class ProfessionalTests(TestCase):
             self.assertEqual(client.python, launcher.absolute())
             self.assertNotEqual(client.python, launcher.resolve())
 
+    def test_discovery_actions_are_fixed_and_options_bound(self):
+        with TemporaryDirectory() as directory:
+            client = Discovery(sys.executable, Path(directory))
+            with patch("professional.local_process.capture") as launch:
+                with self.assertRaisesRegex(ValueError, "Unsupported"):
+                    client.call("core-nodes", unexpected="value")
+                launch.assert_not_called()
+                launch.return_value = b"{}"
+                client.call("core-nodes", after="--example")
+                self.assertIn("--after=--example", launch.call_args.args[0])
+
     def test_hash_mismatch_is_rejected_before_discovery(self):
         with TemporaryDirectory() as directory:
-            artifact = Path(directory, "manifest.json")
+            artifact = Path(directory, "_release-manifest.json")
             artifact.write_bytes(b"reviewed manifest")
             client = Discovery(sys.executable, Path(directory, "controller"))
             with patch.object(client, "call") as request:
                 with self.assertRaisesRegex(ValueError, "approved hash"):
-                    client.runtime(str(uuid4()), "test", artifact, "0" * 64)
+                    client.runtime(str(uuid4()), "test", artifact.parent, "0" * 64)
             request.assert_not_called()

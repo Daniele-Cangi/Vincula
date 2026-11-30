@@ -7,12 +7,16 @@ import argparse
 from contextlib import closing
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 from uuid import UUID, uuid4
+
+import local_process
 
 VERSION = 1
 PAIR = "vincula.discovery.pairing"
@@ -23,6 +27,17 @@ DIGEST = re.compile(r"[a-f0-9]{64}")
 PAIR_STATES = {"waiting", "awaiting_proof", "associated", "expired", "cancelled", "revoked"}
 MAX_NODES = 4096
 MIRROR_ID = 0x56435052
+RELEASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}")
+MAX_MANIFEST = 1024 * 1024
+ACTIONS = {
+    "core-pair-start": {"session-id"},
+    "core-pair-status": {"session-id"},
+    "core-pair-cancel": {"session-id"},
+    "core-nodes": {"node", "after"},
+    "core-events": {"after", "stream"},
+    "core-provision-prepare": {"node", "audience", "release", "sha256"},
+    "core-provision-consume": {"node", "audience", "release", "sha256", "grant", "operation-id"},
+}
 
 
 def require(condition, message):
@@ -45,6 +60,21 @@ def envelope(data, contract):
     return data
 
 
+def manifest_digest(release_directory):
+    selected = Path(release_directory).resolve(strict=True)
+    require(selected.is_dir(), "Select the approved release directory.")
+    path = selected / "_release-manifest.json"
+    before = path.lstat()
+    require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1, "The release manifest must be a regular file.")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as source:
+        opened = os.fstat(source.fileno())
+        require(os.path.samestat(before, opened), "The release manifest changed while being opened.")
+        data = source.read(MAX_MANIFEST + 1)
+        require(len(data) <= MAX_MANIFEST, "The release manifest exceeds the supported size.")
+    return sha256(data).hexdigest()
+
+
 class Discovery:
     def __init__(self, python, controller_state):
         # A POSIX venv executable can be a symlink. Python must see its original path.
@@ -52,20 +82,21 @@ class Discovery:
         self.state = Path(controller_state).resolve()
         require(self.python.is_file(), "Select the Python environment with Vincula Discovery installed.")
 
-    def call(self, command, *args):
+    def call(self, command, **options):
+        require(command in ACTIONS and options.keys() <= ACTIONS[command], "Unsupported local Discovery operation.")
+        # Values are bound to their named options, even when a value begins with a hyphen.
+        args = [f"--{name}={value}" for name, value in options.items()]
+        argv = [str(self.python), "-I", "-X", "utf8", "-m", "vincula_discovery",
+                command, f"--state-dir={self.state}", *args]
         try:
-            result = subprocess.run([str(self.python), "-I", "-X", "utf8", "-m", "vincula_discovery",
-                                     command, "--state-dir", str(self.state), *map(str, args)],
-                                    capture_output=True, timeout=15, check=False)
-        except subprocess.TimeoutExpired:
-            raise ValueError("Discovery timed out. Recheck the operation before retrying.") from None
-        require(result.returncode == 0, "Discovery rejected the operation or is unavailable.")
-        require(len(result.stdout) <= 4 * 1024 * 1024, "Discovery response exceeds the local limit.")
-        return json.loads(result.stdout)
+            output = local_process.capture(argv, timeout=15, max_output=4 * 1024 * 1024)
+        except (OSError, TimeoutError, subprocess.SubprocessError, local_process.CleanupUnconfirmed):
+            raise ValueError("Discovery rejected the operation or is unavailable.") from None
+        return json.loads(output)
 
     def pairing(self, action, session=None):
         session = identity(session or str(uuid4()))
-        data = envelope(self.call("core-pair-" + action, "--session-id", session), PAIR)
+        data = envelope(self.call("core-pair-" + action, **{"session-id": session}), PAIR)
         require(data.get("session_id") == session and data.get("state") in PAIR_STATES,
                 "Discovery returned a different pairing session.")
         state = data["state"]
@@ -86,7 +117,7 @@ class Discovery:
         return data
 
     def node(self, node_id):
-        data = envelope(self.call("core-nodes", "--node", identity(node_id)), CORE)
+        data = envelope(self.call("core-nodes", node=identity(node_id)), CORE)
         rows = data.get("nodes")
         require(isinstance(rows, list) and len(rows) == 1 and rows[0].get("node_id") == node_id,
                 "Discovery did not return the selected identity.")
@@ -99,7 +130,7 @@ class Discovery:
     def read_snapshot(self):
         nodes, after, key = [], None, None
         while True:
-            data = envelope(self.call("core-nodes", *(("--after", after) if after else ())), CORE)
+            data = envelope(self.call("core-nodes", **({"after": after} if after else {})), CORE)
             position = (data["controller_id"], data["stream_id"], data["cursor"])
             require(key in (None, position), "Discovery changed during pagination. Retry synchronization.")
             nodes.extend(data["nodes"])
@@ -116,7 +147,7 @@ class Discovery:
             return {"mode": "snapshot", **self.read_snapshot()}
         identity(stream)
         identity(controller)
-        data = envelope(self.call("core-events", "--after", after, "--stream", stream), CORE)
+        data = envelope(self.call("core-events", after=after, stream=stream), CORE)
         if data["reset_required"] or data["controller_id"] != controller:
             return {"mode": "snapshot", **self.read_snapshot()}
         require(data["stream_id"] == stream and data["cursor"] >= after, "Discovery event cursor went backwards.")
@@ -149,19 +180,17 @@ class Discovery:
         require(snapshot["cursor"] >= update["cursor"], "Discovery snapshot precedes the applied event cursor.")
         return {**snapshot, "mode": "mirror", "cursor": update["cursor"], "changes": changed}
 
-    def runtime(self, node_id, release, artifact, approved_digest, *, grant=None, operation=None):
+    def runtime(self, node_id, release, release_directory, approved_digest, *, grant=None, operation=None):
         require(isinstance(approved_digest, str) and DIGEST.fullmatch(approved_digest),
                 "An independently approved SHA-256 is required.")
-        with Path(artifact).open("rb") as source:
-            calculated = sha256()
-            for block in iter(lambda: source.read(1024 * 1024), b""):
-                calculated.update(block)
-        require(calculated.hexdigest() == approved_digest, "Runtime artifact does not match the approved hash.")
+        require(isinstance(release, str) and RELEASE.fullmatch(release), "Use a canonical release version.")
+        require(manifest_digest(release_directory) == approved_digest,
+                "Runtime manifest does not match the approved hash.")
         node = self.node(node_id)
         require(node["node"]["authorization"] == "associated", "The Discovery node is revoked.")
-        args = ("--node", node_id, "--audience", "professional", "--release", release, "--sha256", approved_digest)
+        options = {"node": node_id, "audience": "professional", "release": release, "sha256": approved_digest}
         if grant is None:
-            sealed = self.call("core-provision-prepare", *args)
+            sealed = self.call("core-provision-prepare", **options)
             proof = envelope(sealed.get("grant"), PROVISION)
             require((proof["controller_id"], proof.get("node_id"), proof.get("audience"), proof.get("release"),
                      proof.get("artifact_sha256")) ==
@@ -169,8 +198,8 @@ class Discovery:
                     "Discovery issued a grant for different runtime inputs.")
             return sealed
         operation = identity(operation)
-        receipt = envelope(self.call("core-provision-consume", *args, "--grant", Path(grant).resolve(strict=True),
-                                     "--operation-id", operation), PROVISION)
+        receipt = envelope(self.call("core-provision-consume", **options, grant=Path(grant).resolve(strict=True),
+                                     **{"operation-id": operation}), PROVISION)
         require((receipt["controller_id"], receipt.get("node_id"), receipt.get("operation_id"), receipt.get("status"),
                  receipt.get("audience"), receipt.get("release"), receipt.get("artifact_sha256")) ==
                 (node["controller_id"], node_id, operation, "authorized", "professional", release, approved_digest),
@@ -220,7 +249,7 @@ def main():
     sync.add_argument("--mirror", type=Path)
     for action in ("runtime-prepare", "runtime-authorize"):
         command = commands.add_parser(action)
-        for field in ("node", "release", "artifact", "approved-sha256"):
+        for field in ("node", "release", "release-dir", "approved-sha256"):
             command.add_argument("--" + field, required=True)
         if action == "runtime-authorize":
             command.add_argument("--grant", required=True)
@@ -244,7 +273,7 @@ def main():
             result = (update_mirror(client, args.mirror) if args.mirror else
                       client.synchronization(args.stream, args.after, args.controller))
         else:
-            result = client.runtime(args.node, args.release, args.artifact, args.approved_sha256,
+            result = client.runtime(args.node, args.release, args.release_dir, args.approved_sha256,
                                     grant=getattr(args, "grant", None), operation=getattr(args, "operation", None))
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
         print(str(error), file=sys.stderr)
