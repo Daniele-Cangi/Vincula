@@ -65,7 +65,7 @@ determine what an agent can actually use.
 | Own an autonomous copy on a Linux worker after the client disconnects | `prepare_large_copy`, `start_large_copy_run`, `get_large_copy_run`, `stop_large_copy_run` — [Copy runtime](docs/core-copy-runtime.md) |
 | Discover and invoke optional versioned software adapters | `discover_capabilities`, `submit_capability` — [Capabilities](docs/capacita-mcp.md) |
 | Observe local Discovery associations and existing Core links | `get_discovery_info` — [Optional bridge](docs/discovery-core-bridge.md) |
-| Enroll nodes and configure destination-owned access | [Invitations](docs/node-enrollment.md), [registry](docs/registro-nodi.md), [owner setup](docs/node-owner-access.md) |
+| Prepare a fresh local runtime, enroll nodes and configure destination-owned access | [Local setup](docs/local-core-setup.md), [invitations](docs/node-enrollment.md), [registry](docs/registro-nodi.md), [owner access](docs/node-owner-access.md) |
 
 Stable identifiers let clients retrieve existing submissions and recover recorded results. Native plans support explicit recovery against
 the original authority and history. These mechanisms do not imply automatic coordinator failover or a global exactly-once guarantee.
@@ -167,10 +167,12 @@ routes. Configure only the roles each computer needs.
    ```
 
 2. For a **new destination runtime**, use its environment's interpreter to run
-   `python -B agent/jobs.py init`, choose Ask or Full and the intended native-execution
-   opt-in, then start the worker following [authorized jobs](docs/lavori-mcp.md) or the
-   [Linux service guide](docs/core-service.md). `init` is not an update procedure for an
-   existing managed installation; consult the [rollout](docs/collaudo-core27-installato.md).
+   `python -I -B agent/local_setup.py --profile full`, or choose `--profile ask`
+   for exact-request approval. This [local setup](docs/local-core-setup.md) prepares
+   the 27 helpers, database, stable local identity and owner policy in one command.
+   Worker startup and authenticated SSH are separate: follow [authorized jobs](docs/lavori-mcp.md)
+   or the [Linux service guide](docs/core-service.md). Existing managed installations
+   use their update workflow; this fresh setup preserves them.
 3. Configure the MCP client on each origin to launch the **absolute interpreter path**
    with `-B` and the **absolute path to `agent/server.py`**, over `stdio`. Use the required
    environment and route configuration in [MCP setup](docs/agent-mcp.md). Linux controller identities have a separate

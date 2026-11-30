@@ -143,7 +143,7 @@ def _edit_lock(path):
 
 
 @node_registry.synchronized
-def save(path, document):
+def save(path, document, *, fresh=False):
     raw = (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     stage = None
     try:
@@ -152,7 +152,11 @@ def save(path, document):
             file.write(raw)
             file.flush()
             os.fsync(file.fileno())
-        stage.replace(path)
+        if fresh:
+            from transfer_storage import publish_new
+            publish_new(stage, path)
+        else:
+            stage.replace(path)
     finally:
         if stage is not None:
             stage.unlink(missing_ok=True)
@@ -332,7 +336,7 @@ def setup_request(request, path):
         raise ConflictError(str(error)) from None
 
 
-def execute(request, path):
+def execute(request, path, *, fresh=False):
     # A network observation owns its short snapshot locks, never the outer
     # process-wide Windows mutex. Local edits retain their original guard.
     if not isinstance(request, dict) or not isinstance(request.get("action"), str):
@@ -341,11 +345,11 @@ def execute(request, path):
         return node_check_request(request, Path(path))
     if request["action"] in {"setup_plan", "setup_apply"}:
         return setup_request(request, Path(path))
-    return _execute_locked(request, Path(path))
+    return _execute_locked(request, Path(path), fresh=fresh)
 
 
 @node_registry.synchronized
-def _execute_locked(request, path):
+def _execute_locked(request, path, *, fresh=False):
     if not isinstance(request, dict) or not isinstance(request.get("action"), str):
         raise ValueError("Specify a JSON object with an action.")
     path = Path(path)
@@ -360,13 +364,15 @@ def _execute_locked(request, path):
         raise ValueError("Unknown node operation.")
     with edit_lock(path):
         before = snapshot(path)
+        if fresh and (request['action'] != 'add' or request.get('local') is not True or before['registry'] is not None):
+            raise ConflictError('Fresh catalog publication requires an absent catalog and one local add.')
         if "expected_revision" in request and request["expected_revision"] != before["revision"]:
             raise ConflictError("The node registry changed. Reload it before applying this edit.")
         document = edit_document(before["registry"], request)
         registry = validate(document)
         if request["action"] == "desktop" and registry.desktop is not None:
             desktop_layout.compile_layout(registry)
-        return save(path, document)
+        return save(path, document, fresh=True) if fresh else save(path, document)
 
 
 def main():
