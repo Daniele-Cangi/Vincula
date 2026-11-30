@@ -31,6 +31,7 @@ import windows_native_status
 import capability_workflow
 import execution_plans
 import large_transfer_plans
+import discovery_bridge
 
 dock_dir = Path(__file__).resolve().parents[1] / "outputs" / "Windows Dock"
 sys.path.insert(0, str(dock_dir))
@@ -261,6 +262,15 @@ async def list_nodes() -> Inventory:
     """List registered nodes, their canonical IDs, aliases and reachability from this origin."""
     results = await asyncio.gather(*(asyncio.to_thread(node_status, node) for node in registry().nodes))
     return Inventory(nodes=[Node.model_validate(result.model_dump(exclude={"metrics"})) for result in results])
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_discovery_info() -> dict[str, JsonValue]:
+    """Inspect this origin's optional Discovery associations and existing Core links.
+    Discovery presence does not authorize Core execution or identify an SSH endpoint.
+    Missing or incompatible Discovery leaves the other Core tools available.
+    """
+    return await asyncio.to_thread(discovery_bridge.inspect_discovery, registry())
 
 
 @mcp.tool(annotations=READ_ONLY)

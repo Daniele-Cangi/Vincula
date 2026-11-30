@@ -22,13 +22,21 @@ class LargeTransferMCPTests(unittest.IsolatedAsyncioTestCase):
             for callback, args, kwargs in harness._cleanups:
                 self.addCleanup(callback, *args, **kwargs)
             harness._cleanups.clear()
+
+        def shutdown_private_worker():
+            # This fixture submits no jobs. Let its own worker finish SQL and
+            # worker-stopped cleanup before the existing terminate/TEMP fallbacks.
+            harness.cli("shutdown")
+            self.assertEqual(harness.worker.wait(timeout=10), 0)
+
+        self.addCleanup(shutdown_private_worker)
         params = StdioServerParameters(command=sys.executable,
             args=[str(harness.source.with_name("server.py"))], env=harness.env)
         async with Client(params, read_timeout_seconds=20) as client:
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
             new = {"get_large_file_info", "start_large_transfer", "advance_large_transfer", "get_large_transfer",
                    "stop_large_transfer", "resume_large_transfer", "cleanup_large_transfer"}
-            self.assertEqual(len(tools), 39)
+            self.assertEqual(len(tools), 40)
             self.assertTrue(new <= tools.keys())
             copy = {"get_copy_runtime_info", "prepare_large_copy", "start_large_copy_run", "get_large_copy_run", "stop_large_copy_run"}
             self.assertTrue(copy <= tools.keys())
