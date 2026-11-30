@@ -145,8 +145,8 @@ class GuiLauncherTests(unittest.TestCase):
                                       'org.freedesktop.DBus.NameHasOwner', 'local.windowsdock.Console'],
                                      capture_output=True, timeout=8)
         args = execute.call_args.args
-        self.assertEqual(args[:2], (self.config['python'], [self.config['python'], '-s', '-B',
-                                                         str(self.root / 'outputs/Windows Dock/windows-dock.py')]))
+        self.assertEqual((self.config['python'], [self.config['python'], '-s', '-B',
+                                                 str(self.root / 'outputs/Windows Dock/windows-dock.py')]), args[:2])
         self.assertEqual(str(self.root), args[2]['VINCULA_RUNTIME'])
         native.assert_not_called()
 
