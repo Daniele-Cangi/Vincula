@@ -285,7 +285,7 @@ class LocalSetupTests(unittest.TestCase):
         writer.start()
         try:
             self.assertTrue(ready.wait(10))
-            self.assertEqual([], failures)
+            self.assertEqual(failures, [])
             with patch.object(jobs.sqlite3, 'connect', side_effect=traced_connect):
                 with self.assertRaisesRegex(ValueError, 'empty database'):
                     jobs.initialize_schema(database, state_id=str(uuid4()))
@@ -293,10 +293,10 @@ class LocalSetupTests(unittest.TestCase):
             begin_attempted.set()
             writer.join(timeout=10)
         self.assertFalse(writer.is_alive())
-        self.assertEqual([], failures)
+        self.assertEqual(failures, [])
         with closing(connect(database)) as db:
             self.assertEqual(foreign_state, db.execute('SELECT state_id FROM resource_identity').fetchone()[0])
-            self.assertEqual('pending', db.execute('SELECT state FROM jobs WHERE id=?', (foreign_job,)).fetchone()[0])
+            self.assertEqual(db.execute('SELECT state FROM jobs WHERE id=?', (foreign_job,)).fetchone()[0], 'pending')
 
     def test_fresh_schema_rejects_transaction_commands_inside_trusted_ddl(self):
         database = self.home / 'transaction-boundary.sqlite3'
@@ -345,7 +345,7 @@ class LocalSetupTests(unittest.TestCase):
             self.prepare()
         self.assertEqual(before, self.private_files())
         with self.database() as db:
-            self.assertEqual(0, db.execute('SELECT enabled FROM direct_execution_policy').fetchone()[0])
+            self.assertEqual(db.execute('SELECT enabled FROM direct_execution_policy').fetchone()[0], 0)
 
     def test_lost_file_publication_ack_leaves_one_link_and_resumes_original_ids(self):
         publish = setup.STORE.publish_new
@@ -365,7 +365,7 @@ class LocalSetupTests(unittest.TestCase):
                     with self.assertRaises(LostAcknowledgment):
                         setup.setup('full', state_root=root, catalog=catalog)
                 original = setup._read(journal / 'intent.json')
-                self.assertEqual(1, published[0].stat().st_nlink)
+                self.assertEqual(published[0].stat().st_nlink, 1)
                 self.assertTrue(setup._bytes(published[0], private=True))
                 result = setup.setup('full', state_root=root, catalog=catalog)
                 for key in ('operation_id', 'node_id', 'state_id'):
@@ -384,7 +384,7 @@ class LocalSetupTests(unittest.TestCase):
                 setup.STORE.publish_new(source, target)
             self.assertEqual(identities, (setup._identity(source), setup._identity(target)))
             if not directory:
-                self.assertEqual(b'foreign', target.read_bytes())
+                self.assertEqual(target.read_bytes(), b'foreign')
 
     def test_existing_real_legacy_installation_is_not_adopted_or_reset(self):
         legacy = self.home / 'legacy-runtime'
