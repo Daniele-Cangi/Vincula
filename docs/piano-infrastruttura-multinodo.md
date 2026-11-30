@@ -4,25 +4,67 @@ L’evoluzione di Vincula usa su ciascun host lo stesso catalogo locale per agen
 
 Il piano parte da `main` dopo la PR #8, commit `b470517`. I collaudi su ASUS Ubuntu, Lenovo Windows e Kali X260 hanno verificato inventario, lavori, trasferimenti e perdita della rete di Kali. La verifica del crash del worker richiede una prova distinta. Le valutazioni del testo allegato vengono confrontate con riproduzioni e misure prima di scegliere la soluzione.
 
+## Priorità prodotto: ambiente operativo multinodo a zero attrito
+
+L'aggiornamento del mandato del 29 novembre mette al primo posto professionisti,
+piccoli team e software house. Il criterio finale è aggiungere un computer,
+associarlo, autorizzarlo e permettere a un agente di usarlo senza ulteriori
+istruzioni manuali per IP, SSH, credenziali, runtime o registrazione dei programmi.
+
+L'ordine di lavoro è:
+
+1. Completare la configurazione automatica dei nuovi nodi.
+2. Integrare il Core con Vincula Discovery attraverso un contratto adattabile,
+   consultando Discovery in sola lettura.
+3. Rendere disponibili agli agenti autorizzati i nodi associati e pronti, senza
+   riavviare o riconfigurare ogni client MCP.
+4. Eliminare la configurazione manuale ripetitiva di connessioni, credenziali,
+   runtime e capacità.
+5. Aggiungere terminali PTY/ConPTY alla già disponibile esecuzione nativa.
+6. Completare l'avvio e l'uso indipendenti dal login.
+7. Consolidare aggiornamenti, trasferimenti e calcolo distribuito sulla base
+   delle misure e dei collaudi reali.
+
+Ask e Full restano le scelte del proprietario. Non si aggiungono sandbox,
+orchestratori obbligatori o registrazioni preventive dei programmi. Le API
+rimangono generiche; una skill dedicata guiderà soprattutto il comportamento
+degli agenti. Si riutilizzano registro, SSH, identità gestite, worker e gestori
+OS esistenti. Discovery e Mobile non vengono modificati, e le prove non devono
+interrompere gli altri agenti.
+
+La prima base del [bridge Discovery](discovery-core-bridge.md) osserva il
+contratto corrente senza renderlo una dipendenza obbligatoria. L'associazione
+Discovery e il collegamento D8 non installano ancora un nuovo Core: il passo
+successivo deve legare automaticamente identità associata, endpoint e chiavi
+pubbliche SSH, profilo Ask/Full e worker verificato. La sola presenza in rete
+non equivale all'autorizzazione a eseguire lavori.
+
 ## Stato corrente: 29 novembre 2026
 
 Le sezioni cronologiche successive conservano gli esiti delle singole revisioni;
 questa tabella distingue ciò che è disponibile dai requisiti ancora aperti.
-La base comprende `main` `77ef16e9a074`, dopo le PR #26–#35. Il runtime a 27 helper è installato sui tre PC; codice pubblicato, client già aperti e collaudi successivi restano osservazioni distinte.
+La base pubblicata comprende `main` `15e2e424563e`, dopo le PR #40–#42.
+Il runtime installato resta la sorgente `6badd906` con 27 helper e client nuovi
+da 39 strumenti. La PR #42 contiene il nuovo benchmark; la prima integrazione
+Discovery aggiunge un quarantesimo tool al sorgente. Pubblicazione, installazione e codice
+dei client già aperti restano osservazioni distinte.
 
 | Componente | Stato verificato | Lavoro ancora necessario |
 | --- | --- | --- |
-| MCP multinodo ed esecuzione generale | Core a 27 helper installato sui tre PC; client SDK nuovi dalle configurazioni salvate vedono 39 strumenti e i tre nodi; esecuzioni generali con uscita 17 verificata. [Ricevuta installazione](collaudo-core27-installato.md) | Nel nuovo collaudo un piano con tre parti è recuperato da Kali dopo la chiusura del client originale; la lettura remota da un client Windows avviato tramite SSH incontra un timeout con stdin, ancora in diagnosi e distinto dal contesto del worker Windows. Non equivale al ricaricamento dei client Codex già aperti |
+| MCP multinodo ed esecuzione generale | Core a 27 helper installato sui tre PC; client nuovi vedono 39 strumenti. Due piani cambiano input e ripartizione e recuperano gli stessi risultati da Kali e dal vero worker Windows. [Collaudo dei piani](collaudo-piani-nativi-installati.md) | Installare anche le correzioni successive al rollout; il client Windows avviato tramite SSH rimane un limite del relativo harness, distinto dalle prove riuscite nel worker. I terminali PTY/ConPTY restano da implementare |
 | Core senza desktop | Ricevente Kali qualificato dopo boot e sblocco disco senza login grafico; identità controller Linux di sistema | Worker Ubuntu ancora unità utente con `Linger=no`; worker Windows interattivo e provider controller Windows headless da completare. Qualificare post-boot ogni ruolo, con riavvio concordato |
-| Aggiungi nodo | Catalogo comune, inviti con UUID, confronto impronta e verifica autenticata degli helper. Il nuovo percorso comune pianifica, registra e osserva le fasi tramite CLI e due GUI | Applicazione owner-local del profilo richiesto, installazione e prova del worker vivo, provisioning desktop; il piano non dichiara il nodo pronto e non applica permessi remoti |
+| Aggiungi nodo | Catalogo comune, inviti e piano dalle due GUI. La PR #40 aggiunge la [configurazione locale del proprietario](node-owner-access.md), qualificata con 23 test Linux e 23 Windows non elevati | Riunire questi passi nell'installazione e associazione automatica; installare e qualificare il worker senza chiedere comandi o credenziali ripetute. La configurazione delle policy da sola mantiene `ready:false` |
 | Desktop su tre PC | [PR #26](https://github.com/Daniele-Cangi/Vincula/pull/26) unita e installata: una sola app Windows coordina Ubuntu—Windows—Kali; input e sei direzioni appunti confermati, successivo aggiornamento accettato dall’operatore | Conservare consensi Wayland e distinzione dal Core; i quattro alert Sonar triagiati restano follow-up |
 | Stop del desktop | PR #26: stop durante SFTP, perdita del collegamento desktop Kali e revoca reale del consenso GNOME; il Core continua a eseguire lavori | Mantenere distinzione fra test manuali, osservazioni automatiche e revisioni installate |
 | Crash worker e recupero piani | Prove isolate Linux con discendenti; recupero batch/capability da altre origini; CI Windows/Linux | Contenimento forte se viene ucciso anche il guardian; i test isolati non equivalgono a SIGKILL del servizio produttivo |
-| Benchmark | Dodici casi, diciotto lavori exit 0, digest uguali; totale mediano distribuito 24,637 s contro locale 20,491 s | Ripetere le misure quando cambiano scheduling e protocollo dei trasferimenti |
-| Scheduler e concorrenza | [PR #27](https://github.com/Daniele-Cangi/Vincula/pull/27) unita su main; runtime `6a6877c` installato e sessioni SDK da tre origini fisiche qualificate; [ambito e ricevute](collaudo-scheduler-risorse.md) | Benchmark aggiornato; quote cooperative senza hard cap OS CPU/RAM/GPU; timeout Windows intermittente storico dichiarato. La rotta Wi-Fi Kali è stata ripristinata ma non qualificata dopo un altro cambio rete o boot |
-| Dataset grandi | Incrementi #28–#31: protocollo a blocchi, metadati, binding e runtime I/O Linux; controlli e ricevute nelle rispettive PR. Il protocollo ha prove su sei direzioni SSH oltre 64 MiB; il runtime autonomo ha ancora trasporto sostitutivo nelle fixture | Core27/39 strumenti installato e compatibilità Stop corretta prima del rollout. Nel nuovo collaudo sono stati autorizzati solo grant QA e policy endpoint: la prima copia oltre 64 MiB ha trasferito 17 blocchi ma la pubblicazione Windows è fallita; nessuna ricevuta finale. Diagnosticare il lock, poi completare sei direzioni, Stop/ripresa e runtime autonomo installato |
+| Benchmark | [PR #42](https://github.com/Daniele-Cangi/Vincula/pull/42): nove casi e 18 job verificati, input già locali. Mediane seriale 20,127 s, parallelo Ubuntu 10,157 s, distribuito 11,142 s | Il distribuito batte il seriale ma richiede il 9,70% in più del parallelo locale. Conservare separati questo scenario e il vecchio benchmark con trasferimenti; guidare la scelta dei nodi con località e costo reale |
+| Scheduler e concorrenza | Scheduler installato e [collaudo delle risorse](collaudo-scheduler-risorse.md); il nuovo benchmark mantiene `max_jobs=1` e confronta anche tre figli nello stesso job locale | Quote cooperative, senza hard cap OS CPU/RAM/GPU. La rotta Wi-Fi Kali è stata ripristinata ma non qualificata dopo un altro cambio rete o boot |
+| Dataset grandi | [Sei direzioni completate](collaudo-file-sei-direzioni.md), 67.109.121 byte ciascuna. [Stop dal vero worker Windows e ripresa da Kali](collaudo-stop-windows-ripresa-kali.md) sullo stesso UUID, blocchi verificati riusati e claim rilasciati | Installare la correzione della creazione dei lock Windows: il recupero live ha corretto solo le DACL dei due oggetti esistenti. Il runtime I/O autonomo rimane disabilitato e da qualificare sulle installazioni |
 
-La PR #29 aggiunge i metadati del futuro controller, qualificati con 45 metodi su ogni PC. La PR #30 aggiunge il binding sul destinatario, con 731 test locali e [77 metodi nativi per PC dopo la review](collaudi/2026-11-28-copy-endpoint-review-fixes.json). Restano bozze: non avviano ancora l’intera copia in autonomia e non modificano le installazioni produttive. La prova di migrazione fisica del client resta distinta.
+I metadati del controller e il binding dei destinatari hanno collaudi separati,
+compresi i [77 metodi nativi per PC dopo la review](collaudi/2026-11-28-copy-endpoint-review-fixes.json).
+La loro presenza nel runtime non abilita automaticamente il controller I/O:
+opt-in, profilo operativo e qualifica dell'intera copia restano distinti.
 
 Il test GUI con file da 1 GiB non modifica il protocollo MCP dei file. Il recupero
 di un piano da un’altra origine non implica l’esecuzione automatica degli effetti
