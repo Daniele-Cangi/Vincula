@@ -7,12 +7,14 @@ the endpoint's grant validation. Callbacks must finish their own short database
 transactions before returning; filesystem work never runs inside those scopes.
 """
 from contextlib import contextmanager
+import ctypes
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import sys
 from uuid import UUID, uuid4
 
 BLOCK_SIZE = 4 * 1024 * 1024
@@ -226,6 +228,37 @@ def _sync_directory(path):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def publish_new(source, target):
+    """Atomically move an owned file/directory without replacing any destination.
+
+    Callers own authorization and artifact verification. Unlike link/unlink,
+    an interrupted move cannot leave a confirmed private file with two links.
+    Existing transfer protocols and their publication/recovery remain unchanged.
+    """
+    source, target = Path(source), Path(target)
+    _directory(source.parent)
+    _directory(target.parent)
+    info = _safe(source.lstat())
+    if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+        raise ValueError('Publish an owned regular file or directory.')
+    if os.name == 'nt':
+        os.rename(source, target)  # Windows refuses any existing destination.
+    elif sys.platform == 'linux':
+        libc = ctypes.CDLL(None, use_errno=True)
+        rename = getattr(libc, 'renameat2', None)
+        if rename is None:
+            raise OSError('Atomic no-replace publication is unavailable.')
+        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        rename.restype = ctypes.c_int
+        if rename(-100, os.fsencode(source), -100, os.fsencode(target), 1):
+            raise OSError(ctypes.get_errno(), 'Atomic no-replace publication failed.')
+    else:
+        raise OSError('Atomic no-replace publication currently requires Linux or Windows.')
+    _sync_directory(source.parent)
+    if target.parent != source.parent:
+        _sync_directory(target.parent)
 
 
 def _write_all(stream, data):

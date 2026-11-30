@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 import time
 import unittest
 from unittest.mock import patch
@@ -194,7 +195,7 @@ class LocalSetupTests(unittest.TestCase):
                 for key in ('operation_id', 'node_id', 'state_id'):
                     self.assertEqual(value[key], original[key])
                 for name, metadata in helpers.items():
-                    self.assertEqual(((root / name).stat().st_ino, (root / name).stat().st_mtime_ns), metadata)
+                    self.assertEqual(metadata, ((root / name).stat().st_ino, (root / name).stat().st_mtime_ns))
 
     def test_lost_apply_ack_observes_postimage_with_foreign_pending_and_running_jobs(self):
         def lose(phase):
@@ -253,6 +254,137 @@ class LocalSetupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             jobs.initialize_schema(database, state_id=str(uuid4()))
         self.assertEqual(setup._state(database), state_id)
+
+    def test_fresh_schema_lock_precedes_empty_check_and_preserves_a_concurrent_database(self):
+        database = self.home / 'racing.sqlite3'
+        foreign_state, foreign_job = str(uuid4()), str(uuid4())
+        ready, begin_attempted = Event(), Event()
+        failures = []
+        connect = sqlite3.connect
+        def foreign_writer():
+            try:
+                with closing(connect(database)) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    for statement in jobs.schema_statements():
+                        db.execute(statement)
+                    db.execute('UPDATE resource_identity SET state_id=?', (foreign_state,))
+                    db.execute("INSERT INTO jobs VALUES(?, 'foreign', '[]', 'pending', NULL, 1, NULL)", (foreign_job,))
+                    ready.set()
+                    if not begin_attempted.wait(10):
+                        raise TimeoutError('Fresh initializer never attempted its write transaction.')
+                    db.commit()
+            except Exception as error:
+                failures.append(error)
+                ready.set()
+        def traced_connect(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(lambda statement: begin_attempted.set()
+                                  if statement.strip().upper() == 'BEGIN IMMEDIATE' else None)
+            return db
+        writer = Thread(target=foreign_writer)
+        writer.start()
+        try:
+            self.assertTrue(ready.wait(10))
+            self.assertEqual([], failures)
+            with patch.object(jobs.sqlite3, 'connect', side_effect=traced_connect):
+                with self.assertRaisesRegex(ValueError, 'empty database'):
+                    jobs.initialize_schema(database, state_id=str(uuid4()))
+        finally:
+            begin_attempted.set()
+            writer.join(timeout=10)
+        self.assertFalse(writer.is_alive())
+        self.assertEqual([], failures)
+        with closing(connect(database)) as db:
+            self.assertEqual(foreign_state, db.execute('SELECT state_id FROM resource_identity').fetchone()[0])
+            self.assertEqual('pending', db.execute('SELECT state FROM jobs WHERE id=?', (foreign_job,)).fetchone()[0])
+
+    def test_fresh_schema_rejects_transaction_commands_inside_trusted_ddl(self):
+        database = self.home / 'transaction-boundary.sqlite3'
+        with patch.object(jobs, 'schema_scripts', return_value=('CREATE TABLE partial(x); COMMIT;',)):
+            with self.assertRaises(sqlite3.DatabaseError):
+                jobs.initialize_schema(database, state_id=str(uuid4()))
+        with closing(sqlite3.connect(database)) as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone())
+
+    def test_catalog_appearing_after_intent_blocks_resume_before_runtime_preparation(self):
+        def stop(phase):
+            if phase == 'intent_recorded':
+                raise LostAcknowledgment('before runtime preparation')
+        with self.assertRaises(LostAcknowledgment):
+            self.prepare(_fault=stop)
+        setup.STORE._directory(self.catalog.parent, create=True, private=True)
+        foreign = {'local': str(uuid4()), 'nodes': []}
+        foreign['nodes'].append({'id': foreign['local'], 'label': 'Foreign owner',
+                                 'family': 'windows' if jobs.WINDOWS else 'linux'})
+        setup._publish(self.catalog, setup._canonical(foreign))
+        before = self.private_files()
+        with patch.object(setup, '_prepare_tree', side_effect=AssertionError('No preparation')), \
+                patch.object(jobs, 'initialize_schema', side_effect=AssertionError('No initialization')):
+            with self.assertRaises(setup.SetupConflict):
+                self.prepare()
+        self.assertEqual(before, self.private_files())
+        self.assertFalse(self.root.exists())
+        self.assertFalse((self.journal / 'runtime-prepared').exists())
+
+    def test_catalog_creation_race_never_replaces_foreign_bytes(self):
+        save = setup.nodes.save
+        foreign = {'local': str(uuid4()), 'nodes': []}
+        foreign['nodes'].append({'id': foreign['local'], 'label': 'Concurrent owner',
+                                 'family': 'windows' if jobs.WINDOWS else 'linux'})
+        raw = setup._canonical(foreign)
+        def concurrent_save(path, document, *, fresh=False):
+            self.assertTrue(fresh)
+            setup._publish(path, raw)
+            return save(path, document, fresh=fresh)
+        with patch.object(setup.nodes, 'save', side_effect=concurrent_save):
+            with self.assertRaises(FileExistsError):
+                self.prepare()
+        self.assertEqual(raw, self.catalog.read_bytes())
+        before = self.private_files()
+        with self.assertRaises(setup.SetupConflict):
+            self.prepare()
+        self.assertEqual(before, self.private_files())
+        with self.database() as db:
+            self.assertEqual(0, db.execute('SELECT enabled FROM direct_execution_policy').fetchone()[0])
+
+    def test_lost_file_publication_ack_leaves_one_link_and_resumes_original_ids(self):
+        publish = setup.STORE.publish_new
+        for index, name in enumerate((jobs.HELPERS[0], 'prepared.json', 'nodes.json')):
+            with self.subTest(artifact=name):
+                case = self.home / ('publication-' + str(index))
+                case.mkdir(mode=0o700)
+                root, catalog = case / 'runtime', case / 'catalog/nodes.json'
+                journal = case / '.runtime.local-setup'
+                published = []
+                def lose_ack(source, target):
+                    publish(source, target)
+                    if target.name == name and not published:
+                        published.append(target)
+                        raise LostAcknowledgment('rename completed before acknowledgement')
+                with patch.object(setup.STORE, 'publish_new', side_effect=lose_ack):
+                    with self.assertRaises(LostAcknowledgment):
+                        setup.setup('full', state_root=root, catalog=catalog)
+                original = setup._read(journal / 'intent.json')
+                self.assertEqual(1, published[0].stat().st_nlink)
+                self.assertTrue(setup._bytes(published[0], private=True))
+                result = setup.setup('full', state_root=root, catalog=catalog)
+                for key in ('operation_id', 'node_id', 'state_id'):
+                    self.assertEqual(original[key], result[key])
+
+    def test_shared_publication_preserves_existing_files_and_empty_directories(self):
+        for directory in (False, True):
+            source = self.home / ('source-' + str(directory))
+            target = self.home / ('target-' + str(directory))
+            if directory:
+                source.mkdir(); target.mkdir()
+            else:
+                source.write_bytes(b'new'); target.write_bytes(b'foreign')
+            identities = (setup._identity(source), setup._identity(target))
+            with self.assertRaises(FileExistsError):
+                setup.STORE.publish_new(source, target)
+            self.assertEqual(identities, (setup._identity(source), setup._identity(target)))
+            if not directory:
+                self.assertEqual(b'foreign', target.read_bytes())
 
     def test_existing_real_legacy_installation_is_not_adopted_or_reset(self):
         legacy = self.home / 'legacy-runtime'

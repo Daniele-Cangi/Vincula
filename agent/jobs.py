@@ -161,16 +161,39 @@ def schema_scripts():
         files.SCHEMA, capabilities.SCHEMA, plan_journal.SCHEMA, direct_execution.SCHEMA, resource_policy.SCHEMA, WORKER_SCHEMA, transfer_state.SCHEMA, large_files.SCHEMA, FILE_STOP_SCHEMA, large_copy_state.SCHEMA, copy_endpoint_bindings.SCHEMA, copy_io_state.SCHEMA)
 
 
+def schema_statements():
+    """Split trusted SQLite DDL, retaining trigger bodies and quoted semicolons."""
+    for script in schema_scripts():
+        pending = ''
+        for character in script:
+            pending += character
+            if character == ';' and sqlite3.complete_statement(pending):
+                yield pending
+                pending = ''
+        if pending.strip():
+            raise ValueError('Incomplete trusted runtime schema statement.')
+
+
+def _schema_authorizer(action, *_details):
+    return sqlite3.SQLITE_DENY if action in (sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT) else sqlite3.SQLITE_OK
+
+
 def initialize_schema(database, *, state_id=None):
     """Initialize schema; an explicit UUID selects atomic, empty-DB-only setup."""
     if state_id is not None and (type(state_id) is not str or str(UUID(state_id)) != state_id):
         raise ValueError("Use a canonical fresh runtime state UUID.")
     with closing(sqlite3.connect(database)) as db:
         if state_id is not None:
-            if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-                raise ValueError("Atomic fresh initialization requires an empty database.")
             try:
-                db.executescript("BEGIN IMMEDIATE;\n" + "\n".join(schema_scripts()))
+                db.execute('BEGIN IMMEDIATE')
+                if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                    raise ValueError("Atomic fresh initialization requires an empty database.")
+                db.set_authorizer(_schema_authorizer)
+                try:
+                    for statement in schema_statements():
+                        db.execute(statement)
+                finally:
+                    db.set_authorizer(None)
                 db.execute("UPDATE resource_identity SET state_id=? WHERE id=1", (state_id,))
                 db.commit()
             finally:
@@ -179,11 +202,11 @@ def initialize_schema(database, *, state_id=None):
         else:
             for script in schema_scripts():
                 db.executescript(script)
-        # Preserve the legacy initializer's cancellation semantics. Fresh setup
-        # calls this only on an empty, unpublished database, never on resume.
-        with db:
-            db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE state IN ('pending','queued') "
-                       "AND argv='[]' AND id NOT IN (SELECT id FROM capability_jobs)", (time.time(),))
+            # Only legacy initialization retains its historical cancellation.
+            # A fresh transaction must never cancel work committed after it.
+            with db:
+                db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE state IN ('pending','queued') "
+                           "AND argv='[]' AND id NOT IN (SELECT id FROM capability_jobs)", (time.time(),))
 
 
 def publish_helpers(root):

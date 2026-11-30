@@ -10,7 +10,6 @@ preimage/postimage rather than replaying a setter after an uncertain apply.
 
 import argparse
 from contextlib import closing
-import ctypes
 import errno
 from hashlib import sha256
 import json
@@ -30,6 +29,8 @@ import nodes
 
 MAX_DOCUMENT = 1024 * 1024
 STORE = jobs.transfer_storage
+INTENT_NAME = 'intent.json'
+DATABASE_NAME = 'jobs.sqlite3'
 
 
 class SetupConflict(ValueError):
@@ -75,7 +76,7 @@ def _publish(path, raw):
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(stage, path)
+        STORE.publish_new(stage, path)
     finally:
         stage.unlink(missing_ok=True)
     STORE._sync_directory(path.parent)
@@ -93,10 +94,10 @@ def _source():
 
 def _service_markers(root):
     if root != jobs.ROOT or sys.platform != 'linux':
-        return ()
+        return []
     user_units = Path.home() / '.config/systemd/user'
-    return (user_units / 'vincula-agent-worker.service', user_units / 'vincula-core-worker.service',
-            Path('/etc/systemd/system/vincula-core-worker.service'))
+    return [user_units / 'vincula-agent-worker.service', user_units / 'vincula-core-worker.service',
+            Path('/etc/systemd/system/vincula-core-worker.service')]
 
 
 def _owner():
@@ -125,7 +126,7 @@ def _request(profile, root, catalog, label, authorized_roots, flags):
 
 
 def _load_intent(journal, request, source):
-    path = journal / 'intent.json'
+    path = journal / INTENT_NAME
     STORE._directory(journal, private=True)
     _require(path.is_file(), 'Existing setup storage has no original intent; inspect it locally.')
     value = _read(path)
@@ -154,7 +155,7 @@ def _intent(journal, request, source):
              'node_id': str(uuid4()), 'state_id': str(uuid4()), 'request': request, 'label': label,
              'source': source, 'owner': _owner()}
     try:
-        _record(stage / 'intent.json', value)
+        _record(stage / INTENT_NAME, value)
         try:
             _publish_root(stage, journal)
         except OSError as error:
@@ -183,7 +184,7 @@ def _state(database):
 def _verify_prepared(root, receipt, intent):
     STORE._directory(root, private=True)
     _require(_identity(root) == receipt['root'], 'The original prepared runtime directory changed.')
-    database = root / 'jobs.sqlite3'
+    database = root / DATABASE_NAME
     _require(_identity(database) == receipt['database'] and _state(database) == intent['state_id'],
              'The original runtime database identity changed.')
     for name in jobs.HELPERS:
@@ -203,10 +204,11 @@ def _prepare_tree(journal, intent, fault):
         _require(sha256(raw).hexdigest() == intent['source']['files'][name], 'Trusted source changed during preparation.')
         _publish(stage / name, raw)
     fault('helpers_prepared')
-    database = stage / 'jobs.sqlite3'
+    database = stage / DATABASE_NAME
     if not os.path.lexists(database):
-        with STORE._open(database, create=True, write=True, private=True):
-            pass
+        with STORE._open(database, create=True, write=True, private=True) as stream:
+            stream.flush()
+            os.fsync(stream.fileno())
     with closing(sqlite3.connect(database.as_uri() + '?mode=rw', uri=True)) as db:
         empty = db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone() is None
     if empty:
@@ -221,34 +223,32 @@ def _prepare_tree(journal, intent, fault):
 
 
 def _publish_root(stage, root):
-    if sys.platform == 'win32':
-        os.rename(stage, root)  # Windows refuses any existing destination directory.
-    elif sys.platform == 'linux':
-        libc = ctypes.CDLL(None, use_errno=True)
-        rename = getattr(libc, 'renameat2', None)
-        _require(rename is not None, 'Fresh publication requires the OS no-replace directory operation.')
-        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-        rename.restype = ctypes.c_int
-        if rename(-100, os.fsencode(stage), -100, os.fsencode(root), 1):  # RENAME_NOREPLACE
-            raise OSError(ctypes.get_errno(), 'Could not publish the fresh runtime without replacement.')
-    else:
-        raise SetupConflict('Fresh runtime publication currently supports Linux and Windows.')
-    STORE._sync_directory(stage.parent)
-    STORE._sync_directory(root.parent)
+    STORE.publish_new(stage, root)
+
+
+def _catalog_document(intent):
+    return {'local': intent['node_id'], 'nodes': [{'id': intent['node_id'], 'label': intent['label'],
+             'family': 'windows' if jobs.WINDOWS else 'linux'}]}
+
+
+def _check_catalog(catalog, intent):
+    if os.path.lexists(catalog):
+        document = json.loads(_bytes(catalog, private=True))
+        _require(document == _catalog_document(intent), 'The catalog does not match the original local node.')
+        nodes.validate(document)
 
 
 def _catalog(catalog, intent):
-    document = {'local': intent['node_id'], 'nodes': [{'id': intent['node_id'], 'label': intent['label'],
-                 'family': 'windows' if jobs.WINDOWS else 'linux'}]}
     if os.path.lexists(catalog):
-        _require(nodes.snapshot(catalog)['registry'] == document, 'The catalog does not match the original local node.')
+        _check_catalog(catalog, intent)
         return
     if catalog.parent.exists():
         STORE._directory(catalog.parent)
         node_access._ancestors(node_owner.runtime_for(Path(intent['request']['root'])), catalog)
     else:
         STORE._directory(catalog.parent, create=True, private=True)
-    nodes.execute({'action': 'add', 'node': document['nodes'][0], 'local': True, 'expected_revision': None}, catalog)
+    nodes.execute({'action': 'add', 'node': _catalog_document(intent)['nodes'][0], 'local': True,
+                   'expected_revision': None}, catalog, fresh=True)
     STORE._sync_directory(catalog.parent)
 
 
@@ -304,15 +304,16 @@ def setup(profile, *, state_root=None, catalog=None, label=None, authorized_root
     _require(not catalog.is_relative_to(source_path), 'The catalog must not change the trusted source directory.')
     journal = root.parent / ('.' + root.name + '.local-setup')
     _require(catalog != root and not catalog.is_relative_to(journal), 'The catalog must be separate from setup storage.')
-    _require(catalog not in {root / name for name in (*jobs.HELPERS, 'jobs.sqlite3')},
+    _require(catalog not in {root / name for name in (*jobs.HELPERS, DATABASE_NAME)},
              'The catalog must not replace a runtime helper or database.')
     _preflight_ancestors(root, catalog)
     request = _request(profile, root, catalog, label, [] if authorized_roots is None else authorized_roots,
-                       dict(file_access=file_access, copy_metadata=copy_metadata, endpoint_binding=endpoint_binding))
+                       {'file_access': file_access, 'copy_metadata': copy_metadata, 'endpoint_binding': endpoint_binding})
     intent = _intent(journal, request, source)
     with jobs.process_lock(journal / 'setup.lock'):
-        _require(_read(journal / 'intent.json') == intent, 'Original intent changed before setup acquired its lock.')
+        _require(_read(journal / INTENT_NAME) == intent, 'Original intent changed before setup acquired its lock.')
         _fault('intent_recorded')
+        _check_catalog(catalog, intent)
         _require(not os.path.lexists(root) or (journal / 'prepared.json').is_file(),
                  'An existing runtime has no original preparation receipt.')
         receipt = _prepare_tree(journal, intent, _fault)
