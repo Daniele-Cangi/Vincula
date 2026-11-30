@@ -306,6 +306,34 @@ class LocalSetupTests(unittest.TestCase):
         with closing(sqlite3.connect(database)) as db:
             self.assertIsNone(db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone())
 
+    def test_authorizer_completion_uses_callables_supported_by_python310(self):
+        callbacks = []
+        class CallableAuthorizerConnection(sqlite3.Connection):
+            def set_authorizer(self, callback):
+                # Python 3.10 does not support disabling via None. Enforce that
+                # older public contract even when this test runs on newer Python.
+                if not callable(callback):
+                    raise TypeError('This SQLite connection requires a callable authorizer.')
+                callbacks.append(callback)
+                return super().set_authorizer(callback)
+        connect = sqlite3.connect
+        def compatible_connect(*args, **kwargs):
+            return connect(*args, factory=CallableAuthorizerConnection, **kwargs)
+        database, state_id = self.home / 'compatible.sqlite3', str(uuid4())
+        with patch.object(jobs.sqlite3, 'connect', side_effect=compatible_connect):
+            jobs.initialize_schema(database, state_id=state_id)
+        self.assertEqual(setup._state(database), state_id)
+        failed = self.home / 'compatible-rollback.sqlite3'
+        with patch.object(jobs.sqlite3, 'connect', side_effect=compatible_connect), \
+                patch.object(jobs, 'schema_scripts', return_value=('CREATE TABLE partial(x); COMMIT;',)):
+            with self.assertRaisesRegex(sqlite3.DatabaseError, 'not authorized'):
+                jobs.initialize_schema(failed, state_id=str(uuid4()))
+        with closing(connect(failed)) as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone())
+        self.assertEqual(len(callbacks), 4)
+        self.assertEqual(callbacks[0](sqlite3.SQLITE_TRANSACTION), sqlite3.SQLITE_DENY)
+        self.assertEqual(callbacks[1](sqlite3.SQLITE_TRANSACTION), sqlite3.SQLITE_OK)
+
     def test_catalog_appearing_after_intent_blocks_resume_before_runtime_preparation(self):
         def stop(phase):
             if phase == 'intent_recorded':

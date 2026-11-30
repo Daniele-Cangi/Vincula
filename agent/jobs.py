@@ -193,7 +193,10 @@ def initialize_schema(database, *, state_id=None):
                     for statement in schema_statements():
                         db.execute(statement)
                 finally:
-                    db.set_authorizer(None)
+                    # Disabling with None requires Python 3.11+. This short-lived
+                    # connection may allow our fixed update/commit/rollback only
+                    # after the protected DDL section, including on Python 3.10.
+                    db.set_authorizer(lambda *_details: sqlite3.SQLITE_OK)
                 db.execute("UPDATE resource_identity SET state_id=? WHERE id=1", (state_id,))
                 db.commit()
             finally:
