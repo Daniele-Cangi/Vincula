@@ -125,6 +125,83 @@ class _LocalRuntime:
 LOCAL_RUNTIME = _LocalRuntime()
 
 
+HELPERS = ("vincula_files.py", "vincula_capabilities.py", "plan_journal.py", "wire_framing.py",
+                 "direct_execution.py", "resource_policy.py", "worker_resources.py", "execution_plans.py", "jobs.py",
+                 "transfer_state.py", "transfer_storage.py", "transfer_wire.py", "large_transfer_plans.py", "large_files.py",
+                 "node_registry.py", "large_copy_state.py", "large_copy_runtime.py",
+                 "copy_endpoint_bindings.py", "copy_endpoint_runtime.py", "node_ssh.py",
+                 "copy_io_state.py", "copy_io_exchange.py", "copy_transport.py", "copy_flow.py",
+                 "copy_controller.py", "copy_io_worker.py", "copy_runtime_api.py")
+
+
+def schema_scripts():
+    """The one shared schema source for legacy initialization and fresh setup."""
+    return ("""
+            CREATE TABLE IF NOT EXISTS policy(mode TEXT NOT NULL);
+            INSERT INTO policy SELECT 'ask' WHERE NOT EXISTS (SELECT 1 FROM policy);
+            CREATE TABLE IF NOT EXISTS programs(name TEXT PRIMARY KEY, argv TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS jobs(
+                id TEXT PRIMARY KEY, program TEXT NOT NULL, argv TEXT NOT NULL,
+                state TEXT NOT NULL, exit_code INTEGER, created REAL NOT NULL, finished REAL
+            );
+            CREATE TABLE IF NOT EXISTS batches(
+                id TEXT PRIMARY KEY, request TEXT NOT NULL, plan TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS worker_environment(
+                id INTEGER PRIMARY KEY CHECK (id=1), path TEXT NOT NULL, pathext TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS shell_sessions(
+                id TEXT PRIMARY KEY, created REAL NOT NULL, closed REAL
+            );
+            CREATE TABLE IF NOT EXISTS shell_entries(
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, job_id TEXT NOT NULL UNIQUE
+            );
+            CREATE INDEX IF NOT EXISTS shell_history ON shell_entries(session_id,sequence);
+        """,
+        files.SCHEMA, capabilities.SCHEMA, plan_journal.SCHEMA, direct_execution.SCHEMA, resource_policy.SCHEMA, WORKER_SCHEMA, transfer_state.SCHEMA, large_files.SCHEMA, FILE_STOP_SCHEMA, large_copy_state.SCHEMA, copy_endpoint_bindings.SCHEMA, copy_io_state.SCHEMA)
+
+
+def initialize_schema(database, *, state_id=None):
+    """Initialize schema; an explicit UUID selects atomic, empty-DB-only setup."""
+    if state_id is not None and (type(state_id) is not str or str(UUID(state_id)) != state_id):
+        raise ValueError("Use a canonical fresh runtime state UUID.")
+    with closing(sqlite3.connect(database)) as db:
+        if state_id is not None:
+            if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                raise ValueError("Atomic fresh initialization requires an empty database.")
+            try:
+                db.executescript("BEGIN IMMEDIATE;\n" + "\n".join(schema_scripts()))
+                db.execute("UPDATE resource_identity SET state_id=? WHERE id=1", (state_id,))
+                db.commit()
+            finally:
+                if db.in_transaction:
+                    db.rollback()
+        else:
+            for script in schema_scripts():
+                db.executescript(script)
+        # Preserve the legacy initializer's cancellation semantics. Fresh setup
+        # calls this only on an empty, unpublished database, never on resume.
+        with db:
+            db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE state IN ('pending','queued') "
+                       "AND argv='[]' AND id NOT IN (SELECT id FROM capability_jobs)", (time.time(),))
+
+
+def publish_helpers(root):
+    """Legacy helper publication; fresh setup uses no-replace verified copies."""
+    for name in HELPERS:
+        source = Path(__file__).resolve().with_name(name)
+        installed = root / name
+        if source == installed:
+            continue
+        stage = root / (uuid4().hex + ".tmp")
+        try:
+            shutil.copyfile(source, stage)
+            stage.replace(installed)
+        finally:
+            stage.unlink(missing_ok=True)
+
+
+
 def initialize():
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     if WINDOWS:
@@ -147,62 +224,8 @@ def initialize():
         security.SetNamedSecurityInfo(str(ROOT), security.SE_FILE_OBJECT,
                                       security.DACL_SECURITY_INFORMATION | security.PROTECTED_DACL_SECURITY_INFORMATION,
                                       None, None, acl, None)
-    with closing(sqlite3.connect(DATABASE)) as db:
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS policy(mode TEXT NOT NULL);
-            INSERT INTO policy SELECT 'ask' WHERE NOT EXISTS (SELECT 1 FROM policy);
-            CREATE TABLE IF NOT EXISTS programs(name TEXT PRIMARY KEY, argv TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS jobs(
-                id TEXT PRIMARY KEY, program TEXT NOT NULL, argv TEXT NOT NULL,
-                state TEXT NOT NULL, exit_code INTEGER, created REAL NOT NULL, finished REAL
-            );
-            CREATE TABLE IF NOT EXISTS batches(
-                id TEXT PRIMARY KEY, request TEXT NOT NULL, plan TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS worker_environment(
-                id INTEGER PRIMARY KEY CHECK (id=1), path TEXT NOT NULL, pathext TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS shell_sessions(
-                id TEXT PRIMARY KEY, created REAL NOT NULL, closed REAL
-            );
-            CREATE TABLE IF NOT EXISTS shell_entries(
-                sequence INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, job_id TEXT NOT NULL UNIQUE
-            );
-            CREATE INDEX IF NOT EXISTS shell_history ON shell_entries(session_id,sequence);
-        """)
-        db.executescript(files.SCHEMA)
-        db.executescript(capabilities.SCHEMA)
-        db.executescript(plan_journal.SCHEMA)
-        db.executescript(direct_execution.SCHEMA)
-        db.executescript(resource_policy.SCHEMA)
-        db.executescript(WORKER_SCHEMA)
-        db.executescript(transfer_state.SCHEMA)
-        db.executescript(large_files.SCHEMA)
-        db.executescript(FILE_STOP_SCHEMA)
-        db.executescript(large_copy_state.SCHEMA)
-        db.executescript(copy_endpoint_bindings.SCHEMA)
-        db.executescript(copy_io_state.SCHEMA)
-        # Older specialized jobs have no fixed argv or manifest the current worker can launch.
-        with db:
-            db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE state IN ('pending','queued') "
-                       "AND argv='[]' AND id NOT IN (SELECT id FROM capability_jobs)", (time.time(),))
-    for name in ("vincula_files.py", "vincula_capabilities.py", "plan_journal.py", "wire_framing.py",
-                 "direct_execution.py", "resource_policy.py", "worker_resources.py", "execution_plans.py", "jobs.py",
-                 "transfer_state.py", "transfer_storage.py", "transfer_wire.py", "large_transfer_plans.py", "large_files.py",
-                 "node_registry.py", "large_copy_state.py", "large_copy_runtime.py",
-                 "copy_endpoint_bindings.py", "copy_endpoint_runtime.py", "node_ssh.py",
-                 "copy_io_state.py", "copy_io_exchange.py", "copy_transport.py", "copy_flow.py",
-                 "copy_controller.py", "copy_io_worker.py", "copy_runtime_api.py"):
-        source = Path(__file__).resolve().with_name(name)
-        installed = ROOT / name
-        if source == installed:
-            continue
-        stage = ROOT / (uuid4().hex + ".tmp")
-        try:
-            shutil.copyfile(source, stage)
-            stage.replace(installed)
-        finally:
-            stage.unlink(missing_ok=True)
+    initialize_schema(DATABASE)
+    publish_helpers(ROOT)
 
 
 @contextmanager

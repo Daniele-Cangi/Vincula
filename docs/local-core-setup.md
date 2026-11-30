@@ -1,0 +1,81 @@
+# Preparare un nuovo runtime Core locale
+
+`agent/local_setup.py` riunisce la preparazione del database, dei 27 helper,
+del catalogo locale e dei permessi del proprietario. Il software genera e
+conserva gli UUID: non richiede all'agente di scegliere indirizzi, chiavi o
+identificativi. La scelta iniziale è `ask` oppure `full`.
+
+Questo incremento prepara lo stato locale. L'avvio del worker, il servizio OS
+e la connessione SSH autenticata restano fasi distinte: `ready` rimane `false`.
+Non è ancora il flusso completo di associazione automatica di un nuovo PC.
+
+## Una scelta del proprietario
+
+Dalla radice di un rilascio fidato, usando il suo ambiente Python:
+
+```sh
+python -I -B agent/local_setup.py --profile full
+```
+
+Su Windows usare l'interprete dell'ambiente che contiene le dipendenze Core,
+incluso pywin32. Non servono una sessione grafica o le password degli altri PC.
+
+| Profilo | Esecuzione nativa | Approvazione dei lavori |
+| --- | --- | --- |
+| `ask` | Abilitata | Richiesta esatta approvata dal proprietario prima dell'avvio |
+| `full` | Abilitata | Preautorizzata entro i permessi OS dell'account |
+
+La scelta riguarda questa nuova installazione. Il comando non cambia il
+profilo di runtime preesistenti e non registra preventivamente i programmi.
+
+I percorsi standard derivano dal contesto locale:
+
+| Sistema | Stato dei lavori | Catalogo predefinito |
+| --- | --- | --- |
+| Linux | `~/.local/share/vincula-jobs` | `${XDG_CONFIG_HOME:-$HOME/.config}/vincula/nodes.json` |
+| Windows | `%LOCALAPPDATA%\Vincula-Jobs` | `%LOCALAPPDATA%\Vincula\nodes.json` |
+
+Il catalogo rispetta l'override locale `VINCULA_NODE_REGISTRY` già esistente.
+`--state-root`, `--catalog` e `--label` sono opzioni per l'installatore o
+l'operatore; non sono informazioni che ogni agente deve reinserire.
+
+Le opzioni file esistenti rimangono esplicite: `--grant ALIAS DIRECTORY`,
+`--write-grant ALIAS DIRECTORY`, `--file-access`, `--copy-metadata` e
+`--endpoint-binding`. Senza questi opt-in il setup non li abilita.
+Si applicano le stesse [regole del proprietario](node-owner-access.md).
+
+## Risultato e ripresa
+
+Il comando restituisce JSON. Un risultato `configured` certifica lo stato
+locale preparato, con `helpers_prepared: 27`; non certifica un worker attivo,
+un servizio installato o un collegamento remoto.
+
+`operation_id`, `node_id` e `state_id` vengono conservati nello stesso intento.
+I byte delle sorgenti e le identità dei file sono verificati; i riferimenti
+nativi Windows vengono registrati come stringhe decimali senza arrotondamento.
+
+Una ripetizione corrispondente osserva le fasi già completate:
+
+- conserva database, UUID, helper e catalogo confermati;
+- riprende la preparazione senza richiamare indiscriminatamente `jobs.py init`;
+- riconcilia la configurazione già applicata senza ripetere i setter;
+- conserva i lavori estranei, anche dopo la perdita della conferma;
+- segnala un conflitto per stato misto o modificato, senza ripristini impliciti.
+
+Root o catalogo preesistenti senza l'intento originale vengono rifiutati.
+Questo comando prepara un'installazione nuova: non è il percorso di
+aggiornamento dei tre PC già configurati. Non arresta i loro worker o agenti.
+
+## Dal runtime preparato al nodo utilizzabile
+
+Il passo successivo dell'installatore dovrà comporre il
+[servizio Linux](core-service.md), l'eventuale
+[identità del controller](controller-identity.md) e le
+[connessioni del catalogo](node-enrollment.md), poi verificare un lavoro reale.
+Un nodo solo ricevente non necessita di un'identità SSH in uscita.
+
+Il [bridge Discovery](discovery-core-bridge.md) osserva associazioni e
+collegamenti: non installa questo runtime né deduce credenziali o endpoint
+dalla sola presenza. Discovery e Mobile non vengono modificati.
+L'installazione pubblica del worker Windows senza login e l'onboarding
+completo rimangono nel [piano multinodo](piano-infrastruttura-multinodo.md).
