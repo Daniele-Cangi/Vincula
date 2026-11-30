@@ -1,19 +1,35 @@
 # Vincula
 
-**Distributed execution infrastructure for AI agents and personal computing environments.**
+**A shared operational environment for people, AI agents and distributed computing.**
 
-Vincula connects multiple Windows and Linux computers into a shared operational environment. An AI agent can discover enrolled nodes, inspect their resources and available tools, run authorized programs, move files, distribute independent workloads, and recover results after a disconnection.
+Vincula connects multiple Windows and Linux computers into a shared operational environment. People can share input devices, clipboard and files across their computers; AI agents can discover enrolled nodes, inspect their resources and available tools, execute native programs, move data, distribute independent workloads and recover results after a disconnection. The aim is to remove repeated infrastructure setup and context switching, so an authorized agent can use the available machines without being told how to connect for every new project.
 
 Vincula is not an AI model or an agent framework. It provides an execution and coordination layer through the Model Context Protocol (MCP), while the connected agent decides how to approach its task. Codex has been used in real-machine acceptance tests; other MCP-compatible clients can integrate through the same interface, subject to their own client compatibility and approval policies.
 
-The project consists of two complementary components:
+This repository contains two complementary components:
 
 | Component | Purpose |
 | --- | --- |
 | **Vincula Core** | Node discovery, authenticated remote execution, persistent jobs, distributed batches, reusable capabilities, file access and recovery. |
-| **Vincula Desktop** | Remote desktop, machine status, file transfers, shared mouse, keyboard and clipboard. The existing two-computer workflow is separate from the multi-node desktop backend under development. |
+| **Vincula Desktop** | Remote desktop, machine status, file transfers, shared mouse, keyboard and clipboard. Managed three-node input and clipboard sharing has been installed and physically qualified with Windows as the primary. |
 
-**Current validation:** three physical computers running Ubuntu, Windows and Kali Linux. On November 29, 2026, two native three-node plans changed input files and partitions without registering new programs; fresh clients recovered the original results from Kali and the Windows worker. See the [installed-runtime plan report](docs/collaudo-piani-nativi-installati.md) for the 11 test jobs, exact evidence and limits.
+## Project status — 30 November 2026
+
+The latest documented installed Core uses 27 runtime helpers and exposes 39 MCP tools through fresh client sessions on three physical computers (Ubuntu, Windows and Kali Linux). The stable source baseline includes the CPU benchmark and destination-owner setup APIs. Existing open clients and installed helpers do not necessarily include every subsequent source change.
+
+| Milestone | Documented status |
+| --- | --- |
+| Native execution and resource-aware plans | Installed on all three PCs; native Python/PowerShell, plan recovery across origins and exact results verified. [Runtime rollout](docs/collaudo-core27-installato.md) · [Native plans](docs/collaudo-piani-nativi-installati.md) |
+| Managed desktop group | Merged and deployed; three physical screens with Windows primary, six clipboard directions confirmed by the operator. [PR #26](https://github.com/Daniele-Cangi/Vincula/pull/26) · [Desktop qualification](docs/desktop-multinode-implementation.md) |
+| Large-file transfers | Six physical directions completed with 67,109,121 bytes per file and independently verified destination hashes. [Transfer acceptance](docs/collaudo-file-sei-direzioni.md) |
+| Transfer recovery | Stop from Windows and explicit resume from Kali using the original transfer identity; already verified blocks were not recopied. [Stop and resume](docs/collaudo-stop-windows-ripresa-kali.md) |
+| Node setup | Shared origin setup in CLI/desktop and destination-owner access plan/apply merged; a complete one-step bootstrap is still missing. [PR #36](https://github.com/Daniele-Cangi/Vincula/pull/36) · [Owner access](docs/node-owner-access.md) |
+| Distributed CPU | Correct results in physical two-node and three-node runs; local parallel and distributed baselines are compared below. [Latest benchmark](docs/collaudo-benchmark-nativo.md) |
+| Discovery integration | Optional read-only bridge adds a fortieth source-level tool through a versioned public contract. Targeted Linux and native Windows qualification pass after the earlier failures were corrected; see [PR #43](https://github.com/Daniele-Cangi/Vincula/pull/43) and the [bridge contract](docs/discovery-core-bridge.md). Deployment to existing installations and automatic provisioning remain separate. |
+
+The current product direction is **Professional first**: make the shared infrastructure easy to adopt for individuals, developers and small teams, with one initial choice of Ask or Full for authorized resources. Enterprise administration is a future extension, not an implemented edition. Discovery and Mobile are separate companion research projects for simplified enrollment, network intelligence and additional device capabilities; they are not yet part of a unified Core installation.
+
+The target experience is **install → associate → authorize → use**: a newly added computer should become usable by authorized agents without repeated SSH, credential, runtime or project-specific configuration.
 
 ## Architecture
 
@@ -67,13 +83,13 @@ The next product milestone is one flow for professionals and small teams: add a 
 
 An agent receives a request to analyze a dataset using the available computers. It discovers nodes, checks the relevant tools and capabilities, chooses the inputs and workload partitions, submits the jobs and collects their results. Vincula provides the execution and transport mechanisms; workload decomposition and semantic interpretation remain the responsibility of the agent or application.
 
-Jobs and plans have stable identifiers. Repeating the same request with the same identifier retrieves or resumes the existing submission rather than blindly creating a new one. Replicated plan manifests allow a different origin to recover existing jobs in read-only mode. This is not automatic coordinator failover or a global exactly-once guarantee.
+Jobs and plans have stable identifiers. Repeating the same request with the same identifier retrieves or resumes the existing submission rather than blindly creating a new one. Replicated manifests allow a different origin to recover existing jobs; native plans also support explicit idempotent submission recovery against the original authority and history. This is not automatic coordinator failover or a global exactly-once guarantee.
 
 ### Access model and security boundary
 
 Use Vincula only on systems you own or are authorized to administer.
 
-The destination operator chooses the local access policy:
+The destination operator chooses the local access policy. The Professional design favors an initial explicit delegation rather than repeating approval for each already authorized operation:
 
 - **Ask:** new jobs require approval on the destination; native process approval is tied to the exact request manifest.
 - **Full:** authorized jobs can run without individual confirmation.
@@ -81,7 +97,7 @@ The destination operator chooses the local access policy:
 
 Full access with native execution enabled grants substantial control within the worker account's normal OS permissions. It is **not an OS sandbox**, does not automatically elevate privileges, and does not enforce structured file-root grants against arbitrary native programs. Client-side AI approval policies still apply independently.
 
-SSH authentication uses operator-configured routes and verified host keys. Linux controllers can use a dedicated system-managed identity so that the AI client need not handle private keys or interactive passphrases. Private keys are not included in node invitations.
+SSH authentication uses operator-configured routes and verified host keys. Linux controllers can use a dedicated system-managed identity so that the AI client need not handle private keys or interactive passphrases. Private keys are not included in node invitations. Persistent local job history records requests, execution state, output and exit codes. This is operational traceability, not a complete per-user enterprise audit; Full is a deliberate delegation of the worker account's authority.
 
 See [native process execution](docs/native-process-mcp.md), [controller identity](docs/controller-identity.md) and [runtime recovery](docs/recupero-runtime.md) for guarantees and limitations.
 
@@ -91,10 +107,10 @@ See [native process execution](docs/native-process-mcp.md), [controller identity
 | --- | --- | --- |
 | Ubuntu Linux | Controller and worker tested; managed controller identity and Linux service available | Windows Dock (GTK 3) |
 | Windows | Controller and worker tested in the normal user context | Linux Dock (WinForms) |
-| Kali Linux | Controller and worker tested; receiving service verified after reboot and local disk unlock | No dedicated Kali desktop client qualified |
+| Kali Linux | Controller and worker tested; receiving service verified after reboot and local disk unlock | Qualified participant in the managed desktop group; no separate Kali desktop application qualification |
 | macOS | Not currently supported | Not currently supported |
 
-The Windows headless controller is not yet qualified. Kali's new controller identity has been tested without the personal SSH agent or graphical environment variables, but has not yet been revalidated after a fresh reboot. The earlier receiver boot test remains a separate result.
+The installed Windows worker still uses an Interactive/Limited scheduled task; the headless Windows controller is not yet qualified. Ubuntu's installed worker uses a user service. Kali's receiving service was tested after reboot and disk unlock; its newer outgoing identity has not been revalidated after a fresh reboot. These results do not imply unattended startup of every role on every platform.
 
 ### Three-node execution matrix
 
@@ -106,16 +122,33 @@ The November 26 rollout used actual MCP sessions and executed a new program from
 | Windows | Pass | Pass | Pass |
 | Kali | Pass | Pass | Pass |
 
-Windows passed in an Interactive/Limited user task; the earlier nested-SSH execution attempt timed out. The updated GUI launchers were deployed, but already-open windows were deliberately left running. This is not evidence of a fully qualified multi-node desktop.
+Windows passed in an Interactive/Limited user task; the earlier nested-SSH execution attempt timed out. The later November 29 rollout verified the 39-tool installed runtime and native execution on all three PCs. Two native plans recovered their original results from fresh clients on Kali and the actual Windows worker. The nested-SSH timeout remains a separately documented limitation.
 
 - [November 26 rollout report](docs/collaudo-rollout-core.md) and [structured test receipts](docs/collaudi/2026-11-26-rollout-core.json).
 - [Headless Kali receiver test](docs/collaudo-core-headless.md): real Windows Codex executed a new program after a Kali reboot and local encrypted-disk unlock, without a graphical user login; Ubuntu recovered the same job.
 - [Distributed recovery test](docs/collaudo-recupero-triade.md): batch and capability recovery across three physical machines in isolated QA profiles, preserving original identifiers and pending approvals. Origin unavailability was emulated in this test.
-- [Functional CI](https://github.com/Daniele-Cangi/Vincula/actions): Windows and Ubuntu, Python 3.10 and 3.14, runtime tests, MCP smoke tests and desktop source/build checks.
+- [Installed Core27 rollout](docs/collaudo-core27-installato.md) and [native plan acceptance](docs/collaudo-piani-nativi-installati.md).
+- [Six-direction large-file acceptance](docs/collaudo-file-sei-direzioni.md): 402,654,726 logical payload bytes in total, verified hashes, publication and cleanup. An initial Windows lock-permission failure required explicit owner-local recovery; the source fix is separate from deployment.
+- [Cross-origin Stop and resume](docs/collaudo-stop-windows-ripresa-kali.md): application-level epoch fencing and explicit recovery, not proof of immediate cessation of network traffic or autonomous crash recovery.
+- [Functional CI](https://github.com/Daniele-Cangi/Vincula/actions): Windows and Ubuntu, Python 3.10 and 3.14, runtime tests, MCP smoke tests and desktop source/build checks. [Last validated main baseline](https://github.com/Daniele-Cangi/Vincula/actions/runs/46316290356).
 
-### Distributed computing benchmark
+### Distributed computing benchmarks
 
-The November 22 benchmark split an identical Python CPU workload across three physical computers. Twelve cases (three repetitions per mode) produced the same canonical result.
+Early [two-node Ubuntu/Windows validation](docs/calcolo-distribuito.md) demonstrated simultaneous execution of independent parts and correctness against a local result. The public report does not provide a reproducible timing comparison for that early Ethernet trial.
+
+The November 29 [native CPU benchmark](docs/collaudo-benchmark-nativo.md) compares serial Ubuntu, three parallel processes on Ubuntu and independent parts on Ubuntu, Windows and Kali, with identical inputs prepositioned on the nodes. All nine measured cases match the independent oracle.
+
+| Execution mode | Median execution total |
+| --- | ---: |
+| Ubuntu serial | 20.127 s |
+| Ubuntu local parallel | 10.157 s |
+| Three-node distributed | 11.142 s |
+
+Distributed execution was **1.81× faster than serial execution** in this scenario. The distributed run took 9.70% longer than local parallel execution. No dataset transfer was measured in these cases. See the [reproduction protocol](docs/benchmark-native-tre-nodi.md) and [structured results](docs/collaudi/2026-11-29-native-cpu-benchmark.json).
+
+#### Earlier cold-data benchmark — 22 November
+
+The earlier benchmark split an identical Python CPU workload across three physical computers, including the transfer of remote inputs. Twelve cases (three repetitions per mode) produced the same canonical result.
 
 | Execution mode | Median compute time | Median end-to-end time |
 | --- | ---: | ---: |
@@ -124,16 +157,9 @@ The November 22 benchmark split an identical Python CPU workload across three ph
 | X260 / Kali | 20.427 s | 41.490 s |
 | Three-node distributed | 8.799 s | 24.637 s |
 
-Distributed computing reduced the critical compute time, but with inputs initially on Ubuntu it was slower overall than local Ubuntu execution because of transfer and coordination overhead. This is a fixed-partition CPU benchmark, not evidence of pooled RAM/VRAM, general GPU acceleration or universal speedup.
+Distributed computing reduced the critical compute time from 11.144 s on the fastest serial node to 8.799 s. With inputs initially on Ubuntu, the distributed end-to-end time was nevertheless longer than local Ubuntu execution. The earlier and newer tests show why workload partitioning, data locality, network and coordination costs matter. Neither proves universal speedup, shared RAM/VRAM or GPU acceleration. The goal is to select the most useful available resources, including workloads that need different operating systems or hardware, rather than distribute every task.
 
 [Benchmark methodology, raw records and reproducible workload](docs/benchmark-cpu-tre-nodi.md).
-
-The [November 29 native benchmark](docs/collaudo-benchmark-nativo.md) adds a local
-parallel baseline and prepositioned inputs: median serial 20.127 s, local
-parallel 10.157 s, distributed 11.142 s. Distributed beats serial here but takes
-9.70% longer than local parallel. This is a separate scenario from the earlier
-benchmark with data transfers. The [reproduction protocol](docs/benchmark-native-tre-nodi.md)
-preserves all nine samples and the same CPU workload.
 
 ## Getting started with Core
 
@@ -164,7 +190,7 @@ The [installed three-node runtime report](docs/collaudo-core27-installato.md) re
 
 ## Vincula Desktop
 
-The original two-computer desktop workflow remains available independently of Core.
+The original two-computer desktop workflow and the managed multi-node input-sharing group remain independent of Core execution.
 
 | Application | Runs on | Source | Guide |
 | --- | --- | --- | --- |
@@ -173,7 +199,7 @@ The original two-computer desktop workflow remains available independently of Co
 
 The applications expose remote status, transfers, script execution, remote desktop and input sharing. Both also include node catalog, invitation and verification interfaces. Importing an invitation registers a node; the separate authenticated check does not by itself establish running-worker or desktop readiness.
 
-The multi-node desktop backend is in development; the existing two-computer desktop workflow and the tested three-node Core execution network are different capabilities.
+The managed desktop backend was merged in [PR #26](https://github.com/Daniele-Cangi/Vincula/pull/26) and deployed across Ubuntu, Windows and Kali. The operator confirmed mouse, keyboard and all six clipboard directions in the Windows-primary layout. A separate desktop SFTP transfer of 1 GiB completed with a matching hash while input sharing was stopped. A dedicated Kali desktop application, arbitrary primary layouts and broader graphical-session qualification remain separate. [Multi-node desktop implementation and evidence](docs/desktop-multinode-implementation.md).
 
 <a id="appunti-condivisi"></a>
 
@@ -224,13 +250,17 @@ Copy-Item 'outputs/Linux Dock/linux-dock-icon.png' $dest
 
 ## Roadmap and known limitations
 
-The [multi-node infrastructure plan](docs/piano-infrastruttura-multinodo.md) tracks remaining work, including:
+The [multi-node infrastructure plan](docs/piano-infrastruttura-multinodo.md) tracks remaining work. The next priorities follow the Professional product goal of minimizing repeated operator setup:
 
-- Complete automated node enrollment and initial authorization; migrate remaining legacy routes to the explicit node verification flow.
-- Qualify a Windows headless controller and revalidate Kali's managed controller after a fresh boot.
-- Complete multi-node desktop transport, TLS trust, provisioning, graphical consent and real-engine integration ([desktop backend](docs/desktop-backend.md)).
-- Improve resource-aware scheduling, concurrency and large-file transfers.
-- Extend workload and failure testing, including the limits of cross-origin recovery.
+- Complete the optional Discovery bridge, then integrate authenticated pairing, endpoint changes, revocation and provisioning into Core. The present bridge draft is not an execution route or a finished installer.
+- Unify installation, owner authorization and runtime/transport configuration; make newly enrolled nodes available to authorized agents without manually repeating the origin-specific catalog setup.
+- Extend native execution with interactive PTY/ConPTY and incremental input. Existing native jobs are noninteractive and catalog sessions are not a universal terminal.
+- Qualify login-independent Windows and Ubuntu operation and revalidate Kali's managed controller after a fresh boot.
+- Consolidate the deployed desktop group, installation, layout support and graphical consent ([desktop backend](docs/desktop-backend.md)).
+- Qualify autonomous large-file copies on the installed physical network, explicit recovery and runtime updates; improve data-aware scheduling and real heterogeneous CPU/GPU/NPU workload testing.
+- Qualify additional MCP clients and integrate the separate Android/mobile runtime and its capability interface. Do not infer GPU/NPU availability or speedup from CPU tests.
+
+The main product acceptance test is to add an unprepared fourth computer, associate and authorize it once, then let an agent in a new project discover and execute a real task on it. Repeat from another authorized origin and after an endpoint change. These are future acceptance criteria, not a completed test.
 
 Vincula does not currently provide an integrated LLM, pooled hardware memory, transparent distributed GPU training, automatic coordinator election or a globally consistent execution guarantee. A connected agent can build higher-level workflows on top of the infrastructure.
 
@@ -251,12 +281,12 @@ Most detailed setup and validation guides are currently written in Italian; this
 | Area | Guide |
 | --- | --- |
 | MCP setup | [Discovery and status](docs/agent-mcp.md) |
-| Node configuration | [Registry](docs/registro-nodi.md) · [Enrollment](docs/node-enrollment.md) |
+| Node configuration | [Registry](docs/registro-nodi.md) · [Enrollment](docs/node-enrollment.md) · [Destination-owner access](docs/node-owner-access.md) |
 | Workloads | [Jobs](docs/lavori-mcp.md) · [Native processes](docs/native-process-mcp.md) · [Sessions](docs/sessioni-mcp.md) |
-| Data and capabilities | [Files](docs/file-mcp.md) · [Capabilities](docs/capacita-mcp.md) · [Batches](docs/calcolo-distribuito.md) |
+| Data and capabilities | [Files](docs/file-mcp.md) · [Large-file protocol](docs/large-file-protocol.md) · [Autonomous copy runtime](docs/core-copy-runtime.md) · [Capabilities](docs/capacita-mcp.md) · [Batches](docs/calcolo-distribuito.md) · [Resource-aware scheduling](docs/resource-scheduling.md) |
 | Reliability | [Runtime recovery](docs/recupero-runtime.md) · [Core service](docs/core-service.md) · [Controller identity](docs/controller-identity.md) |
 | Desktop | [Catalog](docs/catalogo-gui.md) · [Coordinator](docs/desktop-coordinator.md) · [Backend](docs/desktop-backend.md) |
-| Project status | [Roadmap](docs/piano-infrastruttura-multinodo.md) · [Rollout](docs/collaudo-rollout-core.md) · [CPU benchmark](docs/benchmark-cpu-tre-nodi.md) |
+| Project status | [Roadmap](docs/piano-infrastruttura-multinodo.md) · [Core27 rollout](docs/collaudo-core27-installato.md) · [Native plans](docs/collaudo-piani-nativi-installati.md) · [File directions](docs/collaudo-file-sei-direzioni.md) · [Native CPU benchmark](docs/collaudo-benchmark-nativo.md) · [Earlier cold-data CPU benchmark](docs/benchmark-cpu-tre-nodi.md) |
 
 <a id="componenti-esterni"></a>
 
@@ -264,7 +294,7 @@ Most detailed setup and validation guides are currently written in Italian; this
 
 Deskflow, Barrier, TigerVNC, TightVNC, x11vnc, OpenSSH and x2vnc are installed separately. The [x2vnc patch](outputs/Windows%20Dock/x2vnc-no-clipboard.patch) applies to x2vnc 1.7.2. The [included GPL text](outputs/Windows%20Dock/x2vnc-COPYING.txt) comes from the x2vnc distribution. The [GNOME 50 clipboard patch](outputs/Windows%20Dock/deskflow-gnome50-clipboard.patch) applies to Deskflow 1.27.0 under Deskflow's license.
 
-The [managed multi-node desktop engine](third_party/deskflow/README.md) is under development; see its [implementation status and remaining validation](docs/desktop-multinode-implementation.md). The managed patch already includes the GNOME 50 clipboard changes and must not be applied twice. Existing installations have not yet been switched to this engine.
+The [managed multi-node desktop engine](third_party/deskflow/README.md) has been merged and deployed on the three test computers; see [implementation status and remaining validation](docs/desktop-multinode-implementation.md). The managed patch already includes the GNOME 50 clipboard changes and must not be applied twice. Deployment and qualification of further environments remain separate.
 
 <a id="licenza"></a>
 
