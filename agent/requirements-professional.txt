@@ -1,0 +1,2 @@
+# Optional local pairing window. Tk is supplied by the Python environment.
+qrcode==8.2
