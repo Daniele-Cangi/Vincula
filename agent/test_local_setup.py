@@ -352,7 +352,7 @@ class LocalSetupTests(unittest.TestCase):
         for index, name in enumerate((jobs.HELPERS[0], 'prepared.json', 'nodes.json')):
             with self.subTest(artifact=name):
                 case = self.home / ('publication-' + str(index))
-                case.mkdir(mode=0o700)
+                setup.STORE._directory(case, create=True, private=True)
                 root, catalog = case / 'runtime', case / 'catalog/nodes.json'
                 journal = case / '.runtime.local-setup'
                 published = []
