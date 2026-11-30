@@ -348,7 +348,8 @@ class DiscoveryBridgeTests(unittest.TestCase):
                 self.assertEqual(maximum, bridge.MAX_OUTPUT)
                 report.seek(0)
                 report.write(json.dumps(dict(cleaned=True, code=7, timed_out=False, overflow=False,
-                                            capture_error=None, output=base64.b64encode(b'old').decode())).encode())
+                                            capture_error=None, error_diagnostic=None,
+                                            output=base64.b64encode(b'old').decode())).encode())
                 report.truncate()
                 original.returncode = 0
                 original.poll.return_value = 0
@@ -375,6 +376,10 @@ class DiscoveryBridgeTests(unittest.TestCase):
         if isinstance(failure.exception, local.LocalCaptureError):
             self.assertEqual(failure.exception.kind, 'launch_error')
             self.assertIsNone(failure.exception.exit_code)
+            self.assertEqual(failure.exception.diagnostic['exception_type'], 'FileNotFoundError')
+            self.assertEqual(failure.exception.diagnostic['errno'], 2)
+            self.assertNotIn(missing, str(failure.exception))
+            self.assertNotIn(missing, json.dumps(failure.exception.diagnostic))
         self.assertFalse(local._uncertain.is_set())
         self.assertEqual(bridge._run_cli([sys.executable, '-I', '-B', '-c', 'print("ready",end="")'], timeout=3),
                          b'ready')
@@ -398,7 +403,43 @@ class DiscoveryBridgeTests(unittest.TestCase):
         self.assertTrue(receipt['cleaned'])
         self.assertEqual(receipt['code'], 0)
         self.assertEqual(receipt['capture_error'], 'capture_error')
+        self.assertEqual(receipt['error_diagnostic']['phase'], 'output')
+        self.assertEqual(receipt['error_diagnostic']['exception_type'], 'OSError')
+        self.assertNotIn('fabricated read failure', json.dumps(receipt))
         self.assertTrue(stream.closed)
+
+    def test_windows_job_uses_a_unique_nonempty_name_accepted_by_pywin32(self):
+        names, groups = [], []
+        def create(attributes, name):
+            self.assertIsNone(attributes)
+            self.assertIsInstance(name, str)
+            self.assertTrue(name.startswith('Vincula-LocalCLI-'))
+            self.assertEqual(len(UUID(name.removeprefix('Vincula-LocalCLI-')).hex), 32)
+            names.append(name)
+            group = Mock()
+            groups.append(group)
+            return group
+        api = SimpleNamespace(CreateJobObject=Mock(side_effect=create),
+                              QueryInformationJobObject=Mock(side_effect=lambda *_: {'BasicLimitInformation': {'LimitFlags': 0}}),
+                              SetInformationJobObject=Mock(), JobObjectExtendedLimitInformation=9,
+                              JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE=0x2000)
+        with patch.dict(sys.modules, {'win32job': api}):
+            self.assertIs(bridge.local_process._windows_job(), groups[0])
+            self.assertIs(bridge.local_process._windows_job(), groups[1])
+        self.assertNotEqual(names[0], names[1])
+        self.assertEqual(api.SetInformationJobObject.call_count, 2)
+        for group in groups:
+            group.Close.assert_not_called()
+
+    def test_typed_diagnostic_keeps_os_codes_without_exception_message_or_path(self):
+        error = OSError(13, 'secret command arguments', '/private/operator/credential')
+        error.winerror = 5
+        value = bridge.local_process._error_diagnostic(error, 'launch')
+        self.assertEqual(value, dict(phase='launch', exception_module='builtins',
+                                     exception_type='PermissionError', errno=13, winerror=5))
+        self.assertTrue(bridge.local_process._valid_diagnostic(value))
+        self.assertNotIn('secret', json.dumps(value))
+        self.assertNotIn('credential', json.dumps(value))
 
     def test_actual_python_stdout_json_survives_nonfatal_stderr_warning(self):
         script = ('import sys; '

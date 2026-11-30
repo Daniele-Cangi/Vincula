@@ -20,6 +20,7 @@ import sys
 from tempfile import TemporaryFile
 from threading import Event, Lock, Thread
 import time
+from uuid import uuid4
 
 CLEANUP_SECONDS = 3.0
 _uncertain = Event()
@@ -34,9 +35,29 @@ class CleanupUnconfirmed(RuntimeError):
 class LocalCaptureError(OSError):
     """The local operation failed after its process-tree cleanup was confirmed."""
 
-    def __init__(self, kind, exit_code):
+    def __init__(self, kind, exit_code, diagnostic=None):
         super().__init__('Local CLI ' + kind + '; cleanup confirmed.')
         self.kind, self.exit_code = kind, exit_code
+        self.diagnostic = diagnostic
+
+
+def _error_diagnostic(error, phase):
+    """Keep typed OS evidence internally, excluding messages, paths and argv."""
+    return {'phase': phase, 'exception_module': type(error).__module__[:128],
+            'exception_type': type(error).__name__[:128],
+            'errno': error.errno if type(getattr(error, 'errno', None)) is int else None,
+            'winerror': error.winerror if type(getattr(error, 'winerror', None)) is int else None}
+
+
+def _valid_diagnostic(value):
+    if value is None:
+        return True
+    if not isinstance(value, dict) or set(value) != {'phase', 'exception_module', 'exception_type', 'errno', 'winerror'}:
+        return False
+    text = (value['exception_module'], value['exception_type'])
+    return (value['phase'] in ('containment', 'launch', 'capture', 'output')
+            and all(isinstance(item, str) and 1 <= len(item) <= 128 and item.isprintable() for item in text)
+            and all(value[key] is None or type(value[key]) is int for key in ('errno', 'winerror')))
 
 
 def _windows_parent():
@@ -50,11 +71,12 @@ def _read_receipt(process, result, maximum):
     result.seek(0)
     receipt = json.loads(result.read(maximum * 2 + 4096))
     if (process.returncode or not isinstance(receipt, dict)
-            or set(receipt) != {'cleaned', 'code', 'timed_out', 'overflow', 'output', 'capture_error'}
+            or set(receipt) != {'cleaned', 'code', 'timed_out', 'overflow', 'output', 'capture_error', 'error_diagnostic'}
             or receipt['cleaned'] is not True
             or receipt['code'] is not None and type(receipt['code']) is not int
             or receipt['capture_error'] not in (None, 'launch_error', 'capture_error')
             or receipt['code'] is None and receipt['capture_error'] is None
+            or not _valid_diagnostic(receipt['error_diagnostic'])
             or type(receipt['timed_out']) is not bool or type(receipt['overflow']) is not bool
             or not isinstance(receipt['output'], str)):
         raise ValueError('Missing clean guardian receipt.')
@@ -132,7 +154,7 @@ def _capture(command, *, timeout, max_output):
     if receipt['timed_out']:
         raise subprocess.TimeoutExpired(command, timeout)
     if receipt['capture_error'] is not None:
-        raise LocalCaptureError(receipt['capture_error'], receipt['code'])
+        raise LocalCaptureError(receipt['capture_error'], receipt['code'], receipt['error_diagnostic'])
     if receipt['overflow'] or len(output) > max_output:
         raise ValueError('Local CLI output exceeds its bound.')
     if receipt['code']:
@@ -176,7 +198,7 @@ def _linux_cleanup(process, deadline):
 
 def _windows_job():
     import win32job
-    group = win32job.CreateJobObject(None, None)
+    group = win32job.CreateJobObject(None, 'Vincula-LocalCLI-' + uuid4().hex)
     try:
         limits = win32job.QueryInformationJobObject(group, win32job.JobObjectExtendedLimitInformation)
         limits['BasicLimitInformation']['LimitFlags'] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -279,6 +301,7 @@ def _guardian(parent):
     specification = json.load(sys.stdin)
     group, process, reader = None, None, None
     reader_started, timed_out, capture_error = False, False, None
+    diagnostic, phase = None, 'containment'
     output = bytearray()
     errors = []
     try:
@@ -287,21 +310,25 @@ def _guardian(parent):
         if stopped.is_set():
             raise OSError('Local CLI parent exited before launch.')
         group = _windows_job() if sys.platform == 'win32' else None
+        phase = 'launch'
         process = _start_provider(specification['argv'], group)
+        phase = 'capture'
         reader = Thread(target=_read_output, name='local-cli-output',
                         args=(process, specification['maximum'], output, overflow, errors))
         reader.start()
         reader_started = True
         timed_out = _observe(process, stopped, overflow,
                              time.monotonic() + specification['timeout'], parent)
-    except Exception:
+    except Exception as error:
         capture_error = 'launch_error' if process is None else 'capture_error'
+        diagnostic = _error_diagnostic(error, phase)
     finally:
         _finish_capture(group, process, reader, reader_started)
     if errors:
         capture_error = 'capture_error'
+        diagnostic = _error_diagnostic(errors[0], 'output')
     return {'cleaned': True, 'code': process.returncode if process is not None else None,
-            'timed_out': timed_out, 'capture_error': capture_error,
+            'timed_out': timed_out, 'capture_error': capture_error, 'error_diagnostic': diagnostic,
             'overflow': overflow.is_set(), 'output': base64.b64encode(output).decode('ascii')}
 
 
