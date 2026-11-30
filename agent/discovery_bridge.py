@@ -169,7 +169,7 @@ def _backup(source, target, deadline):
     info = transfer_storage._safe(source.lstat())
     if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_DATABASE:
         raise ValueError('Discovery database is not a bounded regular file.')
-    with closing(sqlite3.connect(source.as_uri() + '?mode=ro', timeout=.05)) as original:
+    with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True, timeout=.05)) as original:
         original.execute('PRAGMA query_only=ON')
         original.execute('BEGIN')
         page_size = original.execute('PRAGMA page_size').fetchone()[0]

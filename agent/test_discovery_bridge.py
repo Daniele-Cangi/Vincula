@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -192,6 +193,37 @@ class DiscoveryBridgeTests(unittest.TestCase):
             self.assertEqual(result['status'], 'available')
             self.assertIsNone(result['discovery_package_version'])
             self.assertEqual(live.execute('SELECT COUNT(*) FROM original').fetchone()[0], 2)
+
+    def test_backup_uses_readonly_uri_for_literal_escaped_path(self):
+        original = self.create_database().rename(self.state / 'peers # % é.sqlite3')
+        before = original.read_bytes()
+        target = self.root / 'snapshot.sqlite3'
+        connect = sqlite3.connect
+        source_uri = original.as_uri() + '?mode=ro'
+        opened = []
+
+        def verify_connection(database, *args, **kwargs):
+            connection = connect(database, *args, **kwargs)
+            if database == source_uri:
+                try:
+                    # Check the open mode before query_only can hide a writable
+                    # connection. URI interpretation must not depend on the
+                    # platform SQLite build's default configuration.
+                    self.assertIs(kwargs.get('uri'), True)
+                    with self.assertRaises(sqlite3.OperationalError):
+                        connection.execute('CREATE TABLE forbidden (value TEXT)')
+                    opened.append(database)
+                except BaseException:
+                    connection.close()
+                    raise
+            return connection
+
+        with patch.object(bridge.sqlite3, 'connect', side_effect=verify_connection):
+            bridge._backup(original, target, time.monotonic() + 3)
+        self.assertEqual(opened, [source_uri])
+        self.assertEqual(original.read_bytes(), before)
+        with closing(connect(target)) as snapshot:
+            self.assertEqual(snapshot.execute('SELECT value FROM original').fetchall(), [('unchanged',)])
 
     def test_absence_or_failure_is_isolated_and_missing_state_is_not_created(self):
         missing = self.root / 'never-created'
