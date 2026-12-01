@@ -18,6 +18,31 @@ import tempfile
 OBJECT_ID = re.compile(r'[0-9a-f]{40}')
 
 
+def git_executable(repository):
+    """Use explicit PATH directories, never Windows' implicit CWD lookup.
+
+    PATH outside the selected source repository is operator configuration;
+    programs placed in the repository cannot become the release reader.
+    """
+    repository = Path(repository).resolve(strict=True)
+    current = Path.cwd().resolve()
+    name = 'git.exe' if os.name == 'nt' else 'git'
+    for entry in os.get_exec_path():
+        directory = Path(entry)
+        if not directory.is_absolute():
+            continue
+        candidate = directory / name
+        try:
+            actual = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if actual.parent == current or actual.is_relative_to(repository):
+            continue
+        if actual.is_file() and os.access(actual, os.X_OK):
+            return actual
+    raise FileNotFoundError('Git is unavailable in an absolute PATH directory outside the source repository/current directory.')
+
+
 def git(repository, operation, value):
     repository = Path(repository).resolve(strict=True)
     if not repository.is_dir():
@@ -36,6 +61,7 @@ def git(repository, operation, value):
             argv = ['git', '-C', str(repository), 'cat-file', 'blob', value]
     else:
         raise ValueError('Unsupported release-builder Git operation.')
+    argv[0] = str(git_executable(repository))
     environment = dict(os.environ, GIT_NO_REPLACE_OBJECTS='1')
     return subprocess.check_output(argv, stderr=subprocess.PIPE, env=environment)
 

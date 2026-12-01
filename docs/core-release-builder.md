@@ -5,6 +5,12 @@ del working tree, test o link simbolici. Copia i moduli Core, i requisiti Python
 e le licenze; verifica gli hash e pubblica una nuova directory senza sostituire
 una destinazione esistente.
 
+Git viene risolto a un percorso assoluto dalle directory assolute del PATH
+dell'operatore, escludendo la directory corrente e il repository sorgente.
+Un `git`/`git.exe` inserito nel repository o una voce relativa del PATH non
+diventano il programma che legge gli oggetti. Il PATH esterno resta una scelta
+dell'operatore: il builder non autentica un'installazione Git compromessa.
+
 ```bash
 python3 -B tools/build_core_release.py --revision COMMIT --destination /percorso/nuova-release
 ```

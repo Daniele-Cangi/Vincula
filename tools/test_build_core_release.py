@@ -3,12 +3,13 @@
 
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from build_core_release import build, git
+from build_core_release import build, git, git_executable
 from unittest.mock import patch
 
 
@@ -61,6 +62,28 @@ class CoreReleaseTests(unittest.TestCase):
                 with self.subTest(operation=operation, value=value):
                     with self.assertRaises(ValueError):
                         git(self.repo, operation, value)
+            execute.assert_not_called()
+
+    def test_source_repository_executable_and_relative_path_are_not_used(self):
+        trusted = git_executable(self.repo)
+        unsafe = self.repo / 'bin'
+        unsafe.mkdir()
+        fake = unsafe / ('git.exe' if os.name == 'nt' else 'git')
+        fake.write_bytes(b'not the installed Git executable')
+        fake.chmod(0o755)
+        search = os.pathsep.join((str(unsafe), '.', '', str(trusted.parent)))
+        with patch.dict(os.environ, {'PATH': search}), patch('build_core_release.Path.cwd', return_value=unsafe):
+            self.assertEqual(self.commit, git(self.repo, 'resolve', 'HEAD').decode().strip())
+            self.assertEqual(trusted, git_executable(self.repo))
+
+    def test_repository_only_path_never_launches_an_executable(self):
+        fake = self.repo / ('git.exe' if os.name == 'nt' else 'git')
+        fake.write_bytes(b'not Git')
+        fake.chmod(0o755)
+        with patch.dict(os.environ, {'PATH': str(self.repo)}), \
+                patch('build_core_release.subprocess.check_output') as execute:
+            with self.assertRaises(FileNotFoundError):
+                git(self.repo, 'resolve', 'HEAD')
             execute.assert_not_called()
 
     def test_local_git_replacements_cannot_change_release_bytes(self):
