@@ -51,12 +51,13 @@ def git(repository, operation, value):
         if not isinstance(value, str) or not value or not value.isprintable() or value.startswith('-'):
             raise ValueError('Select a Git revision, not a command option.')
         argv = ['git', '-C', str(repository), 'rev-parse', '--verify', '--end-of-options', value + '^{commit}']
-    elif operation in ('tree', 'blob'):
+    elif operation in ('tree', 'professional-tree', 'blob'):
         if not isinstance(value, str) or OBJECT_ID.fullmatch(value) is None:
             raise ValueError('Git object identifiers must be complete SHA-1 hex strings.')
-        if operation == 'tree':
-            argv = ['git', '-C', str(repository), 'ls-tree', '-rz', '--full-tree', value,
-                    '--', 'agent', 'LICENSE', 'LICENSES']
+        if operation in ('tree', 'professional-tree'):
+            paths = ['agent', 'LICENSE', 'LICENSES'] if operation == 'tree' else [
+                'outputs', 'tools/professional_mobile_bundle.py', 'docs/professional-mobile-package.md']
+            argv = ['git', '-C', str(repository), 'ls-tree', '-rz', '--full-tree', value, '--', *paths]
         else:
             argv = ['git', '-C', str(repository), 'cat-file', 'blob', value]
     else:
@@ -73,19 +74,23 @@ def selected_entry(name):
         path.name.startswith('requirements') and path.suffix == '.txt')
 
 
-def release_entries(repository, commit):
-    listing = git(repository, 'tree', commit)
+def regular_entries(listing, selected=lambda name: True):
     entries = []
     for row in filter(None, listing.split(b'\0')):
         metadata, raw_name = row.split(b'\t', 1)
         mode, kind, object_id = metadata.decode('ascii').split()
         name = raw_name.decode('utf-8')
-        if not selected_entry(name):
+        if not selected(name):
             continue
         path = Path(name)
         if kind != 'blob' or mode not in ('100644', '100755') or '..' in path.parts or path.is_absolute():
             raise ValueError('Core release contains a nonregular or unsafe entry.')
         entries.append((name, object_id))
+    return entries
+
+
+def release_entries(repository, commit):
+    entries = regular_entries(git(repository, 'tree', commit), selected_entry)
     if not any(name == 'agent/jobs.py' for name, _ in entries):
         raise ValueError('The selected revision has no Core runtime.')
     return entries
