@@ -18,6 +18,13 @@ nell'ambiente Python indicato con `--discovery-python`. Il percorso
   riguarda l'autorizzazione. L'installazione richiede la procedura
   Core e il consenso del proprietario.
 
+Prima di richiedere l'autorizzazione, il Core verifica anche ciascun file
+elencato in `files` nel manifest, usando il suo `sha256`. Rifiuta percorsi
+non canonici, link, reparse point e chiavi JSON duplicate. Un manifest valido
+con un payload modificato non arriva alla chiamata Discovery. Il controllo
+non installa né avvia il contenuto: l'installatore dovrà verificare nuovamente
+la copia preparata prima della pubblicazione, usando solo i file elencati.
+
 ## Collaudo isolato
 
 Dalla radice del Core, usando il Python in cui Discovery è installato:

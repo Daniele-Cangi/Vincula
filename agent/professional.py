@@ -60,19 +60,92 @@ def envelope(data, contract):
     return data
 
 
+MANIFEST_NAME = "_release-manifest.json"
+RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+                  *(f"LPT{i}" for i in range(1, 10))}
+
+
+def _manifest_bytes(root):
+    path = root / MANIFEST_NAME
+    before = path.lstat()
+    require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
+            and not getattr(before, "st_file_attributes", 0) & 0x400,
+            "The release manifest must be a regular file.")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as source:
+        require(os.path.samestat(before, os.fstat(source.fileno())), "The release manifest changed while being opened.")
+        data = source.read(MAX_MANIFEST + 1)
+    require(len(data) <= MAX_MANIFEST, "The release manifest exceeds the supported size.")
+    return data
+
+
 def manifest_digest(release_directory):
     selected = Path(release_directory).resolve(strict=True)
     require(selected.is_dir(), "Select the approved release directory.")
-    path = selected / "_release-manifest.json"
+    return sha256(_manifest_bytes(selected)).hexdigest()
+
+
+def _unique_manifest_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "Duplicate release manifest key.")
+        result[key] = value
+    return result
+
+
+def _release_parts(name):
+    require(isinstance(name, str) and name and name.isprintable()
+            and not any(char in name for char in r'\:<>"|?*'), "Noncanonical release file path.")
+    parts = name.split("/")
+    require(all(part not in ("", ".", "..") and part[-1] not in (".", " ")
+                and part.split(".")[0].upper() not in RESERVED_NAMES for part in parts)
+            and name.casefold() != MANIFEST_NAME.casefold(), "Noncanonical release file path.")
+    return parts
+
+
+def _verify_release_file(root, parts, digest):
+    path = root
+    for part in parts:
+        path = path / part
+        info = path.lstat()
+        require(not stat.S_ISLNK(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400,
+                "Release file paths cannot contain links or reparse points.")
     before = path.lstat()
-    require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1, "The release manifest must be a regular file.")
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1, "Release payload must be a regular unlinked file.")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(fd, "rb") as source:
         opened = os.fstat(source.fileno())
-        require(os.path.samestat(before, opened), "The release manifest changed while being opened.")
-        data = source.read(MAX_MANIFEST + 1)
-        require(len(data) <= MAX_MANIFEST, "The release manifest exceeds the supported size.")
-    return sha256(data).hexdigest()
+        require(os.path.samestat(before, opened) and stat.S_ISREG(opened.st_mode) and opened.st_nlink == 1,
+                "Release payload changed while opening.")
+        hasher = sha256()
+        while chunk := source.read(1024 * 1024):
+            hasher.update(chunk)
+        after = os.fstat(source.fileno())
+    require((opened.st_size, opened.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
+            and os.path.samestat(after, path.lstat()) and hasher.hexdigest() == digest,
+            "Release payload does not match the approved manifest.")
+
+
+def verify_runtime_artifact(release_directory, approved_digest):
+    """Observe payload integrity; an installer must reverify its staged copy."""
+    root = Path(release_directory).resolve(strict=True)
+    raw = _manifest_bytes(root)
+    require(sha256(raw).hexdigest() == approved_digest, "Runtime manifest does not match the approved hash.")
+    manifest = json.loads(raw, object_pairs_hook=_unique_manifest_keys)
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    require(isinstance(files, dict) and 0 < len(files) <= 10000, "A bounded nonempty release file manifest is required.")
+    seen = set()
+    for name, entry in files.items():
+        parts = _release_parts(name)
+        require(name.casefold() not in seen, "Release file paths must not alias by case.")
+        seen.add(name.casefold())
+        digest = entry.get("sha256") if isinstance(entry, dict) else None
+        require(isinstance(digest, str) and DIGEST.fullmatch(digest), "Release file SHA-256 is required.")
+        _verify_release_file(root, parts, digest)
+    require(manifest_digest(root) == approved_digest, "Runtime manifest changed during verification.")
+    return {"artifact_sha256": approved_digest, "verified_files": len(files)}
 
 
 class Discovery:
@@ -184,8 +257,7 @@ class Discovery:
         require(isinstance(approved_digest, str) and DIGEST.fullmatch(approved_digest),
                 "An independently approved SHA-256 is required.")
         require(isinstance(release, str) and RELEASE.fullmatch(release), "Use a canonical release version.")
-        require(manifest_digest(release_directory) == approved_digest,
-                "Runtime manifest does not match the approved hash.")
+        verify_runtime_artifact(release_directory, approved_digest)
         node = self.node(node_id)
         require(node["node"]["authorization"] == "associated", "The Discovery node is revoked.")
         options = {"node": node_id, "audience": "professional", "release": release, "sha256": approved_digest}
