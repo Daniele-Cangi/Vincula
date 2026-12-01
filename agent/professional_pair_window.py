@@ -30,6 +30,7 @@ def show(discovery):
     executor = ThreadPoolExecutor(max_workers=1)
     active = True
     complete = False
+    associated = None
 
     def dispatch(action, callback):
         future = executor.submit(discovery.pairing, action, session)
@@ -61,7 +62,7 @@ def show(discovery):
             dispatch("status", show_state)
 
     def show_state(result):
-        nonlocal complete
+        nonlocal complete, associated
         state = result["state"]
         if state in ("waiting", "awaiting_proof"):
             status.configure(text="Inquadra il codice con il dispositivo."
@@ -69,6 +70,8 @@ def show(discovery):
             root.after(1000, poll)
             return
         complete = True
+        if state == "associated":
+            associated = result["node_id"]
         qr.delete("all")
         message = {"associated": "Dispositivo associato.", "expired": "Codice scaduto.",
                    "cancelled": "Associazione annullata.", "revoked": "Dispositivo revocato."}
@@ -108,3 +111,4 @@ def show(discovery):
         root.mainloop()
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
+    return associated
