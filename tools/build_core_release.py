@@ -15,7 +15,8 @@ import tempfile
 
 
 def git(repository, *args):
-    return subprocess.check_output(['git', '-C', str(repository), *args], stderr=subprocess.PIPE)
+    environment = dict(os.environ, GIT_NO_REPLACE_OBJECTS='1')
+    return subprocess.check_output(['git', '-C', str(repository), *args], stderr=subprocess.PIPE, env=environment)
 
 
 def build(repository, revision, destination):

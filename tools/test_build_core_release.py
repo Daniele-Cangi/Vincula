@@ -51,6 +51,15 @@ class CoreReleaseTests(unittest.TestCase):
             build(self.repo, self.commit, destination)
         self.assertEqual(b'keep', (destination / 'sentinel').read_bytes())
 
+    def test_local_git_replacements_cannot_change_release_bytes(self):
+        original = self.git('rev-parse', 'HEAD:agent/jobs.py').decode().strip()
+        replacement = subprocess.check_output(['git', '-C', str(self.repo), 'hash-object', '-w', '--stdin'],
+                                              input=b'local replacement bytes').decode().strip()
+        self.git('replace', original, replacement)
+        destination = self.root / 'release'
+        build(self.repo, self.commit, destination)
+        self.assertEqual(b'committed runtime\n', (destination / 'agent/jobs.py').read_bytes())
+
     def test_selected_symlink_is_rejected_without_publication(self):
         try:
             (self.repo / 'agent/linked.py').symlink_to('jobs.py')
