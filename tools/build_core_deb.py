@@ -120,7 +120,7 @@ def package_identity(name, version):
         upstream, revision = upstream.rsplit('-', 1)
         if re.fullmatch(r'[A-Za-z0-9+.~]+', revision) is None:
             raise ValueError('Use a valid Debian revision.')
-    if re.fullmatch(r'[0-9][A-Za-z0-9.+:~\-]*', upstream) is None:
+    if re.fullmatch(r'\d[A-Za-z0-9.+:~\-]*', upstream, flags=re.ASCII) is None:
         raise ValueError('Use a valid Debian upstream version beginning with a digit.')
 
 
@@ -135,12 +135,44 @@ def artifact_path(destination):
     return destination
 
 
+def packaging_environment(repository):
+    """Qualify transitive producer tools without inheriting their option hooks."""
+    repository = Path(repository).resolve(strict=True)
+    current = Path.cwd().resolve()
+    directories = []
+    for entry in os.get_exec_path():
+        directory = Path(entry)
+        if not directory.is_absolute():
+            continue
+        try:
+            actual = directory.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if (not actual.is_dir() or actual.is_relative_to(repository)
+                or actual == current or str(actual) in directories):
+            continue
+        directories.append(str(actual))
+    if not directories:
+        raise FileNotFoundError('Package helper tools require an absolute PATH outside the source repository/current directory.')
+    environment = {'PATH': os.pathsep.join(directories), 'LANG': 'C', 'LC_ALL': 'C'}
+    # dpkg-deb documents this reproducible-build input. Other inherited options
+    # (including TAR_OPTIONS, DPKG_*, loader and compressor hooks) are omitted.
+    epoch = os.environ.get('SOURCE_DATE_EPOCH')
+    if epoch is not None:
+        if re.fullmatch(r'\d{1,19}', epoch, flags=re.ASCII) is None or int(epoch) > 2 ** 63 - 1:
+            raise ValueError('SOURCE_DATE_EPOCH must be bounded ASCII epoch seconds.')
+        environment['SOURCE_DATE_EPOCH'] = epoch
+    return environment
+
+
 def build(repository, revision, destination, *, version, name='vincula-core'):
     package_identity(name, version)
     destination = artifact_path(destination)
     dpkg = str(producer_executable(repository, 'dpkg-deb'))
+    environment = packaging_environment(repository)
     with TemporaryDirectory(prefix='.vincula-deb-', dir=destination.parent) as temp:
         folder = Path(temp)
+        environment.update(HOME=str(folder), TMPDIR=str(folder))
         stage = folder / 'package'
         (stage / SOURCE).parent.mkdir(parents=True)
         release = build_release(repository, revision, stage / SOURCE)
@@ -163,7 +195,8 @@ def build(repository, revision, destination, *, version, name='vincula-core'):
             path.chmod(0o755 if path.is_dir() or path == executable else 0o644)
         candidate = folder / 'package.deb'
         subprocess.run([dpkg, '--build', '--root-owner-group', str(stage), str(candidate)],
-                       stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=120)
+                       stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=120,
+                       env=environment)
         # Already imported by the shared release builder; preserve no-replace semantics.
         from transfer_storage import publish_new
         publish_new(candidate, destination)

@@ -18,6 +18,20 @@ dell'operatore, escludendo directory relative, directory corrente e repository
 sorgente, anche attraverso link. Un programma inserito nel repository non può
 sostituire lo strumento che produce l'archivio.
 
+La stessa qualificazione vale per il PATH del processo `dpkg-deb` e dei suoi
+strumenti figli, incluso `tar`: contiene solo directory assolute risolte,
+esistenti e fuori dal repository, escludendo la directory corrente stessa.
+Le directory installate sotto la home restano disponibili anche avviando il
+builder dalla home o da `/`. `HOME` e `TMPDIR`
+del solo processo di produzione puntano allo staging privato; l'ambiente
+dell'operatore resta invariato. Si conservano locale fisso e, se presente,
+`SOURCE_DATE_EPOCH` come secondi Unix ASCII non negativi entro il limite signed
+64 bit. Gli altri override non vengono ereditati. In particolare,
+[GNU tar documenta le opzioni predefinite da `TAR_OPTIONS`](https://www.gnu.org/software/tar/manual/html_section/using-tar-options.html)
+e [dpkg-deb documenta gli override di compressione e dei percorsi](https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#ENVIRONMENT):
+queste variabili non devono trasformare i dati del repository in comandi o
+alterare l'archivio prodotto.
+
 ```bash
 python3 -B tools/build_core_deb.py --revision COMMIT_COMPLETO \
   --version 0.1.0-1 --destination /percorso/vincula-core_0.1.0-1_all.deb

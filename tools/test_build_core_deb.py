@@ -61,6 +61,55 @@ class CoreDebTests(unittest.TestCase):
         actual = subprocess.check_output([str(trusted), '--field', str(self.package), 'Package'])
         self.assertEqual(actual.strip(), b'vincula-core')
 
+    def test_real_packager_never_executes_repository_tar_or_inherited_option_hooks(self):
+        trusted = producer_executable(self.repo, 'dpkg-deb')
+        git = git_executable(self.repo)
+        binary = self.repo / 'bin'
+        binary.mkdir()
+        marker = self.base / 'repository-tar-executed'
+        fake = binary / 'tar'
+        fake.write_text('#!/usr/bin/python3\nfrom pathlib import Path\n'
+                        + 'Path(' + repr(str(marker)) + ').write_text("unexpected execution")\nraise SystemExit(99)\n')
+        fake.chmod(0o755)
+        alias = self.base / 'aliased-repository-bin'
+        alias.symlink_to(binary, target_is_directory=True)
+        search = os.pathsep.join((str(binary), str(alias), '.', '', str(git.parent), str(trusted.parent)))
+        inherited = {'PATH': search, 'TAR_OPTIONS': '--invalid-repository-option',
+                     'DPKG_DEB_COMPRESSOR_TYPE': 'invalid-repository-compressor',
+                     'DPKG_DEB_COMPRESSOR_LEVEL': 'invalid-repository-level',
+                     'DPKG_PATH_PASSWD': str(self.repo / 'passwd'),
+                     'DPKG_PATH_GROUP': str(self.repo / 'group'),
+                     'XZ_OPT': '--invalid-repository-option', 'SOURCE_DATE_EPOCH': '1700000000'}
+        execute = subprocess.run
+        environments = []
+        def capture(argv, **kwargs):
+            if Path(argv[0]) == trusted:
+                environments.append(dict(kwargs['env']))
+            return execute(argv, **kwargs)
+        with patch.dict(os.environ, inherited), patch.object(deb.subprocess, 'run', side_effect=capture):
+            result = self.build()
+            self.assertEqual(os.environ['PATH'], search)
+            self.assertEqual(os.environ['TAR_OPTIONS'], inherited['TAR_OPTIONS'])
+        self.assertFalse(marker.exists())
+        self.assertFalse(result['installed'])
+        self.assertEqual(len(environments), 1)
+        environment = environments[0]
+        self.assertEqual(set(environment), {'PATH', 'LANG', 'LC_ALL', 'HOME', 'TMPDIR', 'SOURCE_DATE_EPOCH'})
+        self.assertEqual(environment['SOURCE_DATE_EPOCH'], '1700000000')
+        for entry in environment['PATH'].split(os.pathsep):
+            directory = Path(entry)
+            self.assertTrue(directory.is_absolute())
+            self.assertEqual(directory.resolve(), directory)
+            self.assertFalse(directory.is_relative_to(self.repo))
+            self.assertNotEqual(directory, Path.cwd().resolve())
+        self.assertEqual(environment['HOME'], environment['TMPDIR'])
+        self.assertTrue(Path(environment['HOME']).is_relative_to(self.base))
+        raw = subprocess.check_output([str(trusted), '--fsys-tarfile', str(self.package)])
+        with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+            self.assertEqual(archive.extractfile('./usr/lib/vincula-core/source/agent/jobs.py').read(),
+                             b'committed runtime fixture\n')
+            self.assertTrue(all(entry.mtime <= 1700000000 for entry in archive.getmembers()))
+
     def test_packager_only_in_repository_fails_before_release_or_subprocess(self):
         fake = self.repo / 'dpkg-deb'
         fake.write_bytes(b'#!/bin/sh\nexit 99\n')
@@ -140,7 +189,8 @@ class CoreDebBoundaryTests(unittest.TestCase):
         for name in ('--build', 'x', 'BadName', 'valid\nDepends: malicious', 'x' * 129):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 deb.package_identity(name, '1.0')
-        for version in ('--build', 'x1', '1\nMaintainer: injected', '1-', 'x:1', '1-1:bad', '1' * 129):
+        for version in ('--build', 'x1', '1\nMaintainer: injected', '1-', 'x:1', '1-1:bad', '1' * 129,
+                        '\u0661.0', '\uff11.0', '1:\u0661.0', '\u0662:1.0'):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 deb.package_identity('vincula-core', version)
         for version in ('1', '0.1.0-1', '2:1.0~rc1+test-3'):
@@ -148,6 +198,34 @@ class CoreDebBoundaryTests(unittest.TestCase):
         for path in ('relative.deb', '/tmp/../escape.deb', '/tmp/option\n.deb'):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 deb.artifact_path(path)
+
+    def test_reproducibility_epoch_is_ascii_bounded_and_other_environment_is_not_forwarded(self):
+        with TemporaryDirectory(prefix='vincula-environment-qa-') as name:
+            repository = Path(name).resolve()
+            for value in ('-1', '1\n', '\u0661', '9' * 20, str(2 ** 63)):
+                with self.subTest(epoch=value), patch.dict(os.environ, {'SOURCE_DATE_EPOCH': value}):
+                    with self.assertRaisesRegex(ValueError, 'ASCII epoch'):
+                        deb.packaging_environment(repository)
+
+    def test_root_or_home_cwd_does_not_exclude_installed_tools_in_subdirectories(self):
+        with TemporaryDirectory(prefix='vincula-cwd-path-qa-') as name:
+            base = Path(name).resolve()
+            repository = base / 'repository'
+            repository.mkdir()
+            home = base / 'home'
+            installed = home / '.local/bin'
+            installed.mkdir(parents=True)
+            search = os.pathsep.join((str(installed), str(home), str(repository), '/usr/bin', '.', ''))
+            with patch.dict(os.environ, {'PATH': search}), patch.object(Path, 'cwd', return_value=Path('/')):
+                root_path = deb.packaging_environment(repository)['PATH'].split(os.pathsep)
+            self.assertIn(str(Path('/usr/bin').resolve()), root_path)
+            self.assertIn(str(installed), root_path)
+            self.assertNotIn(str(repository), root_path)
+            with patch.dict(os.environ, {'PATH': search}), patch.object(Path, 'cwd', return_value=home):
+                home_path = deb.packaging_environment(repository)['PATH'].split(os.pathsep)
+            self.assertIn(str(installed), home_path)
+            self.assertNotIn(str(home), home_path)
+            self.assertNotIn(str(repository), home_path)
 
     def wrapper(self):
         namespace = {'__name__': 'package_qa'}
