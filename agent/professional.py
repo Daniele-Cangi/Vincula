@@ -75,6 +75,59 @@ def manifest_digest(release_directory):
     return sha256(data).hexdigest()
 
 
+def verify_runtime_artifact(release_directory, approved_digest):
+    """Verify the selected payload before asking Discovery for authorization.
+
+    This is an observation, not an installation receipt. An installer must verify
+    its staged copy again before publishing or executing it.
+    """
+    root = Path(release_directory).resolve(strict=True)
+    require(manifest_digest(root) == approved_digest, "Runtime manifest does not match the approved hash.")
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, "Duplicate release manifest key.")
+            result[key] = value
+        return result
+
+    with (root / "_release-manifest.json").open("rb") as source:
+        raw = source.read(MAX_MANIFEST + 1)
+    require(len(raw) <= MAX_MANIFEST and sha256(raw).hexdigest() == approved_digest,
+            "Runtime manifest changed during verification.")
+    manifest = json.loads(raw, object_pairs_hook=unique)
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    require(isinstance(files, dict) and 0 < len(files) <= 10000, "A bounded nonempty release file manifest is required.")
+    for name, entry in files.items():
+        require(isinstance(name, str) and name and not any(char in name for char in "\\\\:\x00")
+                and all(part not in ("", ".", "..") for part in name.split("/"))
+                and not name.startswith("/") and name != "_release-manifest.json",
+                "Noncanonical release file path.")
+        digest = entry.get("sha256") if isinstance(entry, dict) else None
+        require(isinstance(digest, str) and DIGEST.fullmatch(digest), "Release file SHA-256 is required.")
+        path = root
+        for part in name.split("/"):
+            path = path / part
+            info = path.lstat()
+            require(not stat.S_ISLNK(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400,
+                    "Release file paths cannot contain links or reparse points.")
+        before = path.lstat()
+        require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1, "Release payload must be a regular unlinked file.")
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, "rb") as source:
+            opened = os.fstat(source.fileno())
+            require(os.path.samestat(before, opened), "Release payload changed while opening.")
+            hasher = sha256()
+            while chunk := source.read(1024 * 1024):
+                hasher.update(chunk)
+            after = os.fstat(source.fileno())
+        require((opened.st_size, opened.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
+                and os.path.samestat(after, path.lstat()) and hasher.hexdigest() == digest,
+                "Release payload does not match the approved manifest.")
+    require(manifest_digest(root) == approved_digest, "Runtime manifest changed during verification.")
+    return {"artifact_sha256": approved_digest, "verified_files": len(files)}
+
+
 class Discovery:
     def __init__(self, python, controller_state):
         # A POSIX venv executable can be a symlink. Python must see its original path.
@@ -184,8 +237,7 @@ class Discovery:
         require(isinstance(approved_digest, str) and DIGEST.fullmatch(approved_digest),
                 "An independently approved SHA-256 is required.")
         require(isinstance(release, str) and RELEASE.fullmatch(release), "Use a canonical release version.")
-        require(manifest_digest(release_directory) == approved_digest,
-                "Runtime manifest does not match the approved hash.")
+        verify_runtime_artifact(release_directory, approved_digest)
         node = self.node(node_id)
         require(node["node"]["authorization"] == "associated", "The Discovery node is revoked.")
         options = {"node": node_id, "audience": "professional", "release": release, "sha256": approved_digest}

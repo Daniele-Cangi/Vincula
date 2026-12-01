@@ -8,11 +8,60 @@ from unittest.mock import patch
 from uuid import uuid4
 import sqlite3
 import sys
+import json
+from hashlib import sha256
 
-from professional import CORE, Discovery, update_mirror
+from professional import CORE, Discovery, update_mirror, verify_runtime_artifact
 
 
 class ProfessionalTests(TestCase):
+    def test_payload_is_checked_before_discovery_can_authorize(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / "worker.py"
+            payload.write_bytes(b"original release bytes")
+            manifest = root / "_release-manifest.json"
+            manifest.write_text(json.dumps({"files": {"worker.py": {
+                "sha256": sha256(payload.read_bytes()).hexdigest()}}}))
+            digest = sha256(manifest.read_bytes()).hexdigest()
+            self.assertEqual(1, verify_runtime_artifact(root, digest)["verified_files"])
+            payload.write_bytes(b"changed executable bytes")
+            client = Discovery(sys.executable, root / "controller")
+            with patch.object(client, "call") as request:
+                with self.assertRaisesRegex(ValueError, "payload"):
+                    client.runtime(str(uuid4()), "test", root, digest)
+            request.assert_not_called()
+
+    def test_manifest_paths_and_duplicate_keys_are_rejected(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "_release-manifest.json"
+            for name in ("../outside", "/absolute", "C:/outside", "a\\b", "a//b", "./worker"):
+                with self.subTest(name=name):
+                    manifest.write_text(json.dumps({"files": {name: {"sha256": "0" * 64}}}))
+                    digest = sha256(manifest.read_bytes()).hexdigest()
+                    with self.assertRaisesRegex(ValueError, "Noncanonical"):
+                        verify_runtime_artifact(root, digest)
+            manifest.write_bytes(b'{"files":{},"files":{}}')
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                verify_runtime_artifact(root, sha256(manifest.read_bytes()).hexdigest())
+
+    def test_payload_parent_symlink_is_rejected(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            real = root / "real"
+            real.mkdir()
+            (real / "worker").write_bytes(b"original")
+            try:
+                (root / "linked").symlink_to(real, target_is_directory=True)
+            except OSError:
+                self.skipTest("Creating symlinks is unavailable on this host.")
+            manifest = root / "_release-manifest.json"
+            manifest.write_text(json.dumps({"files": {"linked/worker": {
+                "sha256": sha256(b"original").hexdigest()}}}))
+            with self.assertRaisesRegex(ValueError, "links"):
+                verify_runtime_artifact(root, sha256(manifest.read_bytes()).hexdigest())
+
     def test_replay_cursor_and_refresh_presence_from_snapshot(self):
         with TemporaryDirectory() as directory:
             client = Discovery(sys.executable, Path(directory, "controller"))

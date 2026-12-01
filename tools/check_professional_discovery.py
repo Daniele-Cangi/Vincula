@@ -68,7 +68,10 @@ def trial(python, root):
             assert [event["type"] for event in moved["changes"]] == ["endpoint_changed"]
             assert run(sync)["changes"] == []
             artifact = root / "_release-manifest.json"
-            artifact.write_bytes(b'{"fixture":"release with no executable content"}')
+            payload = root / "fixture.txt"
+            payload.write_bytes(b"release fixture with no executable content")
+            artifact.write_text(json.dumps({"files": {"fixture.txt": {
+                "sha256": sha256(payload.read_bytes()).hexdigest()}}}), encoding="utf-8")
             digest = sha256(artifact.read_bytes()).hexdigest()
             inputs = ["--node", node_id, "--release", "test", "--release-dir", str(artifact.parent),
                       "--approved-sha256", digest]
