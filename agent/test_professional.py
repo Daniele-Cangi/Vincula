@@ -24,7 +24,7 @@ class ProfessionalTests(TestCase):
             manifest.write_text(json.dumps({"files": {"worker.py": {
                 "sha256": sha256(payload.read_bytes()).hexdigest()}}}))
             digest = sha256(manifest.read_bytes()).hexdigest()
-            self.assertEqual(1, verify_runtime_artifact(root, digest)["verified_files"])
+            self.assertEqual(verify_runtime_artifact(root, digest)["verified_files"], 1)
             payload.write_bytes(b"changed executable bytes")
             client = Discovery(sys.executable, root / "controller")
             with patch.object(client, "call") as request:
@@ -36,15 +36,35 @@ class ProfessionalTests(TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             manifest = root / "_release-manifest.json"
-            for name in ("../outside", "/absolute", "C:/outside", "a\\b", "a//b", "./worker"):
+            for name in ("../outside", "/absolute", "C:/outside", "a\\b", "a//b", "./worker",
+                         "worker.", "worker ", "CON", "aux.txt", "a/COM1.py", "a\nb"):
                 with self.subTest(name=name):
                     manifest.write_text(json.dumps({"files": {name: {"sha256": "0" * 64}}}))
                     digest = sha256(manifest.read_bytes()).hexdigest()
                     with self.assertRaisesRegex(ValueError, "Noncanonical"):
                         verify_runtime_artifact(root, digest)
             manifest.write_bytes(b'{"files":{},"files":{}}')
+            digest = sha256(manifest.read_bytes()).hexdigest()
             with self.assertRaisesRegex(ValueError, "Duplicate"):
-                verify_runtime_artifact(root, sha256(manifest.read_bytes()).hexdigest())
+                verify_runtime_artifact(root, digest)
+
+    def test_case_aliases_and_hardlinks_are_rejected(self):
+        import os
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / "worker"
+            payload.write_bytes(b"payload")
+            entry = {"sha256": sha256(payload.read_bytes()).hexdigest()}
+            manifest = root / "_release-manifest.json"
+            manifest.write_text(json.dumps({"files": {"worker": entry, "WORKER": entry}}))
+            digest = sha256(manifest.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "alias"):
+                verify_runtime_artifact(root, digest)
+            os.link(payload, root / "linked")
+            manifest.write_text(json.dumps({"files": {"worker": entry}}))
+            digest = sha256(manifest.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "unlinked"):
+                verify_runtime_artifact(root, digest)
 
     def test_payload_parent_symlink_is_rejected(self):
         with TemporaryDirectory() as directory:
@@ -59,8 +79,9 @@ class ProfessionalTests(TestCase):
             manifest = root / "_release-manifest.json"
             manifest.write_text(json.dumps({"files": {"linked/worker": {
                 "sha256": sha256(b"original").hexdigest()}}}))
+            digest = sha256(manifest.read_bytes()).hexdigest()
             with self.assertRaisesRegex(ValueError, "links"):
-                verify_runtime_artifact(root, sha256(manifest.read_bytes()).hexdigest())
+                verify_runtime_artifact(root, digest)
 
     def test_replay_cursor_and_refresh_presence_from_snapshot(self):
         with TemporaryDirectory() as directory:
