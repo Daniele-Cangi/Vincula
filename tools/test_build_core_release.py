@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: 2026 Daniele Cangi
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+from build_core_release import build
+
+
+class CoreReleaseTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory(prefix='vincula-release-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.repo = self.root / 'repo'
+        self.repo.mkdir()
+        self.git('init', '-q')
+        (self.repo / 'agent').mkdir()
+        (self.repo / 'agent/jobs.py').write_bytes(b'committed runtime\n')
+        (self.repo / 'agent/test_fixture.py').write_bytes(b'not shipped')
+        (self.repo / 'LICENSE').write_bytes(b'license fixture')
+        self.git('add', '.')
+        self.git('-c', 'user.name=Release QA', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', 'fixture')
+        self.commit = self.git('rev-parse', 'HEAD').decode().strip()
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-C', str(self.repo), *args], stderr=subprocess.PIPE)
+
+    def test_build_uses_committed_bytes_and_one_canonical_manifest_pin(self):
+        (self.repo / 'agent/jobs.py').write_bytes(b'uncommitted replacement')
+        destination = self.root / 'release'
+        result = build(self.repo, self.commit, destination)
+        self.assertEqual(self.commit, result['source_commit'])
+        self.assertEqual(b'committed runtime\n', (destination / 'agent/jobs.py').read_bytes())
+        self.assertFalse((destination / 'agent/test_fixture.py').exists())
+        raw = (destination / '_release-manifest.json').read_bytes()
+        self.assertEqual(raw, json.dumps(json.loads(raw), indent=2).encode())
+        self.assertEqual(sha256(raw).hexdigest(), result['artifact_sha256'])
+        self.assertEqual(result['artifact_sha256'], result['service_manifest_sha256'])
+        self.assertFalse(result['installed'])
+
+    def test_existing_destination_is_never_replaced(self):
+        destination = self.root / 'release'
+        destination.mkdir()
+        (destination / 'sentinel').write_bytes(b'keep')
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            build(self.repo, self.commit, destination)
+        self.assertEqual(b'keep', (destination / 'sentinel').read_bytes())
+
+    def test_selected_symlink_is_rejected_without_publication(self):
+        try:
+            (self.repo / 'agent/linked.py').symlink_to('jobs.py')
+        except OSError:
+            self.skipTest('Creating symlinks is unavailable.')
+        self.git('add', 'agent/linked.py')
+        self.git('-c', 'user.name=Release QA', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', 'link')
+        with self.assertRaisesRegex(ValueError, 'nonregular'):
+            build(self.repo, 'HEAD', self.root / 'release')
+        self.assertFalse((self.root / 'release').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
