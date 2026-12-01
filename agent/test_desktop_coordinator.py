@@ -434,6 +434,10 @@ class FaultableHandler(desktop_supervisor.Handler):
 
             def write(self, data):
                 nonlocal dropping
+                delay = getattr(handler.server, "status_reply_delay", 0)
+                if action == "status" and delay:
+                    handler.server.status_reply_delay = 0
+                    Event().wait(delay)  # Test-only latency after the real handler accepts a request.
                 if action == "commit" and handler.server.drop_commit_ack and json.loads(data).get("ok") is True:
                     handler.server.drop_commit_ack = False
                     handler.server.commit_ack_lost.set()
@@ -449,6 +453,10 @@ class FaultableHandler(desktop_supervisor.Handler):
 class LocalIpcCluster:
     """Three authenticated loopback endpoints, with all files below one TEMP root."""
 
+    # These are startup/control tests, not guardian wall-clock expiry tests.
+    # Hosted Windows scheduling must not consume a separate subsecond OS lease.
+    CONTROL_TIMEOUT = 5
+
     def __init__(self, ids):
         self.stack = ExitStack()
         self.root = Path(self.stack.enter_context(TemporaryDirectory(prefix="vincula-coordinator-ipc-")))
@@ -457,7 +465,7 @@ class LocalIpcCluster:
             for node in ids:
                 directory = self.root / node
                 self.stack.enter_context(desktop_supervisor.owner_lock(directory))
-                supervisor = desktop_supervisor.Supervisor(directory, lease_seconds=2.5, guardian_lease=0.7)
+                supervisor = desktop_supervisor.Supervisor(directory, lease_seconds=2.5, guardian_lease=5)
                 self.supervisors[node] = supervisor
                 self.stack.callback(supervisor.close)
                 server = desktop_supervisor.Server(("127.0.0.1", 0), FaultableHandler)
@@ -480,7 +488,8 @@ class LocalIpcCluster:
     async def rpc(self, node, request):
         # The standard local client reads the private token on its destination.
         # No token, pin or endpoint secret is passed to the coordinator.
-        return await asyncio.to_thread(desktop_supervisor.request, self.directories[node], request)
+        return await asyncio.to_thread(desktop_supervisor.request, self.directories[node], request,
+                                       timeout=self.CONTROL_TIMEOUT)
 
     async def transport(self, node, request):
         self.calls.append((node, deepcopy(request)))
@@ -538,7 +547,8 @@ class RealSupervisorTests(unittest.IsolatedAsyncioTestCase):
         self.cluster = LocalIpcCluster(self.ids)
         self.addAsyncCleanup(self.close_cluster)
         self.controller = coordinator.DesktopCoordinator(self.registry, self.revisions, self.commands,
-                                                         self.cluster.transport, timeout=1, clock=self.clock)
+                                                         self.cluster.transport, timeout=self.cluster.CONTROL_TIMEOUT,
+                                                         clock=self.clock)
 
     async def close_cluster(self):
         self.clock.resume()
@@ -551,19 +561,96 @@ class RealSupervisorTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.02)
         self.fail("The isolated IPC session did not reach its expected terminal state.")
 
+    def startup_diagnostics(self, report, phase):
+        observed = {}
+        for node, supervisor in self.cluster.supervisors.items():
+            if not supervisor.lock.acquire(timeout=0.2):
+                observed[node] = {"status": "Local supervisor lock remained busy."}
+                continue
+            try:
+                observed[node] = {"status": supervisor.status(),
+                                  "component_errors": [str(job.get("error"))[:1000] for job in supervisor.jobs]}
+            finally:
+                supervisor.lock.release()
+            logs = {}
+            for path in self.cluster.directories[node].glob("*/synthetic/guardian.log"):
+                with path.open("rb") as stream:
+                    stream.seek(0, 2)
+                    stream.seek(max(0, stream.tell() - 2048))
+                    logs[path.name] = stream.read(2048).decode("utf-8", errors="replace")
+            observed[node]["guardian_logs"] = logs
+        # Do not dump endpoint/specification files or heartbeat tokens.
+        return json.dumps({"phase": phase, "coordinator": report, "supervisors": observed}, ensure_ascii=True)
+
+    def assert_startup_live(self, report, phase):
+        if report["state"] == "failed":
+            self.fail("Original IPC startup failure: " + self.startup_diagnostics(report, phase))
+        self.assertFalse(report["ready"], "Actual supervisors always report desktop_ready=False here.")
+
     async def start_running(self):
         report = await self.controller.start()
-        self.assertFalse(report["ready"], "Actual supervisors always report desktop_ready=False here.")
-        for _ in range(200):
-            report = await self.controller.status()
-            self.assertFalse(report["ready"])
-            if all(record["status"]["state"] == "running" for record in report["nodes"].values()):
-                break
-            await self.controller.heartbeat()
+        self.assert_startup_live(report, "start")
+        deadline = monotonic() + 10
+        while not all(record["status"]["state"] == "running" for record in report["nodes"].values()):
+            if monotonic() >= deadline:
+                self.fail("IPC startup did not complete: " + self.startup_diagnostics(report, "running"))
             await asyncio.sleep(0.02)
+            report = await self.controller.status()
+            self.assert_startup_live(report, "status")
+            # The shared clock is frozen. A startup heartbeat cannot extend its
+            # lease, and would add unrelated real control/ACL work to readiness.
         self.assertTrue(all(supervisor.status()["state"] == "running" for supervisor in self.cluster.supervisors.values()))
         self.assertEqual([request["action"] for _, request in self.cluster.calls[:3]], ["prepare"] * 3)
         self.assertTrue(all("token" not in request for _, request in self.cluster.calls))
+
+    async def test_fixture_startup_allows_slow_control_without_changing_expiry_or_renewing(self):
+        # Delay an actual TCP status reply beyond the old 1s RPC budget.
+        self.cluster.servers[self.ids[0]].status_reply_delay = 1.1
+        delayed = []
+        class DelayedFirstHeartbeat:
+            def __init__(self, stream):
+                self.stream, self.sent = stream, False
+
+            def sendto(self, *args):
+                if not self.sent:
+                    self.sent = True
+                    started = monotonic()
+                    # The guardian is already running and its OS clock is real.
+                    # Exceed the previous 0.7s lease before the first datagram.
+                    Event().wait(1.1)
+                    delayed.append(monotonic() - started)
+                return self.stream.sendto(*args)
+
+            def close(self):
+                self.stream.close()
+
+        for supervisor in self.cluster.supervisors.values():
+            supervisor.heartbeat_socket = DelayedFirstHeartbeat(supervisor.heartbeat_socket)
+        await self.start_running()
+        self.assertEqual(self.clock(), 100)
+        self.assertEqual(len(delayed), 3)
+        self.assertTrue(all(seconds >= 1 for seconds in delayed))
+        self.assertEqual(self.cluster.servers[self.ids[0]].status_reply_delay, 0)
+        self.assertTrue(all(supervisor.status()["lease_remaining"] == 2.5 for supervisor in self.cluster.supervisors.values()))
+        self.assertTrue(all(job["process"].poll() is None and not job["finished"]
+                            for supervisor in self.cluster.supervisors.values() for job in supervisor.jobs),
+                        "Every original guardian must survive the delayed first heartbeat.")
+        self.assertFalse(any(request["action"] == "heartbeat" for _, request in self.cluster.calls))
+        await self.finish_stop()
+
+    async def test_fixture_reports_original_start_failure_without_attempting_heartbeat_resume(self):
+        transport = self.controller.transport
+        rejected = self.ids[0]
+        async def rejected_control(node, request):
+            if node == rejected and request["action"] == "prepare":
+                return {"ok": False, "error": "deliberate original prepare rejection"}
+            return await transport(node, request)
+        self.controller.transport = rejected_control
+        with self.assertRaisesRegex(AssertionError, "deliberate original prepare rejection") as failure:
+            await self.start_running()
+        self.assertIn('"phase": "prepare"', str(failure.exception))
+        self.assertIn('"supervisors"', str(failure.exception))
+        self.assertFalse(any(request["action"] == "heartbeat" for _, request in self.cluster.calls))
 
     async def finish_stop(self):
         await self.controller.stop()
