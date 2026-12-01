@@ -1,0 +1,211 @@
+# SPDX-FileCopyrightText: 2026 Daniele Cangi
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Build and inspect real disposable Debian artifacts; never install a package."""
+
+from contextlib import redirect_stderr
+from hashlib import sha256
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import build_core_deb as deb
+from build_core_release import git_executable, producer_executable
+
+
+@unittest.skipUnless(shutil.which('dpkg-deb') and sys.platform == 'linux', 'Debian packaging tools require Linux')
+class CoreDebTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory(prefix='vincula-deb-qa-')
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.repo = self.base / 'repository'
+        self.repo.mkdir()
+        self.git('init', '-q')
+        (self.repo / 'agent').mkdir()
+        (self.repo / 'agent/jobs.py').write_bytes(b'committed runtime fixture\n')
+        (self.repo / 'agent/linux_install.py').write_bytes(b'operator module fixture\n')
+        (self.repo / 'agent/test_fixture.py').write_bytes(b'not shipped')
+        (self.repo / 'LICENSE').write_bytes(b'license fixture\n')
+        self.git('add', '.')
+        self.git('-c', 'user.name=Package QA', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', 'fixture')
+        self.commit = self.git('rev-parse', 'HEAD').decode().strip()
+        self.package = self.base / 'vincula-core_1.2.3-1_all.deb'
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-C', str(self.repo), *args], stderr=subprocess.PIPE)
+
+    def build(self, **changes):
+        return deb.build(self.repo, self.commit, self.package, version='1.2.3-1', **changes)
+
+    def test_repository_packager_cannot_replace_the_installed_tool(self):
+        trusted = producer_executable(self.repo, 'dpkg-deb')
+        git = git_executable(self.repo)
+        fake = self.repo / 'dpkg-deb'
+        fake.write_bytes(b'#!/bin/sh\nexit 99\n')
+        fake.chmod(0o755)
+        search = os.pathsep.join((str(self.repo), '.', str(git.parent), str(trusted.parent)))
+        with patch.dict(os.environ, {'PATH': search}):
+            result = self.build()
+        self.assertTrue(self.package.is_file())
+        self.assertFalse(result['installed'])
+        actual = subprocess.check_output([str(trusted), '--field', str(self.package), 'Package'])
+        self.assertEqual(actual.strip(), b'vincula-core')
+
+    def test_packager_only_in_repository_fails_before_release_or_subprocess(self):
+        fake = self.repo / 'dpkg-deb'
+        fake.write_bytes(b'#!/bin/sh\nexit 99\n')
+        fake.chmod(0o755)
+        with patch.dict(os.environ, {'PATH': str(self.repo)}), \
+                patch.object(deb, 'build_release') as release, patch.object(deb.subprocess, 'run') as execute:
+            with self.assertRaises(FileNotFoundError):
+                self.build()
+            release.assert_not_called()
+            execute.assert_not_called()
+        self.assertFalse(self.package.exists())
+
+    def test_actual_deb_has_root_ownership_modes_pinned_committed_source_and_no_scripts(self):
+        (self.repo / 'agent/jobs.py').write_bytes(b'uncommitted replacement')
+        result = self.build()
+        self.assertEqual(result['source_commit'], self.commit)
+        self.assertEqual(result['package_sha256'], sha256(self.package.read_bytes()).hexdigest())
+        for field in ('installed', 'service_installed', 'ready'):
+            self.assertFalse(result[field])
+        raw = subprocess.check_output(['dpkg-deb', '--fsys-tarfile', str(self.package)])
+        with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+            members = archive.getmembers()
+            for entry in members:
+                self.assertEqual((entry.uid, entry.gid), (0, 0), entry.name)
+                expected = 0o755 if entry.isdir() or entry.name == './usr/bin/vincula-core' else 0o644
+                self.assertEqual(entry.mode, expected, entry.name)
+                self.assertNotIn('__pycache__', entry.name)
+                self.assertFalse(entry.issym() or entry.islnk())
+            prefix = './usr/lib/vincula-core/source/'
+            manifest_raw = archive.extractfile(prefix + '_release-manifest.json').read()
+            manifest = json.loads(manifest_raw)
+            self.assertEqual(sha256(manifest_raw).hexdigest(), result['artifact_sha256'])
+            self.assertEqual(result['artifact_sha256'], result['service_manifest_sha256'])
+            self.assertEqual(archive.extractfile(prefix + 'agent/jobs.py').read(), b'committed runtime fixture\n')
+            self.assertNotIn(prefix + 'agent/test_fixture.py', archive.getnames())
+            for name, entry in manifest['files'].items():
+                self.assertEqual(sha256(archive.extractfile(prefix + name).read()).hexdigest(), entry['sha256'])
+            wrapper = archive.extractfile('./usr/bin/vincula-core').read().decode()
+            self.assertTrue(wrapper.startswith('#!/usr/bin/python3 -I\n'))
+            self.assertIn('sys.dont_write_bytecode = True', wrapper)
+            self.assertIn(repr(result['artifact_sha256']), wrapper)
+        control_raw = subprocess.check_output(['dpkg-deb', '--ctrl-tarfile', str(self.package)])
+        with tarfile.open(fileobj=io.BytesIO(control_raw)) as archive:
+            self.assertEqual([entry.name for entry in archive.getmembers() if entry.isfile()], ['./control'])
+            control = archive.extractfile('./control').read().decode()
+            self.assertIn('Depends: python3 (>= 3.10), systemd\n', control)
+            self.assertIn('Architecture: all\n', control)
+
+    def test_extracted_entrypoint_help_is_isolated_and_has_no_setup_effects(self):
+        self.build()
+        extracted = self.base / 'extracted'
+        subprocess.run(['dpkg-deb', '--extract', str(self.package), str(extracted)], check=True)
+        before = {str(path.relative_to(extracted)) for path in extracted.rglob('*')}
+        environment = dict(os.environ, PYTHONPATH=str(self.base / 'untrusted'))
+        result = subprocess.run([sys.executable, '-I', '-B', str(extracted / 'usr/bin/vincula-core'), '--help'],
+                                capture_output=True, text=True, env=environment, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('prepare', result.stdout)
+        self.assertEqual(before, {str(path.relative_to(extracted)) for path in extracted.rglob('*')})
+
+    def test_existing_destination_and_missing_installer_are_refused(self):
+        self.package.write_bytes(b'foreign artifact')
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            self.build()
+        self.assertEqual(self.package.read_bytes(), b'foreign artifact')
+        self.package.unlink()
+        self.git('rm', 'agent/linux_install.py')
+        self.git('-c', 'user.name=Package QA', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', 'older core')
+        with self.assertRaisesRegex(ValueError, 'lacks the Linux'):
+            deb.build(self.repo, 'HEAD', self.package, version='1.0')
+        self.assertFalse(self.package.exists())
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'Linux package entrypoint')
+class CoreDebBoundaryTests(unittest.TestCase):
+    def test_metadata_and_artifact_paths_reject_options_controls_and_relative_paths(self):
+        for name in ('--build', 'x', 'BadName', 'valid\nDepends: malicious', 'x' * 129):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                deb.package_identity(name, '1.0')
+        for version in ('--build', 'x1', '1\nMaintainer: injected', '1-', 'x:1', '1-1:bad', '1' * 129):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                deb.package_identity('vincula-core', version)
+        for version in ('1', '0.1.0-1', '2:1.0~rc1+test-3'):
+            deb.package_identity('vincula-core', version)
+        for path in ('relative.deb', '/tmp/../escape.deb', '/tmp/option\n.deb'):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                deb.artifact_path(path)
+
+    def wrapper(self):
+        namespace = {'__name__': 'package_qa'}
+        with patch.object(sys, 'dont_write_bytecode', False):
+            exec(compile(deb.WRAPPER.replace('__MANIFEST_PIN__', repr('a' * 64)), 'vincula-core', 'exec'), namespace)
+            self.assertTrue(sys.dont_write_bytecode)
+        return namespace
+
+    def test_wrapper_defaults_pin_source_and_preserves_explicit_owner_profile(self):
+        namespace = self.wrapper()
+        fake = SimpleNamespace(main=Mock(return_value=0))
+        namespace['_verified_source'] = lambda: Path('/usr/lib/vincula-core/source')
+        with patch.object(os, 'geteuid', return_value=1000), patch.object(sys, 'path', list(sys.path)), \
+                patch.dict(sys.modules, {'linux_install': fake}):
+            self.assertEqual(namespace['main'](['prepare', '--profile', 'full']), 0)
+        fake.main.assert_called_once_with(['prepare', '--profile', 'full', '--manifest-sha256', 'a' * 64,
+                                          '--release-dir', '/usr/lib/vincula-core/source'])
+        fake.main.reset_mock()
+        with patch.object(os, 'geteuid', return_value=0), patch.object(sys, 'path', list(sys.path)), \
+                patch.dict(sys.modules, {'linux_install': fake}):
+            self.assertEqual(namespace['main'](['install', '--profile', 'ask', '--owner', 'receiver']), 0)
+        fake.main.assert_called_once_with(['install', '--profile', 'ask', '--manifest-sha256', 'a' * 64,
+                                          '--owner', 'receiver'])
+
+    def test_root_prepare_and_ambiguous_install_are_rejected_before_import(self):
+        namespace = self.wrapper()
+        check = Mock(side_effect=AssertionError('No package imports before owner choice'))
+        namespace['_verified_source'] = check
+        for argv in (['prepare', '--profile', 'full'], ['install', '--profile', 'ask'],
+                     ['install', '--profile', 'full', '--owner', 'receiver', '--python', '/tmp/foreign']):
+            with self.subTest(argv=argv), patch.object(os, 'geteuid', return_value=0), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:
+                    namespace['main'](argv)
+                self.assertEqual(failure.exception.code, 2)
+        check.assert_not_called()
+
+    def test_wrapper_rejects_unprotected_or_changed_sources_before_import(self):
+        namespace = self.wrapper()
+        with TemporaryDirectory(prefix='vincula-package-verification-') as directory:
+            source = Path(directory)
+            payload = source / 'agent/module.py'
+            payload.parent.mkdir()
+            payload.write_bytes(b'original')
+            manifest = source / '_release-manifest.json'
+            manifest.write_text(json.dumps({'files': {'agent/module.py': {'sha256': sha256(b'original').hexdigest()}}}))
+            namespace['SOURCE'] = source
+            namespace['PIN'] = sha256(manifest.read_bytes()).hexdigest()
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                namespace['_verified_source']()
+            namespace['_protected'] = lambda _path: None  # Ownership is independently refused above.
+            self.assertEqual(namespace['_verified_source'](), source)
+            payload.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'payload-pin'):
+                namespace['_verified_source']()
+            manifest.write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError, 'manifest-pin'):
+                namespace['_verified_source']()
+
+
+if __name__ == '__main__':
+    unittest.main()

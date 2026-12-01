@@ -18,15 +18,17 @@ import tempfile
 OBJECT_ID = re.compile(r'[0-9a-f]{40}')
 
 
-def git_executable(repository):
-    """Use explicit PATH directories, never Windows' implicit CWD lookup.
+def producer_executable(repository, program):
+    """Resolve the two package-production tools outside the input repository.
 
     PATH outside the selected source repository is operator configuration;
-    programs placed in the repository cannot become the release reader.
+    programs placed in the repository cannot become a release/package tool.
     """
+    if program not in ('git', 'dpkg-deb'):
+        raise ValueError('Unsupported package-production tool.')
     repository = Path(repository).resolve(strict=True)
     current = Path.cwd().resolve()
-    name = 'git.exe' if os.name == 'nt' else 'git'
+    name = program + '.exe' if os.name == 'nt' else program
     for entry in os.get_exec_path():
         directory = Path(entry)
         if not directory.is_absolute():
@@ -40,7 +42,11 @@ def git_executable(repository):
             continue
         if actual.is_file() and os.access(actual, os.X_OK):
             return actual
-    raise FileNotFoundError('Git is unavailable in an absolute PATH directory outside the source repository/current directory.')
+    raise FileNotFoundError('The production tool is unavailable in an absolute PATH directory outside the source repository/current directory.')
+
+
+def git_executable(repository):
+    return producer_executable(repository, 'git')
 
 
 def git(repository, operation, value):
