@@ -291,6 +291,40 @@ class LinuxInstallTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'OS protected'):
                 install.install('receiver', self.pin, 'full')
 
+    def test_owner_launch_rejects_malformed_inputs_before_effects_and_binds_valid_data(self):
+        invalid = [dict(profile='--profile=full'), dict(python='-c'),
+                   dict(python=str(self.base / 'missing-python')),
+                   dict(python=sys.executable + '\n'), dict(release_directory=str(self.source) + '\n')]
+        with patch.object(install.subprocess, 'run') as launch:
+            for changes in invalid:
+                with self.subTest(changes=changes):
+                    arguments = dict(release_directory=self.source, approved_sha256=self.pin,
+                                     profile='full', _account=self.account)
+                    arguments.update(changes)
+                    with self.assertRaises(ValueError):
+                        install.prepare(**arguments)
+                    launch.assert_not_called()
+                    self.assertEqual(list(self.home.iterdir()), [])
+        request = install.owner_request(self.account, self.source, self.pin, 'full', sys.executable, '/usr/bin:/bin', None)
+        with patch.object(install.subprocess, 'run') as launch:
+            for root, catalog, changes in ((self.root, self.catalog, {'profile': '--help'}),
+                                           (self.root, self.catalog, {'python': '-c'}),
+                                           (Path(str(self.root) + '\n'), self.catalog, {}),
+                                           (self.root, Path('--catalog'), {})):
+                with self.subTest(root=root, catalog=catalog, changes=changes):
+                    with self.assertRaises(ValueError):
+                        install.owner_prepare(self.source, root, catalog, {**request, **changes})
+                    launch.assert_not_called()
+        custom = self.base / 'custom Python --profile=ask'
+        custom.symlink_to(sys.executable)
+        core = {name: str(uuid4()) for name in ('node_id', 'state_id', 'operation_id')}
+        response = dict(ok=True, state='configured', profile='full', helpers_prepared=27, **core)
+        with patch.object(install.subprocess, 'run', return_value=SimpleNamespace(stdout=json.dumps(response).encode())) as launch:
+            self.assertEqual(install.owner_prepare(self.source, self.root, self.catalog, {**request, 'python': str(custom)}), core)
+        self.assertEqual(launch.call_args.args[0], [str(custom), '-I', '-B', str(self.source / 'agent/local_setup.py'),
+                         '--profile=full', '--state-root=' + str(self.root), '--catalog=' + str(self.catalog)])
+        self.assertNotIn('shell', launch.call_args.kwargs)
+
     def test_service_failure_can_retry_original_preparation_without_reexecuting_owner_setup(self):
         prepared = self.prepare()
         original = (self.directory / 'prepared.json').read_bytes()

@@ -36,6 +36,9 @@ import transfer_storage as STORE
 FORMAT = 'vincula-linux-install'
 INTENT = 'intent.json'
 MANIFEST = professional.MANIFEST_NAME
+AGENT_PREFIX = 'agent/'
+DATABASE_NAME = 'jobs.sqlite3'
+PREPARED_NAME = 'prepared.json'
 REQUIRED = {*core_service.HELPERS, 'local_setup.py', 'node_owner.py', 'node_access.py', 'nodes.py', 'desktop_layout.py'}
 
 
@@ -48,8 +51,23 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False).encode()
 
 
+def absolute_path(value):
+    text = os.fspath(value)
+    require(isinstance(text, str) and text and all(ord(char) >= 32 and ord(char) != 127 for char in text),
+            'Local installation paths must be text without controls.')
+    path = Path(text)
+    require(path.is_absolute() and '..' not in path.parts, 'Local installation paths must be absolute and canonical.')
+    return path
+
+
+def owner_python(value):
+    path = absolute_path(value)  # Keep a venv interpreter's original symlink.
+    require(path.is_file() and os.access(path, os.X_OK), 'The owner Python interpreter must be an executable file.')
+    return path
+
+
 def paths(account):
-    home = Path(account.pw_dir)
+    home = absolute_path(account.pw_dir)
     require(home.is_absolute() and home.resolve() == home, 'The owner home must be an absolute unredirected directory.')
     return home / '.local/share/vincula-install', home / '.local/share/vincula-jobs', home / '.config/vincula/nodes.json'
 
@@ -93,16 +111,15 @@ def release_manifest(directory, pin):
     manifest = json.loads(raw, object_pairs_hook=professional._unique_manifest_keys)
     require(isinstance(manifest.get('source_commit'), str)
             and re.fullmatch(r'[0-9a-f]{40}', manifest['source_commit']), 'A full source commit is required.')
-    require({'agent/' + name for name in REQUIRED} <= manifest['files'].keys(), 'The release lacks required local setup modules or receiver helpers.')
+    require({AGENT_PREFIX + name for name in REQUIRED} <= manifest['files'].keys(), 'The release lacks required local setup modules or receiver helpers.')
     return manifest
 
 
 def owner_request(account, source, pin, profile, python, worker_path, discovery_node_id):
-    require(profile in ('ask', 'full'), 'Choose Ask or Full explicitly.')
-    source = Path(source).absolute()
+    require(type(profile) is str and profile in ('ask', 'full'), 'Choose Ask or Full explicitly.')
+    source = absolute_path(source)
     require(source.resolve() == source, 'Use an unredirected absolute release directory.')
-    python = Path(python).absolute()  # Preserve an interpreter's venv symlink.
-    require(python.is_file(), 'The owner Python interpreter is unavailable.')
+    python = owner_python(python)
     if discovery_node_id is not None:
         require(type(discovery_node_id) is str and str(UUID(discovery_node_id)) == discovery_node_id,
                 'Use a canonical Discovery UUID as optional correlation metadata.')
@@ -173,10 +190,16 @@ def copy_release(source, target, manifest, pin, directory):
 
 
 def owner_prepare(release, root, catalog, request):
+    profile = request['profile']
+    require(type(profile) is str and profile in ('ask', 'full'), 'Choose Ask or Full explicitly.')
+    python = owner_python(request['python'])
+    script = absolute_path(release) / 'agent/local_setup.py'
+    require(script.is_file(), 'The verified owner setup entrypoint is unavailable.')
+    root, catalog = absolute_path(root), absolute_path(catalog)
     environment = {'HOME': request['home'], 'USER': request['owner'], 'LOGNAME': request['owner'],
                    'PATH': request['worker_path'], 'LANG': 'C.UTF-8'}
-    result = subprocess.run([request['python'], '-I', '-B', str(release / 'agent/local_setup.py'),
-        '--profile', request['profile'], '--state-root', str(root), '--catalog', str(catalog)],
+    result = subprocess.run([str(python), '-I', '-B', str(script),
+        '--profile=' + profile, '--state-root=' + str(root), '--catalog=' + str(catalog)],
         env=environment, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=True)
     require(len(result.stdout) <= 1024 * 1024, 'Owner preparation output exceeds its supported size.')
     prepared = json.loads(result.stdout)
@@ -203,9 +226,9 @@ def observe_prepared(record, root, catalog, release, request, account):
     for value in core.values():
         require(type(value) is str and str(UUID(value)) == value, 'Invalid original Core UUID.')
     require(identity(root, account, True) == record['root']
-            and identity(root / 'jobs.sqlite3', account) == record['database'], 'The original runtime was replaced.')
+            and identity(root / DATABASE_NAME, account) == record['database'], 'The original runtime was replaced.')
     require(private_read(catalog, account)['local'] == core['node_id'], 'The original local Core identity changed.')
-    with closing(sqlite3.connect((root / 'jobs.sqlite3').as_uri() + '?mode=ro', uri=True, timeout=3)) as database:
+    with closing(sqlite3.connect((root / DATABASE_NAME).as_uri() + '?mode=ro', uri=True, timeout=3)) as database:
         database.execute('PRAGMA query_only=ON')
         database.execute('BEGIN')
         require(database.execute('SELECT state_id FROM resource_identity WHERE id=1').fetchone()[0] == core['state_id']
@@ -215,7 +238,7 @@ def observe_prepared(record, root, catalog, release, request, account):
     manifest = release_manifest(release, request['artifact_sha256'])
     for name in core_service.HELPERS:
         with STORE._open(root / name) as stream:
-            require(sha256(stream.read(1024 * 1024 + 1)).hexdigest() == manifest['files']['agent/' + name]['sha256'],
+            require(sha256(stream.read(1024 * 1024 + 1)).hexdigest() == manifest['files'][AGENT_PREFIX + name]['sha256'],
                     'An original prepared helper differs.')
     return core
 
@@ -228,9 +251,9 @@ def original_owner_plan(setup, journal, child, root, catalog, request, account):
             'The original owner access plan is invalid.')
     for field in ('node_id', 'state_id', 'operation_id'):
         require(body[field] == child[field], 'The owner plan belongs to a different original setup.')
-    require(body['root']['path'] == str(root) and body['database']['path'] == str(root / 'jobs.sqlite3')
+    require(body['root']['path'] == str(root) and body['database']['path'] == str(root / DATABASE_NAME)
             and body['catalog']['path'] == str(catalog), 'The owner plan paths differ from this setup.')
-    receipt = private_read(journal / 'prepared.json', account)
+    receipt = private_read(journal / PREPARED_NAME, account)
     require(all({key: body[name]['object'][key] for key in ('dev', 'ino')} == receipt[name]
                 for name in ('root', 'database')), 'The owner plan has different original runtime identities.')
     require(body['requested'] == {'profile': request['profile'], 'native_enabled': True, 'authorized_roots': [],
@@ -249,19 +272,19 @@ def recover_owner(release, root, catalog, request, account):
     """
     require(os.getuid() == account.pw_uid, 'Recovery must run as the original owner.')
     journal = root.parent / ('.' + root.name + '.local-setup')
-    if not root.exists() or not all((journal / name).is_file() for name in (INTENT, 'prepared.json', 'owner-plan.json')):
+    if not root.exists() or not all((journal / name).is_file() for name in (INTENT, PREPARED_NAME, 'owner-plan.json')):
         return None  # The original child has not reached a complete owner plan.
     import local_setup as setup
     manifest = release_manifest(release, request['artifact_sha256'])
     source = {'path': str(release / 'agent'),
-              'files': {name: manifest['files']['agent/' + name]['sha256'] for name in REQUIRED}}
+              'files': {name: manifest['files'][AGENT_PREFIX + name]['sha256'] for name in REQUIRED}}
     choices = {'root': str(root), 'catalog': str(catalog), 'profile': request['profile'], 'label': None,
                'authorized_roots': [], 'file_access': False, 'copy_metadata': False, 'endpoint_binding': False}
     child = setup._load_intent(journal, choices, source)
-    setup._verify_prepared(root, private_read(journal / 'prepared.json', account), child)
+    setup._verify_prepared(root, private_read(journal / PREPARED_NAME, account), child)
     body, expected = original_owner_plan(setup, journal, child, root, catalog, request, account)
     runtime = setup.node_owner.runtime_for(root)
-    with setup.node_access._database(root / 'jobs.sqlite3', write=False) as database:
+    with setup.node_access._database(root / DATABASE_NAME, write=False) as database:
         observed, _ = setup.node_access._before(runtime, database)
     document = private_read(catalog, account)
     require(document['local'] == child['node_id'], 'The original child catalog identity changed.')
@@ -274,8 +297,11 @@ def recover_owner(release, root, catalog, request, account):
 
 def result(intent, prepared, release, service=None):
     request = intent['request']
+    state = 'prepared'
+    if service is not None:
+        state = 'service_configured' if service.get('worker_running') else 'service_incomplete'
     return {'ok': service is None or service.get('applied') is True or service.get('already_configured') is True,
-            'state': 'prepared' if service is None else 'service_configured' if service.get('worker_running') else 'service_incomplete',
+            'state': state,
             'operation_id': intent['operation_id'], 'core': prepared,
             'discovery_node_id': request['discovery_node_id'], 'discovery_authorization': 'not_verified_by_installer',
             'artifact_sha256': request['artifact_sha256'], 'service_manifest_sha256': intent['service_manifest_sha256'],
@@ -306,14 +332,14 @@ def prepare(release_directory, approved_sha256, profile, *, python=None, worker_
         release = directory / ('release-' + approved_sha256)
         copy_release(source, release, manifest, approved_sha256, directory)
         _fault('release_published')
-        record_path = directory / 'prepared.json'
+        record_path = directory / PREPARED_NAME
         if not os.path.lexists(record_path):
             prepared = recover_owner(release, root, catalog, request, account)
             if prepared is None:
                 prepared = owner_prepare(release, root, catalog, request)
             _fault('owner_prepared')
             publish_record(record_path, {'core': prepared, 'root': identity(root, account, True),
-                                        'database': identity(root / 'jobs.sqlite3', account)})
+                                        'database': identity(root / DATABASE_NAME, account)})
         prepared = observe_prepared(private_read(record_path, account), root, catalog, release, request, account)
         _fault('prepared_recorded')
         return result(intent, prepared, release)
@@ -347,7 +373,7 @@ def install(owner, approved_sha256, profile, *, _account=None, _service_factory=
     pins = private_read(directory / 'manifest-pins.json', account)
     service_pin = sha256(json.dumps(manifest, indent=2).encode()).hexdigest()
     require(pins == {'artifact_sha256': approved_sha256, 'service_manifest_sha256': service_pin}, 'Original manifest pins changed.')
-    prepared = observe_prepared(private_read(directory / 'prepared.json', account), root, catalog, release, request, account)
+    prepared = observe_prepared(private_read(directory / PREPARED_NAME, account), root, catalog, release, request, account)
     settings = core_service.Settings(owner, release, service_pin, profile, 'enable', Path(request['python']),
                                      worker_path=core_service.valid_worker_path(request['worker_path']))
     service = _service_factory(settings).install()

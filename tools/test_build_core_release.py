@@ -8,7 +8,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from build_core_release import build
+from build_core_release import build, git
+from unittest.mock import patch
 
 
 class CoreReleaseTests(unittest.TestCase):
@@ -50,6 +51,17 @@ class CoreReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'already exists'):
             build(self.repo, self.commit, destination)
         self.assertEqual(b'keep', (destination / 'sentinel').read_bytes())
+
+    def test_command_options_cannot_be_supplied_as_revisions_or_object_ids(self):
+        attempts = [('resolve', '--output=payload'), ('resolve', 'HEAD\n--help'),
+                    ('tree', '--exec-path=/tmp'), ('blob', '--filters'),
+                    ('blob', 'a' * 40 + ' --batch'), ('execute', 'status')]
+        with patch('build_core_release.subprocess.check_output') as execute:
+            for operation, value in attempts:
+                with self.subTest(operation=operation, value=value):
+                    with self.assertRaises(ValueError):
+                        git(self.repo, operation, value)
+            execute.assert_not_called()
 
     def test_local_git_replacements_cannot_change_release_bytes(self):
         original = self.git('rev-parse', 'HEAD:agent/jobs.py').decode().strip()
