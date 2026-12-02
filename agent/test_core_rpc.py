@@ -1,0 +1,229 @@
+# SPDX-FileCopyrightText: 2026 Daniele Cangi
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Core JSON ingress on private runtimes; never installs SSH or touches live nodes."""
+
+from contextlib import closing
+import io
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory, TemporaryFile
+import time
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+import jobs
+
+
+class CoreFrameTests(unittest.TestCase):
+    def serve(self, raw, command=jobs.CORE_RPC_COMMAND):
+        output = io.BytesIO()
+        jobs.core_rpc_serve(io.BytesIO(raw), output, command)
+        return json.loads(output.getvalue())
+
+    def frame(self, request):
+        raw = json.dumps(request, ensure_ascii=False).encode()
+        return jobs.wire_framing.pack(raw, jobs.direct_execution.MAX_TRANSPORT_BYTES)
+
+    def test_owner_actions_and_non_api_commands_never_dispatch(self):
+        with patch.object(jobs, 'dispatch', side_effect=AssertionError('No dispatch')):
+            for action in ('init', 'worker', 'mode', 'approve', 'register', 'shutdown',
+                           'process-access', 'resource-policy', 'files-grant', 'capability-register'):
+                with self.subTest(action=action):
+                    self.assertIn('error', self.serve(self.frame({'action': action})))
+            for command in (None, '', 'python3 -', 'internal-sftp',
+                            jobs.CORE_RPC_COMMAND + '; /bin/sh', jobs.CORE_RPC_COMMAND + ' '):
+                with self.subTest(command=command):
+                    self.assertIn('error', self.serve(b'', command))
+
+    def test_malformed_ambiguous_and_oversize_frames_never_dispatch(self):
+        maximum = jobs.direct_execution.MAX_TRANSPORT_BYTES
+        invalid = [b'[]', b'null', b'{"action":true}', b'{"action":"resources","action":"process"}',
+                   b'{"action":"process","env":{"x":1,"x":2}}',
+                   b'{"action":"process","x":NaN}', b'{"action":"process","x":Infinity}',
+                   b'{"action":"process","x":1e9999}', b'\xff', b'{']
+        with patch.object(jobs, 'dispatch', side_effect=AssertionError('No dispatch')):
+            for raw in invalid:
+                with self.subTest(raw=raw):
+                    self.assertIn('error', self.serve(jobs.wire_framing.pack(raw, maximum)))
+            for raw in (b'', b'notframe\n', b'00000004\n{}', f'{maximum + 1:08x}\n'.encode()):
+                with self.subTest(raw=raw):
+                    self.assertIn('error', self.serve(raw))
+
+    def test_exactly_one_request_never_waits_for_eof_or_dispatches_second_frame(self):
+        first = self.frame({'action': 'resources'})
+
+        class NoEOF(io.BytesIO):
+            def read(self, size=-1):
+                if size < 0 or self.tell() == len(first):
+                    raise AssertionError('Do not wait for EOF')
+                return super().read(size)
+
+        with patch.object(jobs, 'dispatch', return_value={'mode': 'ask'}) as dispatch:
+            output = io.BytesIO()
+            jobs.core_rpc_serve(NoEOF(first), output, jobs.CORE_RPC_COMMAND)
+            self.assertEqual({'result': {'mode': 'ask'}}, json.loads(output.getvalue()))
+            dispatch.assert_called_once_with(action='resources')
+        with patch.object(jobs, 'dispatch', return_value={}) as dispatch:
+            self.assertEqual({'result': {}}, self.serve(first + self.frame({'action': 'stop'})))
+            dispatch.assert_called_once_with(action='resources')
+
+    def test_utf8_response_bound_and_unknown_outcome_message(self):
+        packet = self.frame({'action': 'resources'})
+        with patch.object(jobs, 'dispatch', return_value={'text': 'é🙂'}):
+            self.assertEqual({'result': {'text': 'é🙂'}}, self.serve(packet))
+        for result in ({'text': 'x' * jobs.direct_execution.MAX_RESPONSE_BYTES}, {'x': float('nan')}):
+            with self.subTest(result_type=type(result['text' if 'text' in result else 'x']).__name__), \
+                    patch.object(jobs, 'dispatch', return_value=result):
+                self.assertIn('original request ID', self.serve(packet)['error'])
+
+    def test_every_existing_json_action_reaches_the_same_dispatcher(self):
+        for action in jobs.CORE_RPC_ACTIONS:
+            with self.subTest(action=action), patch.object(jobs, 'dispatch', return_value={}) as dispatch:
+                self.serve(self.frame({'action': action}))
+                dispatch.assert_called_once_with(action=action)
+
+    def test_response_limit_includes_its_terminating_newline(self):
+        empty_size = len(json.dumps({'result': {'text': ''}}, ensure_ascii=False).encode())
+        limit = jobs.direct_execution.MAX_RESPONSE_BYTES
+        for size in (limit - 1, limit):
+            with self.subTest(encoded_json_bytes=size), patch.object(jobs, 'dispatch',
+                    return_value={'text': 'x' * (size - empty_size)}):
+                output = io.BytesIO()
+                jobs.core_rpc_serve(io.BytesIO(self.frame({'action': 'resources'})), output, jobs.CORE_RPC_COMMAND)
+                raw = output.getvalue()
+                self.assertLessEqual(len(raw), limit)
+                answer = json.loads(raw)
+                if size == limit - 1:
+                    self.assertIn('result', answer)
+                    self.assertEqual(limit, len(raw))
+                else:
+                    self.assertIn('original request ID', answer['error'])
+
+
+class CoreRuntimeTests(unittest.TestCase):
+    def test_cli_returns_without_eof_and_never_initializes_a_missing_runtime(self):
+        with TemporaryDirectory(prefix='vincula-core-missing-') as name, TemporaryFile() as output:
+            home = Path(name).resolve()
+            environment = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
+                LOCALAPPDATA=str(home / 'AppData'), SSH_ORIGINAL_COMMAND=jobs.CORE_RPC_COMMAND)
+            process = subprocess.Popen([sys.executable, '-I', '-B', str(Path(jobs.__file__).resolve()),
+                'core-stdin'], env=environment, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.PIPE)
+            try:
+                process.stdin.write(self.frame({'action': 'resources'}))
+                process.stdin.flush()  # Keep the connection open: the frame determines completion.
+                self.assertEqual(0, process.wait(timeout=30))
+                process.stdin.close()
+                process.stdin = None
+                _, errors = process.communicate(timeout=5)
+                self.assertEqual(b'', errors)
+                output.seek(0)
+                self.assertIn('error', json.loads(output.read()))
+                self.assertEqual([], list(home.iterdir()), 'An RPC must not initialize a missing node')
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=5)
+
+    def test_real_workers_preserve_ask_full_exit_and_original_request(self):
+        with TemporaryDirectory(prefix='vincula-core-json-') as name:
+            base = Path(name).resolve()
+            for mode in ('ask', 'full'):
+                with self.subTest(mode=mode):
+                    self.run_owner(base / mode, mode)
+
+    def run_owner(self, home, mode):
+        home.mkdir(mode=0o700)
+        environment = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
+                           LOCALAPPDATA=str(home / 'AppData'), SSH_ORIGINAL_COMMAND=jobs.CORE_RPC_COMMAND)
+        root = home / ('AppData/Vincula-Jobs' if jobs.WINDOWS else '.local/share/vincula-jobs')
+        source = Path(jobs.__file__).resolve().parent
+        catalog = home / 'catalog/nodes.json'
+        prepared = subprocess.run([sys.executable, '-I', '-B', str(source / 'local_setup.py'),
+            '--profile', mode, '--state-root', str(root), '--catalog', str(catalog)],
+            env=environment, capture_output=True, check=True, timeout=60)
+        state = json.loads(prepared.stdout)['state_id']
+        helper = root / 'jobs.py'
+
+        def cli(*args):
+            return subprocess.run([sys.executable, '-I', '-B', str(helper), *args],
+                env=environment, capture_output=True, check=True, timeout=30)
+
+        def rpc(request):
+            data = self.frame(request)
+            answer = subprocess.run([sys.executable, '-I', '-B', str(helper), 'core-stdin'],
+                env=environment, input=data, capture_output=True, check=True, timeout=15)
+            self.assertEqual(b'', answer.stderr)
+            return json.loads(answer.stdout)
+
+        def policy():
+            with closing(sqlite3.connect((root / 'jobs.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
+                return db.execute('SELECT mode FROM policy').fetchone()[0]
+
+        worker = subprocess.Popen([sys.executable, '-I', '-B', str(helper), 'worker'],
+            env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                self.assertIsNone(worker.poll(), 'Private worker exited before readiness')
+                info = rpc({'action': 'resources'})['result']
+                if info['worker'] and info['worker']['fresh'] and info['worker']['observation_fresh']:
+                    break
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.05)
+            marker = 'CORE_JSON_' + uuid4().hex
+            request = {'action': 'process', 'operation': 'execute', 'protocol_version': 2,
+                'job_id': str(uuid4()), 'argv': [sys.executable, '-c',
+                    "print('" + marker + "');raise SystemExit(7)"],
+                'cwd': None, 'env': None, 'stdin_text': None,
+                'expected_state_id': state, 'timeout_seconds': 30,
+                'resources': {'cpu_millis': 1000, 'memory_bytes': 33554432, 'gpus': []}}
+            for invalid in (dict(request, operation='approve'), dict(request, approval_mode='full'),
+                            dict(request, action='mode'), dict(request, python_source='print(1)')):
+                self.assertIn('error', rpc(invalid))
+            answer = rpc(request)
+            self.assertIn('result', answer, answer)
+            answer = answer['result']
+            read = {'action': 'process', 'operation': 'read', 'protocol_version': 2,
+                    'job_id': request['job_id'], 'expected_state_id': state}
+            if mode == 'ask':
+                self.assertEqual('pending', answer['state'])
+                time.sleep(.2)
+                self.assertEqual('pending', rpc(read)['result']['state'])
+                self.assertEqual('', rpc(read)['result']['stdout']['text'])
+                cli('approve', request['job_id'], '--sha256', answer['manifest']['sha256'])
+            deadline = time.monotonic() + 20
+            while True:
+                value = rpc(read)['result']
+                if value['state'] == 'completed':
+                    break
+                self.assertLess(time.monotonic(), deadline, value)
+                time.sleep(.05)
+            self.assertEqual(7, value['exit_code'])
+            self.assertIn(marker, value['stdout']['text'])
+            self.assertEqual(value, rpc(read)['result'])
+            self.assertEqual(value, rpc(request)['result'], 'Same UUID must return the original result')
+            self.assertIn('error', rpc(dict(request, argv=[sys.executable, '-c', 'raise SystemExit(0)'])))
+            self.assertEqual(value, rpc(read)['result'])
+            self.assertEqual(mode, policy())
+        finally:
+            if worker.poll() is None:
+                # Only this test's original child; no service or external PID.
+                cli('shutdown')
+            try:
+                worker.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                worker.communicate(timeout=5)
+
+    @staticmethod
+    def frame(request):
+        return jobs.wire_framing.pack(json.dumps(request).encode(), jobs.direct_execution.MAX_TRANSPORT_BYTES)
+
+
+if __name__ == '__main__':
+    unittest.main()

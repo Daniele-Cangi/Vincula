@@ -86,6 +86,10 @@ SSH uses verified host keys and operator-authorized routes. Linux controllers ca
 never included in public node invitations. Persistent history provides operational traceability, not a complete enterprise user audit. See
 [controller identity](docs/controller-identity.md) and [runtime recovery](docs/recupero-runtime.md).
 
+The upcoming association flow has an opt-in [Core JSON ingress](docs/core-json-ingress.md)
+that reuses destination Ask/Full decisions. It is not yet a replacement for the
+complete SSH transport or automatic node installation.
+
 ### Discovery is an optional, evolving integration
 
 The bridge reads the installed provider's versioned public JSON contract through a private SQLite snapshot. It correlates associations with

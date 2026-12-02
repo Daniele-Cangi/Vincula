@@ -8,6 +8,7 @@ import base64
 from contextlib import ExitStack, closing, contextmanager, suppress
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 from importlib.util import module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
@@ -1930,6 +1931,73 @@ def binding_frame_request(stream):
     return request
 
 
+CORE_RPC_COMMAND = "vincula-core-json-v1"
+CORE_RPC_ACTIONS = frozenset({
+    "list", "start", "status", "read", "stop", "batch", "resources", "process",
+    "plan", "capability", "files", "discover", "shell", "large-files",
+    "copy-runtime", "copy-binding", "copy-metadata",
+})
+
+
+def core_rpc_request(stream, original_command):
+    """One fixed SSH purpose, using the existing bounded JSON frame.
+
+    This is an optional ingress for a future Core-specific authorized key, not
+    an SSH installer or an alternate queue. No source, CLI arguments, policy
+    setters or approval decisions are accepted here. Full still authorizes
+    arbitrary process argv through the destination's normal dispatcher.
+    """
+    if original_command != CORE_RPC_COMMAND:
+        raise ValueError("Use the fixed Vincula Core JSON command.")
+
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("Duplicate Core request field.")
+            value[key] = item
+        return value
+
+    def finite(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("Non-finite Core request number.")
+        return value
+
+    def constant(_text):
+        raise ValueError("Non-finite Core request number.")
+
+    raw = wire_framing.read(stream, direct_execution.MAX_TRANSPORT_BYTES)
+    try:
+        request = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+                             parse_float=finite, parse_constant=constant)
+    except (UnicodeError, RecursionError):
+        raise ValueError("Invalid Core JSON request.") from None
+    if (not isinstance(request, dict) or type(request.get("action")) is not str
+            or request["action"] not in CORE_RPC_ACTIONS):
+        raise ValueError("Unknown Core request action.")
+    return request
+
+
+def core_rpc_serve(source, output, original_command):
+    """Dispatch exactly once; a lost reply must be read/retried by original ID.
+
+    Never initialize a missing runtime, approve a request, or restart a worker.
+    Binary large-file blocks keep their existing separate transfer_wire ingress.
+    """
+    try:
+        reply = {"result": dispatch(**core_rpc_request(source, original_command))}
+    except (ValueError, KeyError, TypeError, sqlite3.Error, OSError, RuntimeError) as error:
+        reply = {"error": str(error)}
+    try:
+        raw = json.dumps(reply, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        raw = b'{"error":"Core response could not be encoded; inspect the original request ID."}'
+    if len(raw) + 1 > direct_execution.MAX_RESPONSE_BYTES:
+        raw = b'{"error":"Core response exceeds its size limit; inspect the original request ID."}'
+    output.write(raw + b"\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1997,6 +2065,7 @@ def main():
     commands.add_parser("journal-stdin")
     commands.add_parser("journal-framed-stdin")
     commands.add_parser("process-stdin")
+    commands.add_parser("core-stdin", help="Fixed-purpose framed Core RPC; no owner CLI operations.")
     commands.add_parser("large-files-stdin")
     commands.add_parser("copy-binding-framed-stdin")
     args = parser.parse_args()
@@ -2006,7 +2075,9 @@ def main():
         if len(raw) > 16384:
             parser.error("The local JSON document exceeds 16 KiB.")
         args.document = json.loads(raw)
-    if args.command == "init":
+    if args.command == "core-stdin":
+        core_rpc_serve(sys.stdin.buffer, sys.stdout.buffer, os.environ.get("SSH_ORIGINAL_COMMAND"))
+    elif args.command == "init":
         initialize()
     elif args.command == "worker":
         work()
