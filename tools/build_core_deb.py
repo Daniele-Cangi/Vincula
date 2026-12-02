@@ -66,24 +66,40 @@ def _verified_source():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Prepare one new Linux Core receiver and install its service.')
-    parser.add_argument('action', choices=('prepare', 'install'))
-    parser.add_argument('--profile', required=True, choices=('ask', 'full'))
+    parser = argparse.ArgumentParser(description='Prepare a Linux Core receiver or optional owner-local MCP controller.')
+    parser.add_argument('action', choices=('prepare', 'install', 'prepare-sdk', 'mcp-serve'))
+    parser.add_argument('--catalog', type=Path)
+    parser.add_argument('--profile', choices=('ask', 'full'))
     parser.add_argument('--owner')
     parser.add_argument('--python', type=Path)
     parser.add_argument('--worker-path')
     parser.add_argument('--discovery-node-id')
     args = parser.parse_args(argv)
-    if args.action == 'prepare' and os.geteuid() == 0:
-        parser.error('Run prepare as the worker owner, without sudo.')
+    if args.action in ('prepare', 'prepare-sdk') and os.geteuid() == 0:
+        parser.error('Run preparation as the selected owner, without sudo.')
     if args.action == 'install' and (not args.owner or args.python is not None
             or args.worker_path is not None or args.discovery_node_id is not None):
         parser.error('Install requires --owner and --profile; prepare options cannot change the original intent.')
     if args.action == 'prepare' and args.owner is not None:
         parser.error('Prepare uses the current worker owner; omit --owner.')
+    if args.action in ('prepare', 'install') and (args.profile is None or args.catalog is not None):
+        parser.error('Receiver preparation/install requires --profile and does not accept --catalog.')
+    if args.action in ('prepare-sdk', 'mcp-serve') and any(value is not None for value in (
+            args.profile, args.owner, args.worker_path, args.discovery_node_id)):
+        parser.error('SDK actions use only the existing owner catalog and optional Python.')
+    if args.action == 'mcp-serve' and (args.catalog is not None or args.python is not None):
+        parser.error('Serve uses original owner SDK choices.')
     try:
         source = _verified_source()
         sys.path.insert(0, str(source / 'agent'))
+        if args.action in ('prepare-sdk', 'mcp-serve'):
+            import controller_sdk
+            forwarded = [args.action, '--release-dir', str(source), '--manifest-sha256', PIN]
+            for name in ('catalog', 'python'):
+                value = getattr(args, name)
+                if value is not None:
+                    forwarded += ['--' + name, str(value)]
+            return controller_sdk.main(forwarded)
         import linux_install
         forwarded = [args.action, '--profile', args.profile, '--manifest-sha256', PIN]
         if args.action == 'prepare':
@@ -96,7 +112,8 @@ def main(argv=None):
             forwarded += ['--owner', args.owner]
         return linux_install.main(forwarded)
     except (OSError, ValueError, KeyError, TypeError, ImportError):
-        print(json.dumps({'ok': False, 'ready': False, 'error': 'package-validation-or-runtime-unavailable'}))
+        print(json.dumps({'ok': False, 'ready': False, 'error': 'package-validation-or-runtime-unavailable'}),
+              file=sys.stderr if args.action == 'mcp-serve' else sys.stdout)
         return 2
 
 
@@ -188,7 +205,7 @@ def build(repository, revision, destination, *, version, name='vincula-core'):
         control.parent.mkdir()
         control.write_text(f'Package: {name}\nVersion: {version}\nArchitecture: all\n'
                            'Maintainer: Vincula contributors <noreply@github.com>\n'
-                           'Depends: python3 (>= 3.10), systemd\nSection: admin\nPriority: optional\n'
+                           'Depends: python3 (>= 3.10), systemd\nRecommends: python3-venv\nSection: admin\nPriority: optional\n'
                            'Description: Vincula Core receiver preparation and local service installer\n', encoding='utf-8')
         stage.chmod(0o755)
         for path in stage.rglob('*'):

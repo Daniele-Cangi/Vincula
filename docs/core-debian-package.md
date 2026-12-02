@@ -1,7 +1,7 @@
 # Pacchetto Debian del Core
 
 `tools/build_core_deb.py` produce un `.deb` con sorgenti Core verificati e un
-entrypoint OS per le due fasi dell'[installer Linux](linux-node-install.md).
+entrypoint OS per SDK MCP opzionale e per le due fasi dell'[installer Linux](linux-node-install.md).
 Il builder legge soltanto oggetti Git del commit scelto tramite il
 [builder del rilascio](core-release-builder.md); modifiche locali e test non
 entrano nel pacchetto. Non installa il pacchetto né modifica nodi, servizi o rete.
@@ -53,7 +53,7 @@ modo `0755`, gli altri file `0644`. Non sono presenti cache Python, unità
 systemd o script `preinst`, `postinst`, `prerm` e `postrm`. Costruzione ed
 estrazione non avviano processi Core o modificano configurazioni OS.
 Il pacchetto dichiara `python3 (>= 3.10)` e `systemd`; il builder non installa
-queste dipendenze.
+queste dipendenze. Raccomanda `python3-venv` per il ruolo controller opzionale.
 
 ## Uso dopo l'installazione autorizzata del pacchetto
 
@@ -101,11 +101,12 @@ processo amministrativo. Il worker continua a operare con l'account scelto.
 Questo incremento chiude il requisito di packaging dell'entrypoint OS;
 preparazione del worker e installazione del servizio restano due fasi.
 Non configura SSH, firewall, chiavi o rotte; non interpreta una presenza
-Discovery come accesso Core e non installa il server MCP o le sue dipendenze
-Python. La preparazione automatica dell'SDK/controller e il bootstrap
-autenticato dei trasporti sono passi successivi.
+Discovery come accesso Core. Il ruolo controller opzionale usa
+`vincula-core prepare-sdk` e il comando stabile `vincula-core mcp-serve`: vedere
+[SDK del controller](controller-sdk.md). Il bootstrap autenticato dei trasporti
+resta un passo successivo.
 
-Gli esiti conservano `ready: false`, `ssh_ready: false`,
+Gli esiti di preparazione/installazione del ricevente conservano `ready: false`, `ssh_ready: false`,
 `execution_verified: false` e `headless_verified: false` fino ai rispettivi
 collaudi. La creazione del `.deb` da sola non rende il nodo associato o remoto
 utilizzabile dagli agenti.
