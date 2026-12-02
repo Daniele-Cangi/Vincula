@@ -1,0 +1,238 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-02",
+  "scope": "Installed Core27 rollout and saved-profile MCP native execution qualification",
+  "source_commit": "e9cd6a351425de7bab5abeb2af55a7b657c942da",
+  "source_manifest_sha256": "41917af2b6c224f53253a2b40e70673207994d665728cf7e206f065b14bbeac2",
+  "manifest_payload_files": 319,
+  "helpers": {
+    "installed_per_node": 27,
+    "changed_per_node": 3,
+    "unchanged_native_identities_and_protections_per_node": 24
+  },
+  "nodes": [
+    {
+      "label": "U",
+      "platform": "Ubuntu",
+      "fresh_saved_profile_sdk_tools": 40,
+      "available_nodes": 3,
+      "access": "full",
+      "native_execution_enabled": true,
+      "original_state_pin_verified": true,
+      "fresh_worker_verified": true
+    },
+    {
+      "label": "W",
+      "platform": "Windows",
+      "fresh_saved_profile_sdk_tools": 40,
+      "available_nodes": 3,
+      "access": "full",
+      "native_execution_enabled": true,
+      "original_state_pin_verified": true,
+      "fresh_worker_verified": true
+    },
+    {
+      "label": "K",
+      "platform": "Kali Linux",
+      "fresh_saved_profile_sdk_tools": 40,
+      "available_nodes": 3,
+      "access": "full",
+      "native_execution_enabled": true,
+      "original_state_pin_verified": true,
+      "fresh_worker_verified": true
+    }
+  ],
+  "execution": {
+    "programs_registered": false,
+    "sequential": true,
+    "resources": {
+      "cpu_millis": 1000,
+      "memory_bytes": 33554432,
+      "timeout_seconds": 30
+    },
+    "pairs": [
+      {
+        "origin": "U",
+        "target": "U",
+        "tools": 40,
+        "expected_exit_code": 7,
+        "observed_exit_code": 7,
+        "stdout_marker_verified": true,
+        "delayed_read_verified": true,
+        "original_state_pin_verified": true,
+        "original_sdk_exit_code": 0
+      },
+      {
+        "origin": "U",
+        "target": "W",
+        "tools": 40,
+        "expected_exit_code": 7,
+        "observed_exit_code": 7,
+        "stdout_marker_verified": true,
+        "delayed_read_verified": true,
+        "original_state_pin_verified": true,
+        "original_sdk_exit_code": 0
+      },
+      {
+        "origin": "U",
+        "target": "K",
+        "tools": 40,
+        "expected_exit_code": 7,
+        "observed_exit_code": 7,
+        "stdout_marker_verified": true,
+        "delayed_read_verified": true,
+        "original_state_pin_verified": true,
+        "original_sdk_exit_code": 0
+      },
+      {
+        "origin": "W",
+        "target": "U",
+        "tools": 40,
+        "expected_exit_code": 7,
+        "observed_exit_code": 7,
+        "stdout_marker_verified": true,
+        "delayed_read_verified": true,
+        "original_state_pin_verified": true,
+        "original_sdk_exit_code": 0
+      },
+      {
+        "origin": "W",
+        "target": "W",
+        "tools": 40,
+        "expected_exit_code": 7,
+        "observed_exit_code": 7,
+        "stdout_marker_verified": true,
+        "delayed_read_verified": true,
+        "original_state_pin_verified": true,
+        "original_sdk_exit_code": 0
+      },
+      {
+        "origin": "W",
+        "target": "K",
+        "tools": 40,
+        "expected_exit_code": 7,
+        "observed_exit_code": 7,
+        "stdout_marker_verified": true,
+        "delayed_read_verified": true,
+        "original_state_pin_verified": true,
+        "original_sdk_exit_code": 0
+      },
+      {
+        "origin": "K",
+        "target": "U",
+        "tools": 40,
+        "expected_exit_code": 7,
+        "observed_exit_code": 7,
+        "stdout_marker_verified": true,
+        "delayed_read_verified": true,
+        "original_state_pin_verified": true,
+        "original_sdk_exit_code": 0
+      },
+      {
+        "origin": "K",
+        "target": "W",
+        "tools": 40,
+        "expected_exit_code": 7,
+        "observed_exit_code": 7,
+        "stdout_marker_verified": true,
+        "delayed_read_verified": true,
+        "original_state_pin_verified": true,
+        "original_sdk_exit_code": 0
+      },
+      {
+        "origin": "K",
+        "target": "K",
+        "tools": 40,
+        "expected_exit_code": 7,
+        "observed_exit_code": 7,
+        "stdout_marker_verified": true,
+        "delayed_read_verified": true,
+        "original_state_pin_verified": true,
+        "original_sdk_exit_code": 0
+      }
+    ],
+    "passed_pairs": 9,
+    "total_pairs": 9,
+    "pending_sdk_processes": 0,
+    "uncertain_jobs": 0
+  },
+  "pre_enqueue_failure": {
+    "origin": "K",
+    "target": "W",
+    "original_sdk_exit_code": 1,
+    "jobs_enqueued": 0,
+    "failed_guard": "original authority, Full, native execution or freshness prerequisite",
+    "specific_node_or_field_measured": false,
+    "subsequent_read_only_three_node_check": "pass",
+    "one_subsequent_new_run_explicitly_authorized": true,
+    "automatic_retry": false,
+    "subsequent_pair_result": "pass"
+  },
+  "qualification_scope": {
+    "saved_profiles_changed_only_final_server_argument": true,
+    "existing_sdk_interpreters_reused": true,
+    "optional_controller_sdk_candidate_installed": false,
+    "os_reboot_performed": false,
+    "fresh_boot_revalidated": false,
+    "existing_open_clients_reload_verified": false,
+    "desktop_revalidated": false,
+    "file_transfers_revalidated": false,
+    "benchmarks_repeated": false,
+    "automatic_node_onboarding_complete": false,
+    "sampled_existing_codex_binding_tools": 39,
+    "all_open_clients_updated": false,
+    "existing_clients_refresh": "Normal client refresh; no forced app restart"
+  },
+  "startup_limits": {
+    "U": "User service; fully login-independent roles not qualified",
+    "W": "Interactive/Limited task; headless outgoing controller not qualified",
+    "K": "Existing system service; newer outgoing identity still needs fresh-boot revalidation"
+  },
+  "audit_scope": {
+    "operation_receipts_and_backups": "private",
+    "external_credential_file_byte_equality_claimed": false,
+    "K_successor_process_birth_identity_serialized_in_historical_receipt": false,
+    "K_current_process_observation_grants_new_control_authority": false
+  },
+  "closure": {
+    "timing": "Before the native MCP test jobs; the nine jobs and their logs subsequently add expected history",
+    "protected_tables_reviewed_per_node": 48,
+    "schema_preserved": true,
+    "nodes": {
+      "U": {
+        "other_protected_table_digests_exact": 47,
+        "startup_environment": "One exact observed successor startup postimage matched unchanged manager inputs",
+        "original_update_exit_code": 1,
+        "original_failure_phase": "release of exact operation admission gates",
+        "operation_gates_removed_once": 10,
+        "recovery": "Exact own-gate cleanup only; in-memory derived environment receipt; originals preserved",
+        "reapply_restart_or_process_adoption": false,
+        "original_schema_helper_identity_security_and_other_data_preserved": true,
+        "successor_supported_capability_attestations_fresh": 4
+      },
+      "W": {
+        "protected_table_digests_exact": 48,
+        "original_schema_preserved": true,
+        "original_pre_drain_attempt": "Failed the ACL prerequisite before draining",
+        "scoped_dacl_repairs_before_new_successful_operation": 3,
+        "root_database_identity_and_security_preserved": true,
+        "successor_supported_capability_attestations_fresh": 3,
+        "autonomous_copy_io_capability_invented": false,
+        "historical_attestations_and_retirements_preserved": true
+      },
+      "K": {
+        "protected_table_digests_exact": 48,
+        "original_schema_objects": 57,
+        "original_schema_preserved": true,
+        "root_database_and_worker_lock_metadata_preserved": true,
+        "successor_supported_capability_attestations_fresh": 4,
+        "historical_attestations_and_retirements_preserved": true
+      }
+    },
+    "maintenance_gates_at_final_closure": 0,
+    "unreleased_claims_at_final_closure": 0,
+    "scoped_private_operation_evidence": true,
+    "general_acl_repair_claimed": false,
+    "credential_mutation_actions": false
+  }
+}
