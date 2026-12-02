@@ -76,7 +76,8 @@ class CoreFrameTests(unittest.TestCase):
         packet = self.frame({'action': 'resources'})
         with patch.object(jobs, 'dispatch', return_value={'text': 'é🙂'}):
             self.assertEqual({'result': {'text': 'é🙂'}}, self.serve(packet))
-        for result in ({'text': 'x' * jobs.direct_execution.MAX_RESPONSE_BYTES}, {'x': float('nan')}):
+        for result in ({'text': 'x' * jobs.direct_execution.MAX_RESPONSE_BYTES},
+                       {'x': float('nan')}, {'text': '\ud800'}):
             with self.subTest(result_type=type(result['text' if 'text' in result else 'x']).__name__), \
                     patch.object(jobs, 'dispatch', return_value=result):
                 self.assertIn('original request ID', self.serve(packet)['error'])

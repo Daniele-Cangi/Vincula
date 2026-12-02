@@ -1991,7 +1991,7 @@ def core_rpc_serve(source, output, original_command):
         reply = {"error": str(error)}
     try:
         raw = json.dumps(reply, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    except (ValueError, TypeError, UnicodeError, RecursionError):
+    except (ValueError, TypeError, RecursionError):
         raw = b'{"error":"Core response could not be encoded; inspect the original request ID."}'
     if len(raw) + 1 > direct_execution.MAX_RESPONSE_BYTES:
         raw = b'{"error":"Core response exceeds its size limit; inspect the original request ID."}'
