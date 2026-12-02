@@ -226,7 +226,7 @@ class SDKTests(unittest.TestCase):
                     with self.assertRaises(subprocess.CalledProcessError):
                         self.prepare()
                 self.assertIn(b'pip ', original([environment / SDK.VENV_PYTHON, '-I', '-B', '-m', 'pip', '--version']).stdout)
-                self.assertEqual(evidence, (environment.stat().st_ino, (directory / SDK.INTENT).read_bytes(), self.catalog.read_bytes()))
+                self.assertEqual((environment.stat().st_ino, (directory / SDK.INTENT).read_bytes(), self.catalog.read_bytes()), evidence)
                 self.assertEqual(intent, self.intent())
                 self.assertFalse((directory / 'complete.json').exists())
                 if broken_metadata:
