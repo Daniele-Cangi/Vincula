@@ -19,6 +19,9 @@ import node_ssh
 import transfer_storage as STORE
 
 FORMAT = 'vincula-controller-sdk-v1'
+REQUIREMENTS = 'agent/requirements.txt'
+VENV_PYTHON = 'bin/python'
+INTENT = 'intent.json'
 PROBE = '''import importlib.metadata as m,json,sys
 from mcp.server import MCPServer
 from pydantic import BaseModel
@@ -56,9 +59,9 @@ def source_requirements(source, pin):
     source = INSTALL.absolute_path(source)
     manifest = INSTALL.release_manifest(source, pin)
     required = {'agent/controller_sdk.py', 'agent/mcp_entrypoint.py', 'agent/server.py',
-                'agent/requirements.txt', 'outputs/Windows Dock/windows_ssh.py'}
+                REQUIREMENTS, 'outputs/Windows Dock/windows_ssh.py'}
     INSTALL.require(required <= manifest['files'].keys(), 'The packaged MCP closure is incomplete.')
-    return source, manifest['files']['agent/requirements.txt']['sha256']
+    return source, manifest['files'][REQUIREMENTS]['sha256']
 
 
 def storage(account):
@@ -107,7 +110,7 @@ def private_environment(env, intent, account):
 
 
 def venv_python(env):
-    python = env / 'bin/python'
+    python = env / VENV_PYTHON
     INSTALL.require(python.is_file() and (env / 'pyvenv.cfg').is_file(), 'SDK venv is incomplete.')
     result = run([python, '-I', '-B', '-c', 'import sys; print(sys.prefix)'])
     INSTALL.require(result.stdout.decode().strip() == str(env), 'SDK Python selects a foreign environment.')
@@ -121,8 +124,8 @@ def observe(directory, intent, account, requirements):
                     'Foreign SDK environment; refusing repair.')
     INSTALL.require(catalog_identity(intent['catalog'], account) == intent['local_uuid'], 'Local catalog UUID changed.')
     INSTALL.require(interpreter(intent['interpreter']['path']) == intent['interpreter'], 'Base Python identity changed.')
-    if (env / 'bin/python').exists():
-        INSTALL.require(str((env / 'bin/python').resolve(strict=True)) == intent['interpreter']['resolved'],
+    if (env / VENV_PYTHON).exists():
+        INSTALL.require(str((env / VENV_PYTHON).resolve(strict=True)) == intent['interpreter']['resolved'],
                         'SDK Python no longer uses the original interpreter.')
     return env
 
@@ -152,7 +155,7 @@ def prepare_sdk(source, approved_sha256, catalog, *, python=None, _account=None,
     local_uuid = catalog_identity(catalog, account)
     directory = storage(account)
     if os.path.lexists(directory):
-        INSTALL.require(os.path.lexists(directory / 'intent.json'), 'Foreign SDK storage has no owner intent.')
+        INSTALL.require(os.path.lexists(directory / INTENT), 'Foreign SDK storage has no owner intent.')
     else:
         base = interpreter(python or '/usr/bin/python3')
         intent = {'format': FORMAT, 'uid': account.pw_uid, 'home': account.pw_dir,
@@ -160,10 +163,10 @@ def prepare_sdk(source, approved_sha256, catalog, *, python=None, _account=None,
             'requirements_sha256': requirements, 'interpreter': base,
             'catalog': str(INSTALL.absolute_path(catalog)), 'local_uuid': local_uuid,
             'environment': 'sdk-v1-' + uuid4().hex}
-        publish_private_directory(directory, 'intent.json', intent, 'storage', _fault)
+        publish_private_directory(directory, INTENT, intent, 'storage', _fault)
     STORE._directory(directory, private=True)
     with INSTALL.preparation_lock(directory):
-        path = directory / 'intent.json'
+        path = directory / INTENT
         intent = INSTALL.private_read(path, account)
         INSTALL.require(intent['catalog'] == str(catalog) and intent['local_uuid'] == local_uuid
             and (python is None or str(python) == intent['interpreter']['path']), 'Original SDK choices differ.')
@@ -176,12 +179,12 @@ def prepare_sdk(source, approved_sha256, catalog, *, python=None, _account=None,
         if not os.path.lexists(completion):
             # venv and pip run only before a durable completion. No relocation:
             # console-script shebangs reference this final versioned path.
-            if not (env / 'pyvenv.cfg').is_file() or not (env / 'bin/python').is_file():
+            if not (env / 'pyvenv.cfg').is_file() or not (env / VENV_PYTHON).is_file():
                 run([intent['interpreter']['path'], '-I', '-B', '-m', 'venv', env])
             private_environment(env, intent, account)
             python_path = venv_python(env)  # Before pip can have any installation effect.
             run([python_path, '-I', '-B', '-m', 'pip', '--isolated', 'install',
-                 '--disable-pip-version-check', '--no-cache-dir', '-r', source / 'agent/requirements.txt'])
+                 '--disable-pip-version-check', '--no-cache-dir', '-r', source / REQUIREMENTS])
             INSTALL.publish_record(completion, {'operation_id': intent['operation_id'], 'observed': qualified(env)})
         receipt = INSTALL.private_read(completion, account)
         INSTALL.require(receipt == {'operation_id': intent['operation_id'], 'observed': qualified(env)},
@@ -195,14 +198,14 @@ def serve(source, approved_sha256, *, _account=None):
     source, requirements = source_requirements(source, approved_sha256)
     directory = storage(account)
     STORE._directory(directory, private=True)
-    intent = INSTALL.private_read(directory / 'intent.json', account)
+    intent = INSTALL.private_read(directory / INTENT, account)
     env = observe(directory, intent, account, requirements)
     receipt = INSTALL.private_read(directory / 'complete.json', account)
     INSTALL.require(receipt == {'operation_id': intent['operation_id'], 'observed': qualified(env)},
                     'SDK completion no longer matches installed dependencies.')
     environment = {'HOME': account.pw_dir, 'USER': account.pw_name, 'LOGNAME': account.pw_name,
         'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'VINCULA_NODE_REGISTRY': intent['catalog']}
-    os.execve(str(env / 'bin/python'), [str(env / 'bin/python'), '-I', '-B',
+    os.execve(str(env / VENV_PYTHON), [str(env / VENV_PYTHON), '-I', '-B',
               str(source / 'agent/mcp_entrypoint.py')], environment)
 
 

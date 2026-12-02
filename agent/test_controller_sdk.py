@@ -77,7 +77,7 @@ class SDKTests(unittest.TestCase):
             with self.assertRaises((ValueError, OSError)):
                 self.prepare(**kw)
         self.assertFalse((SDK.storage(self.account) / 'intent.json').exists())
-        self.assertEqual(self.before, (self.catalog.read_bytes(), self.catalog.stat().st_ino))
+        self.assertEqual((self.catalog.read_bytes(), self.catalog.stat().st_ino), self.before)
         with patch.object(SDK, 'run', side_effect=AssertionError('No commands on invalid source')):
             with self.assertRaises(ValueError):
                 SDK.prepare_sdk(self.source, '0' * 64, self.catalog, _account=self.account)
@@ -145,7 +145,7 @@ class SDKTests(unittest.TestCase):
         self.assertEqual(intent, self.intent())
         self.assertEqual(inode, environment.stat().st_ino)
         self.assertFalse((SDK.storage(self.account) / 'complete.json').exists())
-        self.assertEqual(self.before, (self.catalog.read_bytes(), self.catalog.stat().st_ino))
+        self.assertEqual((self.catalog.read_bytes(), self.catalog.stat().st_ino), self.before)
         # Even an owned incomplete intent must not let pip follow a foreign bin.
         foreign = self.base / 'foreign-bin'
         foreign.mkdir()
@@ -234,9 +234,10 @@ asyncio.run(test())
         requirements.write_bytes(requirements.read_bytes() + b'\n# changed requirements contract\n')
         self.manifest['files']['agent/requirements.txt'] = {'sha256': sha256(requirements.read_bytes()).hexdigest(),
                                                            'bytes': requirements.stat().st_size}
+        changed_manifest = self.write_manifest()
         with patch.object(SDK, 'run', side_effect=AssertionError('Never install from serve')):
             with self.assertRaisesRegex(ValueError, 'dependencies differ'):
-                SDK.serve(self.source, self.write_manifest(), _account=self.account)
+                SDK.serve(self.source, changed_manifest, _account=self.account)
         # Same version receipt cannot conceal an incompatible installed MCP SDK.
         metadata = next(env.glob('lib/python*/site-packages/mcp-*.dist-info/METADATA'))
         metadata.write_text(metadata.read_text().replace('Version: 2.3.0', 'Version: 2.2.0', 1))
