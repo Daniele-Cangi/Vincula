@@ -156,6 +156,7 @@ class CoreDebTests(unittest.TestCase):
             self.assertEqual([entry.name for entry in archive.getmembers() if entry.isfile()], ['./control'])
             control = archive.extractfile('./control').read().decode()
             self.assertIn('Depends: python3 (>= 3.10), systemd\n', control)
+            self.assertIn('Recommends: python3-venv\n', control)
             self.assertIn('Architecture: all\n', control)
 
     def test_extracted_entrypoint_help_is_isolated_and_has_no_setup_effects(self):
@@ -249,6 +250,19 @@ class CoreDebBoundaryTests(unittest.TestCase):
             self.assertEqual(namespace['main'](['install', '--profile', 'ask', '--owner', 'receiver']), 0)
         fake.main.assert_called_once_with(['install', '--profile', 'ask', '--manifest-sha256', 'a' * 64,
                                           '--owner', 'receiver'])
+
+    def test_sdk_wrapper_uses_package_pin_and_no_receiver_profile(self):
+        namespace = self.wrapper()
+        fake = SimpleNamespace(main=Mock(return_value=0))
+        namespace['_verified_source'] = lambda: Path('/usr/lib/vincula-core/source')
+        with patch.object(os, 'geteuid', return_value=1000), patch.object(sys, 'path', list(sys.path)), \
+                patch.dict(sys.modules, {'controller_sdk': fake}):
+            self.assertEqual(namespace['main'](['prepare-sdk', '--catalog', '/private/nodes.json']), 0)
+            self.assertEqual(namespace['main'](['mcp-serve']), 0)
+        self.assertEqual(fake.main.call_args_list[0].args[0], ['prepare-sdk', '--release-dir',
+            '/usr/lib/vincula-core/source', '--manifest-sha256', 'a' * 64, '--catalog', '/private/nodes.json'])
+        self.assertEqual(fake.main.call_args_list[1].args[0], ['mcp-serve', '--release-dir',
+            '/usr/lib/vincula-core/source', '--manifest-sha256', 'a' * 64])
 
     def test_root_prepare_and_ambiguous_install_are_rejected_before_import(self):
         namespace = self.wrapper()

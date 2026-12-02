@@ -152,6 +152,11 @@ This is a source-based setup, not yet an automatic fresh-machine installer. Prep
 verified host fingerprints. Follow the [registry](docs/registro-nodi.md) or [invitation](docs/node-enrollment.md) guide for identities and
 routes. Configure only the roles each computer needs.
 
+For a packaged Linux origin with an existing private Core catalog, run `vincula-core prepare-sdk` as its owner, then configure the
+client once with command `/usr/bin/vincula-core` and arguments `["mcp-serve"]`. The optional [controller SDK](docs/controller-sdk.md)
+uses an owner-local venv; it needs Python 3.10+ and `python3-venv`, and requires no local worker. Destination Ask/Full policies and
+verified SSH routes remain authoritative. Receiving-only nodes do not need this SDK. The source-based alternative follows.
+
 1. Create a Python environment and install the Core dependencies from the repository root:
 
    ```sh

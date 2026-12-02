@@ -8,6 +8,10 @@ la avvia.
 
 ## Configurazione
 
+Per un controller Linux con pacchetto Core verificato e catalogo già valido,
+usare [prepare-sdk e il launcher stabile mcp-serve](controller-sdk.md).
+Le istruzioni da checkout seguenti restano disponibili come alternativa.
+
 Usa un checkout del repository sul PC da cui parte l’agente, con Python
 3.10 o successivo e la [configurazione SSH di Vincula](../README.md#configurazione)
 già funzionante. Per aggiungere altre macchine Linux o Windows, consulta

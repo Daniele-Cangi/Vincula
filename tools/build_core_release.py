@@ -62,7 +62,7 @@ def git(repository, operation, value):
             raise ValueError('Git object identifiers must be complete SHA-1 hex strings.')
         if operation == 'tree':
             argv = ['git', '-C', str(repository), 'ls-tree', '-rz', '--full-tree', value,
-                    '--', 'agent', 'LICENSE', 'LICENSES']
+                    '--', 'agent', 'LICENSE', 'LICENSES', 'outputs/Windows Dock/windows_ssh.py']
         else:
             argv = ['git', '-C', str(repository), 'cat-file', 'blob', value]
     else:
@@ -74,7 +74,7 @@ def git(repository, operation, value):
 
 def selected_entry(name):
     path = Path(name)
-    return name.startswith('LICENSE') or name.startswith('agent/') and (
+    return name == 'outputs/Windows Dock/windows_ssh.py' or name.startswith('LICENSE') or name.startswith('agent/') and (
         path.suffix == '.py' and not path.name.startswith('test_') or
         path.name.startswith('requirements') and path.suffix == '.txt')
 
