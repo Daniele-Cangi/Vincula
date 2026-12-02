@@ -138,7 +138,9 @@ class CoreRuntimeTests(unittest.TestCase):
                     self.run_owner(base / mode, mode)
 
     def run_owner(self, home, mode):
-        home.mkdir(mode=0o700)
+        # Windows mode0700 can grant a logon SID instead of the account SID.
+        # Use the same explicit account-private storage as the owner installer.
+        jobs.transfer_storage._directory(home, private=True, create=True)
         environment = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
                            LOCALAPPDATA=str(home / 'AppData'), SSH_ORIGINAL_COMMAND=jobs.CORE_RPC_COMMAND)
         root = home / ('AppData/Vincula-Jobs' if jobs.WINDOWS else '.local/share/vincula-jobs')
@@ -146,7 +148,10 @@ class CoreRuntimeTests(unittest.TestCase):
         catalog = home / 'catalog/nodes.json'
         prepared = subprocess.run([sys.executable, '-I', '-B', str(source / 'local_setup.py'),
             '--profile', mode, '--state-root', str(root), '--catalog', str(catalog)],
-            env=environment, capture_output=True, check=True, timeout=60)
+            env=environment, capture_output=True, timeout=60)
+        self.assertEqual(0, prepared.returncode,
+            'Private runtime preparation failed: ' +
+            (prepared.stdout + prepared.stderr).decode('utf-8', 'replace')[:8192])
         state = json.loads(prepared.stdout)['state_id']
         helper = root / 'jobs.py'
 
