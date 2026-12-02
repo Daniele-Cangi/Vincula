@@ -109,7 +109,7 @@ class SDKTests(unittest.TestCase):
                 # Reach dependency acquisition on retry: no fake completed SDK.
                 original = SDK.run
                 def no_acquisition(argv):
-                    if 'install' in argv:
+                    if 'install' in argv and '--help' not in argv:
                         raise subprocess.CalledProcessError(1, argv)
                     return original(argv)
                 with patch.object(SDK, 'run', side_effect=no_acquisition):
@@ -131,7 +131,7 @@ class SDKTests(unittest.TestCase):
     def test_pip_failure_preserves_private_original_intent_without_completion(self):
         original = SDK.run
         def fail(argv):
-            if 'install' in argv:
+            if 'install' in argv and '--help' not in argv:
                 raise subprocess.CalledProcessError(1, argv)
             return original(argv)
         with patch.object(SDK, 'run', side_effect=fail):
@@ -166,11 +166,97 @@ class SDKTests(unittest.TestCase):
                 self.prepare()
         self.assertEqual(b'foreign', sentinel.read_bytes())
 
+    def test_failed_ensurepip_recovers_original_venv_with_missing_or_broken_pip(self):
+        original = SDK.run
+        for broken_metadata in (False, True):
+            with self.subTest(broken_metadata=broken_metadata):
+                broken_source = b"raise RuntimeError('interrupted pip bootstrap')\n"
+                def interrupted(argv):
+                    if 'venv' in argv:
+                        # Real venv markers/python exist before ensurepip fails.
+                        original([*argv, '--without-pip'])
+                        environment = Path(argv[-1])
+                        if broken_metadata:
+                            original([environment / SDK.VENV_PYTHON, '-I', '-B', '-m', 'ensurepip'])
+                            package = next(environment.glob('lib/python*/site-packages/pip'))
+                            self.assertTrue(list(package.parent.glob('pip-*.dist-info')))
+                            (package / '_internal/commands/install.py').write_bytes(broken_source)
+                        raise subprocess.CalledProcessError(1, argv)
+                    return original(argv)
+                with patch.object(SDK, 'run', side_effect=interrupted):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        self.prepare()
+                directory = SDK.storage(self.account)
+                intent = self.intent()
+                environment = directory / intent['environment']
+                evidence = (environment.stat().st_ino, (directory / SDK.INTENT).read_bytes(), self.catalog.read_bytes())
+                self.assertTrue((environment / 'pyvenv.cfg').is_file())
+                self.assertTrue((environment / SDK.VENV_PYTHON).is_file())
+                if broken_metadata:
+                    # Version alone would miss this incomplete installer module.
+                    self.assertIn(b'pip ', original([environment / SDK.VENV_PYTHON, '-I', '-B', '-m', 'pip', '--version']).stdout)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    original([environment / SDK.VENV_PYTHON, '-I', '-B', '-m', 'pip', '--isolated', 'install', '--help'])
+                # Lose the process during partial quarantine or rebootstrap.
+                if broken_metadata:
+                    publish = SDK.STORE.publish_new
+                    def interrupted_move(source, target):
+                        publish(source, target)
+                        if any(part.startswith('.incomplete-pip-') for part in Path(target).parts):
+                            raise RuntimeError('interrupted pip quarantine')
+                    with patch.object(SDK.STORE, 'publish_new', side_effect=interrupted_move):
+                        with self.assertRaisesRegex(RuntimeError, 'interrupted pip quarantine'):
+                            self.prepare()
+                    self.assertTrue(list(environment.glob('.incomplete-pip-*')))
+                else:
+                    def interrupted_rebootstrap(argv):
+                        if 'venv' in argv:
+                            original([*argv, '--without-pip'])
+                            raise subprocess.CalledProcessError(1, argv)
+                        return original(argv)
+                    with patch.object(SDK, 'run', side_effect=interrupted_rebootstrap):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            self.prepare()
+                self.assertFalse((directory / 'complete.json').exists())
+                def no_acquisition(argv):
+                    if 'install' in argv and '--help' not in argv:
+                        raise subprocess.CalledProcessError(1, argv)
+                    return original(argv)
+                with patch.object(SDK, 'run', side_effect=no_acquisition):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        self.prepare()
+                self.assertIn(b'pip ', original([environment / SDK.VENV_PYTHON, '-I', '-B', '-m', 'pip', '--version']).stdout)
+                self.assertEqual(evidence, (environment.stat().st_ino, (directory / SDK.INTENT).read_bytes(), self.catalog.read_bytes()))
+                self.assertEqual(intent, self.intent())
+                self.assertFalse((directory / 'complete.json').exists())
+                if broken_metadata:
+                    archived = list(environment.glob('.incomplete-pip-*/lib/python*/site-packages/pip/_internal/commands/install.py'))
+                    self.assertEqual([broken_source], [path.read_bytes() for path in archived])
+                # A subsequent retry observes the repaired pip instead of rebuilding it.
+                def no_rebuild(argv):
+                    self.assertNotIn('venv', argv)
+                    return no_acquisition(argv)
+                with patch.object(SDK, 'run', side_effect=no_rebuild):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        self.prepare()
+                shutil.rmtree(directory)  # Only this disposable fixture's SDK.
+
     @unittest.skipUnless(os.environ.get('VINCULA_TEST_WHEELHOUSE'), 'Private wheelhouse required for real SDK qualification')
     def test_real_sdk_controller_only_stdio_current_source_and_exact_retry(self):
         original = SDK.run
+        def interrupted(argv):
+            if 'venv' in argv:
+                original([*argv, '--without-pip'])
+                raise subprocess.CalledProcessError(1, argv)
+            return original(argv)
+        with patch.object(SDK, 'run', side_effect=interrupted):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.prepare()
+        original_intent = self.intent()
+        original_environment = SDK.storage(self.account) / original_intent['environment']
+        original_inode = original_environment.stat().st_ino
         def offline(argv):
-            if 'install' in argv:
+            if 'install' in argv and '--help' not in argv:
                 environment = Path(argv[0]).parent.parent
                 (environment / 'pip.conf').write_text('[global]\ntarget = ' + str(self.base / 'foreign-pip-target') + '\n')
                 config_command = [str(argv[0]), '-I', '-B', '-m', 'pip', '--isolated', 'config', 'list']
@@ -182,6 +268,8 @@ class SDKTests(unittest.TestCase):
             return original(argv)
         with patch.object(SDK, 'run', side_effect=offline):
             result = self.prepare()
+        self.assertEqual(original_intent, self.intent())
+        self.assertEqual(original_inode, original_environment.stat().st_ino)
         self.assertFalse((self.base / 'foreign-pip-target').exists())
         self.assertTrue(result['sdk_ready'])
         self.assertFalse(result['ready'])
@@ -195,6 +283,23 @@ class SDKTests(unittest.TestCase):
         with patch.object(SDK, 'run', side_effect=lambda argv: self.fail('No pip install on retry') if 'install' in argv else original(argv)):
             self.assertTrue(self.prepare()['sdk_ready'])
         self.assertEqual(evidence, {name: ((directory / name).read_bytes(), (directory / name).stat().st_ino) for name in evidence})
+        # A completed SDK is observed, never silently repaired by bootstrap.
+        pip_main = next(env.glob('lib/python*/site-packages/pip/__main__.py'))
+        pip_source = pip_main.read_bytes()
+        broken_pip = b"raise RuntimeError('completed SDK pip changed')\n"
+        pip_main.write_bytes(broken_pip)
+        def no_repair(argv):
+            self.assertNotIn('venv', argv)
+            self.assertNotIn('install', argv)
+            return original(argv)
+        try:
+            with patch.object(SDK, 'run', side_effect=no_repair):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.prepare()
+            self.assertEqual(broken_pip, pip_main.read_bytes())
+            self.assertEqual(evidence, {name: ((directory / name).read_bytes(), (directory / name).stat().st_ino) for name in evidence})
+        finally:
+            pip_main.write_bytes(pip_source)  # Restore only this private fixture.
         # Exercise the extracted payload under -I, with no checkout in sys.path.
         client_code = '''import asyncio,json,sys
 from mcp import Client,StdioServerParameters
@@ -249,7 +354,7 @@ asyncio.run(test())
     def test_real_local_setup_worker_ask_full_and_running_job_survive_retry(self):
         original = SDK.run
         def offline(argv):
-            if 'install' in argv:
+            if 'install' in argv and '--help' not in argv:
                 environment = Path(argv[0]).parent.parent
                 (environment / 'pip.conf').write_text('[global]\ntarget = ' + str(self.base / 'foreign-pip-target') + '\n')
                 config_command = [str(argv[0]), '-I', '-B', '-m', 'pip', '--isolated', 'config', 'list']

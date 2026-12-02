@@ -53,8 +53,14 @@ Ogni subprocess SDK imposta `PIP_CONFIG_FILE` al dispositivo nullo OS: i file
 fuori dallo SDK; `--isolated` da solo non disabilita tutte queste configurazioni.
 
 Una ripetizione osserva uno SDK completato e non esegue installazioni o upgrade.
-Un tentativo incompleto riprende soltanto il venv marcato dall'intento originale;
-un ambiente estraneo viene rifiutato, senza cancellarlo o ripararlo. Un errore
+Un tentativo incompleto riprende soltanto il venv marcato dall'intento originale.
+Se un arresto durante ensurepip lascia Python e `pyvenv.cfg` ma pip assente o
+non caricabile, il retry verifica il venv e ripete il bootstrap allo stesso
+percorso. Eventuali file pip, metadata pip e suoi script incompleti vengono
+conservati in una quarantena privata interna prima del bootstrap: metadata
+presenti della stessa versione non devono far saltare la riparazione. Le altre
+distribuzioni restano intatte; uno SDK già completato non viene riparato.
+Un ambiente estraneo viene rifiutato, senza cancellarlo o ripararlo. Un errore
 non pubblica una ricevuta completa e restituisce `ready: false`. Non eliminare
 l'intento per riparare un errore: esaminare le prove e correggere il prerequisito.
 Non sono supportate migrazioni implicite di interprete, catalogo o dipendenze.

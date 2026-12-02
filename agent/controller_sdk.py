@@ -130,6 +130,52 @@ def observe(directory, intent, account, requirements):
     return env
 
 
+def quarantine_incomplete_pip(env, python, version):
+    """Preserve a failed bootstrap without trusting pip's possibly stale metadata."""
+    paths = json.loads(run([python, '-I', '-B', '-c',
+        "import json,sysconfig; print(json.dumps([sysconfig.get_path('purelib'),sysconfig.get_path('platlib')]))"]).stdout)
+    candidates = set()
+    for value in paths:
+        site = INSTALL.absolute_path(value).resolve(strict=True)
+        INSTALL.require(site.is_relative_to(env), 'SDK package directory is outside its original environment.')
+        candidates.update((site / 'pip', *site.glob('pip-*.dist-info')))
+    candidates.update(env / 'bin' / name for name in ('pip', 'pip3', 'pip' + '.'.join(map(str, version[:2]))))
+    existing = sorted(path for path in candidates if os.path.lexists(path))
+    if existing:
+        archive = env / ('.incomplete-pip-' + uuid4().hex)
+        STORE._directory(archive, create=True, private=True)
+        for path in existing:
+            INSTALL.require(not path.is_symlink(), 'Refuse an unexpected pip bootstrap redirect.')
+            target = archive / path.relative_to(env)
+            STORE._directory(target.parent, create=True, private=True)
+            STORE.publish_new(path, target)
+            STORE._sync_directory(path.parent)
+            STORE._sync_directory(target.parent)
+        STORE._sync_directory(env)
+
+
+def prepare_venv(env, intent, account):
+    """Resume only the original owned venv, including interrupted ensurepip."""
+    bootstrap = [intent['interpreter']['path'], '-I', '-B', '-m', 'venv', env]
+    if not (env / 'pyvenv.cfg').is_file() or not (env / VENV_PYTHON).is_file():
+        run(bootstrap)
+    private_environment(env, intent, account)
+    python = venv_python(env)
+    command = [python, '-I', '-B', '-m', 'pip', '--isolated', 'install', '--help']
+    try:
+        run(command)
+    except subprocess.CalledProcessError:
+        # Load the installer without writing or accessing the network.
+        # pyvenv.cfg/bin/python can outlive a failed ensurepip. Stale metadata
+        # can also make ensurepip --upgrade skip an unimportable pip package.
+        quarantine_incomplete_pip(env, python, intent['interpreter']['version'])
+        run(bootstrap)
+        private_environment(env, intent, account)
+        python = venv_python(env)
+        run(command)
+    return python
+
+
 def qualified(env):
     python = venv_python(env)
     run([python, '-I', '-B', '-m', 'pip', 'check'])
@@ -179,10 +225,7 @@ def prepare_sdk(source, approved_sha256, catalog, *, python=None, _account=None,
         if not os.path.lexists(completion):
             # venv and pip run only before a durable completion. No relocation:
             # console-script shebangs reference this final versioned path.
-            if not (env / 'pyvenv.cfg').is_file() or not (env / VENV_PYTHON).is_file():
-                run([intent['interpreter']['path'], '-I', '-B', '-m', 'venv', env])
-            private_environment(env, intent, account)
-            python_path = venv_python(env)  # Before pip can have any installation effect.
+            python_path = prepare_venv(env, intent, account)
             run([python_path, '-I', '-B', '-m', 'pip', '--isolated', 'install',
                  '--disable-pip-version-check', '--no-cache-dir', '-r', source / REQUIREMENTS])
             INSTALL.publish_record(completion, {'operation_id': intent['operation_id'], 'observed': qualified(env)})
