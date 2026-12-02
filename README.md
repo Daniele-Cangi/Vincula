@@ -99,9 +99,10 @@ guarantees and next step](docs/discovery-core-bridge.md).
 
 ## Platform support and validation
 
-The documented installed runtime has **27 helpers and 39 MCP tools** across Ubuntu, Windows and Kali. The [current source](agent/server.py)
-exposes **40 tools**, including the optional Discovery bridge. A source change or a passing test is not a deployment, and already-open MCP
-clients do not automatically acquire newly added tools.
+As of **December 2, 2026**, the installed runtime has **27 helpers**; new MCP sessions from Ubuntu, Windows and Kali expose **40 tools**. The
+[installed main `e9cd6a3` qualification](docs/collaudo-core27-mcp40-20261202.md) verifies fresh saved-profile clients on all three origins
+and nine native execution directions. The sampled already-open Codex binding still exposes 39 tools; saved profiles and fresh sessions
+are distinct from active connections. Existing clients acquire changes on their normal refresh; this rollout did not restart open apps.
 
 | Platform | Verified Core roles | Remaining startup qualification |
 | --- | --- | --- |
@@ -112,8 +113,9 @@ clients do not automatically acquire newly added tools.
 
 | Physical acceptance | Evidence |
 | --- | --- |
+| Installed main Core27, 40 tools from three origins and nine native execution directions, December 2 | [Current rollout](docs/collaudo-core27-mcp40-20261202.md), [structured results](docs/collaudi/2026-12-02-core27-mcp40.json) |
 | Native programs from each of three origins to each destination: nine checks, logs and intentional exit `7` | [Rollout](docs/collaudo-rollout-core.md), [structured receipts](docs/collaudi/2026-11-26-rollout-core.json) |
-| Installed 39-tool Core27 and native plans recovered from fresh Windows/Kali clients | [Runtime rollout](docs/collaudo-core27-installato.md), [native plans](docs/collaudo-piani-nativi-installati.md) |
+| November 29 installed 39-tool Core27 and native plans recovered from fresh Windows/Kali clients | [Runtime rollout](docs/collaudo-core27-installato.md), [native plans](docs/collaudo-piani-nativi-installati.md) |
 | Six file directions, **67,109,121 bytes per file**, independent destination hashes | [File acceptance](docs/collaudo-file-sei-direzioni.md) |
 | Windows Stop, Kali explicit resume, original transfer UUID and verified blocks retained | [Stop and resume](docs/collaudo-stop-windows-ripresa-kali.md) |
 | Windows-primary three-screen mouse, keyboard and all six text-clipboard directions | [Desktop qualification](docs/desktop-multinode-implementation.md) |
@@ -126,7 +128,7 @@ For the optional bridge, candidate [`c3d4587`](https://github.com/Daniele-Cangi/
 passed 27 targeted Linux tests. Native Windows qualification ran 27 tests: **25 passed, two expected skips** for Linux-only `setsid` and
 unavailable symlink privilege, zero failures or errors. These include SQLite snapshots, provider-tree cleanup and real MCP stdio fixtures.
 [Windows qualification receipt](https://github.com/Daniele-Cangi/Vincula/pull/43#issuecomment-7291502214). This does not certify real
-Discovery enrollment or installation on existing nodes.
+Discovery enrollment or installation of the Discovery provider on existing nodes.
 
 ### Distributed computing benchmarks
 
