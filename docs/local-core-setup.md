@@ -177,11 +177,14 @@ Il recupero riapre l’ammissione quando l’identità del worker e i file
 corrispondono alla fase registrata. Se la procedura si è fermata prima
 del drenaggio, conserva il worker originale. Se il candidato o il
 predecessore ripristinato è già attivo, verifica la sua generazione e
-completa la ricevuta. Può anche riavviare il predecessore
-quando il ritiro è confermato e la pubblicazione degli helper deve
-ancora iniziare. Usa in quel caso i diritti di avvio del gestore già
-previsti. Una pubblicazione incompleta o un avvio di esito incerto
-mantiene chiusa l’ammissione per la riconciliazione.
+completa la ricevuta. Quando il ritiro è confermato e l’avvio del
+candidato deve ancora iniziare o è terminato con un errore confermato,
+ripristina gli helper già sostituiti e il riferimento al rilascio
+precedente. Prima di ogni sostituzione
+registra l’identità del file di ripristino, così un’altra sessione può
+riprendere anche un rollback interrotto. L’avvio del predecessore usa i
+diritti del gestore già previsti. Un file estraneo alle ricevute
+o un avvio di esito incerto mantiene chiusa l’ammissione.
 
 Le prove native interrompono il processo che applica l’aggiornamento
 e avviano un secondo processo sullo stesso UUID. Verificano la

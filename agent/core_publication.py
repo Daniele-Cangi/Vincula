@@ -7,9 +7,11 @@ import base64
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import stat
 from uuid import uuid4
 
+from core_maintenance import read_record
 import core_upgrade
 import jobs
 from linux_install import publish_record, release_manifest, require
@@ -144,6 +146,99 @@ def _replace(source, target):
     storage._sync_directory(target.parent)
 
 
+def _stage(root, raw, expected, protection):
+    require(sha256(raw).hexdigest() == expected, "The approved helper bytes changed.")
+    path, created = _empty_stage(root, protection)
+    try:
+        with storage._open(path, private=jobs.WINDOWS, write=True) as stream:
+            require(os.path.samestat(os.fstat(stream.fileno()), created), "The empty helper stage changed.")
+            _write(stream, raw)
+        snapshot, _ = _snapshot(path)
+        require(snapshot["sha256"] == expected and snapshot["protection"] == protection, "The helper stage changed.")
+        return path, snapshot
+    except BaseException:
+        storage._unlink_owned(path, created)
+        raise
+
+
+def _stage_record(root, record):
+    path = Path(record["path"])
+    require(path.parent == root and re.fullmatch(r"\.core-helper-[0-9a-f]{32}", path.name),
+            "The helper stage points outside the current runtime.")
+    return path, record["proof"]
+
+
+def read_publication(fence, commit, original_pins):
+    journal = read_record(fence.directory, "helpers-intent.json", optional=True)
+    if journal is None:
+        return None
+    before = journal["before"]
+    require(journal["source_commit"] == commit and {name: proof["sha256"] for name, proof in before.items()} == original_pins
+            and set(journal["staged"]) <= set(before), "The helper publication belongs to another operation.")
+    staged = {name: _stage_record(fence.root, receipt) for name, receipt in journal["staged"].items()}
+    require(all(proof["protection"] == before[name]["protection"] and proof["sha256"] != before[name]["sha256"]
+                for name, (_, proof) in staged.items()), "The candidate stage differs from the original publication.")
+    return before, staged
+
+
+def _restoration_stage(fence, name, before):
+    record = read_record(fence.directory, name + ".restore.json", optional=True)
+    if record is None:
+        return None
+    pending = _stage_record(fence.root, record)
+    require(all(pending[1][key] == before[key] for key in ("sha256", "protection")),
+            f"The restoration stage for {name} differs from the original helper.")
+    return pending
+
+
+def restore_locked(fence, commit, before, staged):
+    """Run with the original admission fence and worker lock held."""
+    root, directory = fence.root, fence.directory
+    restoring = {}
+    for name in staged:
+        stage = _restoration_stage(fence, name, before[name])
+        if stage is not None:
+            restoring[name] = stage
+    for path, proof in (*staged.values(), *restoring.values()):
+        if os.path.lexists(path):
+            require(_snapshot(path)[0] == proof, "A recorded helper stage was replaced.")
+    current = {}
+    for name, original in before.items():
+        proof, _ = _snapshot(root / name)
+        expected = [original] if name not in staged else [original, staged[name][1]]
+        if name in restoring:
+            expected = [staged[name][1], restoring[name][1]]
+        require(proof in expected, f"The helper {name} has an unrecognized file or security descriptor.")
+        current[name] = proof
+    for name in sorted(staged, key=lambda name: (name == "jobs.py", name), reverse=True):
+        if current[name] == before[name]:
+            continue
+        if name not in restoring:
+            with storage._open(directory / (name + ".before"), private=True) as stream:
+                raw = _read(stream)
+            path, proof = _stage(root, raw, before[name]["sha256"], before[name]["protection"])
+            storage._sync_directory(root)
+            publish_record(directory / (name + ".restore.json"), {"path": str(path), "proof": proof})
+            restoring[name] = (path, proof)
+        path, proof = restoring[name]
+        if current[name] != proof:
+            target = root / name
+            require(_snapshot(target)[0] == current[name] and _snapshot(path)[0] == proof,
+                    "A helper changed before restoration.")
+            _replace(path, target)
+    for name, original in before.items():
+        expected = restoring[name][1] if name in restoring else original
+        require(_snapshot(root / name)[0] == expected, f"The restored helper {name} differs from the backup.")
+    for path, proof in staged.values():
+        if os.path.lexists(path):
+            require(_snapshot(path)[0] == proof, "A remaining helper stage has changed.")
+            path.unlink()
+    storage._sync_directory(root)
+    result = {"version": 2, "restored": sorted(restoring), "source_commit": commit}
+    publish_record(directory / "helpers-restored.json", result)
+    return result
+
+
 class HelperPublication:
     """Keep the original byte images and restore only known replacements."""
 
@@ -167,21 +262,6 @@ class HelperPublication:
         self.original = {}
         self.staged = {}
 
-    def _stage(self, raw, expected, protection):
-        require(sha256(raw).hexdigest() == expected, "The approved helper bytes changed.")
-        path, created = _empty_stage(self.root, protection)
-        try:
-            with storage._open(path, private=jobs.WINDOWS, write=True) as stream:
-                require(os.path.samestat(os.fstat(stream.fileno()), created), "The empty helper stage changed.")
-                _write(stream, raw)
-            snapshot, _ = _snapshot(path)
-            require(snapshot["sha256"] == expected and snapshot["protection"] == protection,
-                    "The helper stage changed.")
-            return path, snapshot
-        except BaseException:
-            storage._unlink_owned(path, created)
-            raise
-
     def _known_postimages(self):
         current = {}
         for name, original in self.original.items():
@@ -193,30 +273,7 @@ class HelperPublication:
         return current
 
     def _restore_locked(self):
-        current = self._known_postimages()
-        restored = []
-        for name in reversed(self.staged):
-            original = self.original[name]
-            if current[name] == original:
-                continue
-            with storage._open(self.directory / (name + ".before"), private=True) as stream:
-                raw = _read(stream)
-            path, proof = self._stage(raw, original["sha256"], original["protection"])
-            target = self.root / name
-            require(_snapshot(target)[0] == current[name], "The helper changed before restoration.")
-            _replace(path, target)
-            require(_snapshot(target)[0] == proof, "The restored helper differs from the backup.")
-            self.original[name] = proof
-            restored.append(name)
-        self._known_postimages()
-        for path, proof in self.staged.values():
-            if os.path.lexists(path):
-                require(_snapshot(path)[0] == proof, "A remaining helper stage has changed.")
-                path.unlink()
-        storage._sync_directory(self.root)
-        result = {"restored": sorted(restored), "source_commit": self.manifest["source_commit"]}
-        publish_record(self.directory / "helpers-restored.json", result)
-        return result
+        return restore_locked(self.fence, self.manifest["source_commit"], self.original, self.staged)
 
     def restore(self):
         require(self.original and (self.directory / "helpers-intent.json").is_file(), "Use the original helper publication.")
@@ -239,7 +296,8 @@ class HelperPublication:
                     with storage._open(self.directory / (name + ".before"), create=True, private=True, write=True) as stream:
                         _write(stream, backup)
                     with storage._open(self.release / "agent" / name) as stream:
-                        self.staged[name] = self._stage(_read(stream), digest, proof["protection"])
+                        self.staged[name] = _stage(self.root, _read(stream), digest, proof["protection"])
+            storage._sync_directory(self.root)
             publish_record(self.directory / "helpers-intent.json", {
                 "source_commit": self.manifest["source_commit"], "before": self.original,
                 "staged": {name: {"path": str(path), "proof": proof} for name, (path, proof) in self.staged.items()}})

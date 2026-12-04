@@ -247,3 +247,44 @@ class CoreMaintenanceTests(unittest.TestCase):
             restored = self.launch([str(self.original), "worker"])
             receipt = fence.release(self.observe(restored), expected_capability=self.copy_capability(self.original))
             self.assertTrue(receipt["admission_reopened"])
+
+    def test_interrupted_publication_and_restoration_resume_from_disk(self):
+        original, generation, staged = self.stage_upgrade()
+        operation = str(uuid4())
+        replace = publication._replace
+        protection = publication._snapshot(self.root / "node_ssh.py")[0]["protection"]
+
+        def replaced_then_exit(source, target):
+            replace(source, target)
+            raise SystemExit(73)
+
+        with maintenance.AdmissionFence(self.root, self.receipts, operation) as fence:
+            fence.lock_operation()
+            fence.acquire(generation)
+            (self.root / "worker.stop").touch()
+            self.assertEqual(original.wait(timeout=15), 0)
+            change = publication.HelperPublication(fence, staged["staged_release"], staged)
+            with patch.object(publication, "_replace", replaced_then_exit), self.assertRaises(SystemExit):
+                change.publish()
+
+        with maintenance.AdmissionFence(self.root, self.receipts, operation) as fence:
+            fence.lock_operation()
+            self.assertTrue(fence.resume())
+            images = publication.read_publication(fence, staged["source_commit"], staged["installed_helpers"])
+            with fence.hold_for_publication(), patch.object(publication, "_replace", replaced_then_exit):
+                with self.assertRaises(SystemExit):
+                    publication.restore_locked(fence, staged["source_commit"], *images)
+
+        with maintenance.AdmissionFence(self.root, self.receipts, operation) as fence:
+            fence.lock_operation()
+            self.assertTrue(fence.resume())
+            images = publication.read_publication(fence, staged["source_commit"], staged["installed_helpers"])
+            with fence.hold_for_publication():
+                result = publication.restore_locked(fence, staged["source_commit"], *images)
+            self.assertEqual(result["restored"], ["node_ssh.py"])
+            self.assertEqual(publication._snapshot(self.root / "node_ssh.py")[0]["protection"], protection)
+            self.assertEqual(core_upgrade._installed_helpers(self.root), staged["installed_helpers"])
+            self.assertEqual(list(self.root.glob(".core-helper-*")), [])
+            worker = self.launch([str(self.original), "worker"])
+            receipt = fence.release(self.observe(worker), expected_capability=self.copy_capability(self.original))
+            self.assertTrue(receipt["admission_reopened"])

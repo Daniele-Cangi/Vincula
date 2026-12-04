@@ -10,6 +10,7 @@ from uuid import UUID
 import core_maintenance
 from core_maintenance import read_record
 import core_publication
+import core_release_selector
 import core_service
 import core_upgrade
 import jobs
@@ -58,30 +59,37 @@ def _finish_receipt(fence, intent):
     return result
 
 
-def _verify_files(fence, intent, pins, *, candidate):
+def verify_files(fence, intent, pins, *, candidate):
     require(core_upgrade._installed_helpers(fence.root) == pins,
             "The installed helpers do not match the recorded release.")
-    journal = read_record(fence.directory, "helpers-intent.json", optional=True)
+    journal = core_publication.read_publication(fence, intent["source_commit"], intent["installed_helpers"])
     require(journal is not None or not candidate, "The original helper publication record is unavailable.")
     if journal is None:
         return
-    require(journal["source_commit"] == intent["source_commit"]
-            and set(journal["before"]) == set(pins), "The helper publication belongs to another operation.")
+    before, stages = journal
     if candidate:
         published = read_record(fence.directory, "helpers-published.json")
         require(published["source_commit"] == intent["source_commit"]
-                and set(published["published"]) == set(journal["staged"]), "The candidate publication is incomplete.")
+                and set(published["published"]) == set(stages), "The candidate publication is incomplete.")
     else:
         restored = read_record(fence.directory, "helpers-restored.json")
-        require(restored["source_commit"] == intent["source_commit"], "The helper restoration could not be confirmed.")
+        require(restored["source_commit"] == intent["source_commit"] and set(restored["restored"]) <= set(stages),
+                "The helper restoration could not be confirmed.")
     for name in pins:
-        before = journal["before"][name]
         installed, _ = core_publication._snapshot(fence.root / name)
         if candidate:
-            proof = journal["staged"].get(name, {"proof": before})["proof"]
+            proof = stages.get(name, (None, before[name]))[1]
             require(installed == proof, f"The published helper {name} has changed.")
         else:
-            require(installed["protection"] == before["protection"], f"The restored helper {name} changed protection.")
+            if name in restored["restored"]:
+                stage = core_publication._restoration_stage(fence, name, before[name])
+                require(stage is not None or restored.get("version") is None,
+                        f"The original restoration stage for {name} is unavailable.")
+                # Older completed restorations recorded the bytes and protection census without stage identities.
+                proof = stage[1] if stage is not None else {**before[name], "identity": installed["identity"]}
+            else:
+                proof = before[name]
+            require(installed == proof, f"The restored helper {name} has changed.")
 
 
 def _verify_entrypoint(manager, intent, *, candidate):
@@ -111,7 +119,8 @@ def _recover_live(manager, fence, intent):
     elif read_record(directory, "predecessor-start-requested.json", optional=True) == previous:
         status = "restored_previous"
     else:
-        require(read_record(directory, "candidate-start-requested.json", optional=True) == previous,
+        require(read_record(directory, "candidate-start-requested.json", optional=True) == previous
+                and read_record(directory, "candidate-start-failed.json", optional=True) is None,
                 "The current worker was not selected by this activation.")
         status = "activated"
     candidate = status == "activated"
@@ -121,7 +130,7 @@ def _recover_live(manager, fence, intent):
         manifest = release_manifest(directory.parent / ("release-" + pin), pin)
         require(manifest["source_commit"] == intent["source_commit"], "The approved release has changed.")
         pins = {name: manifest["files"]["agent/" + name]["sha256"] for name in jobs.HELPERS}
-    _verify_files(fence, intent, pins, candidate=candidate)
+    verify_files(fence, intent, pins, candidate=candidate)
     _verify_entrypoint(manager, intent, candidate=candidate)
     require(manager.verify_current() == running, "The recovered worker changed before reopening.")
     expected = capability(pins) if candidate else _original_capability(fence, intent)
@@ -135,13 +144,30 @@ def _restart_retired(manager, fence, intent):
     drained = {"generation": intent["original_generation"]}
     receipt = read_record(directory, "worker-drained.json", optional=True)
     require(receipt is None or receipt == drained, "The original retirement record differs.")
-    require(not any(os.path.lexists(directory / name) for name in (
-        "helpers-intent.json", "candidate-start-requested.json", "predecessor-start-requested.json")),
-        "The retired worker has an incomplete publication or start. Retain the original admission fence.")
-    _verify_files(fence, intent, intent["installed_helpers"], candidate=False)
+    request = read_record(directory, "candidate-start-requested.json", optional=True)
+    failure = read_record(directory, "candidate-start-failed.json", optional=True)
+    failed = request == {"unit": manager.unit} and failure == {"terminal": True}
+    require(not os.path.lexists(directory / "predecessor-start-requested.json")
+            and (failed or request is None and failure is None),
+        "The previous start request remains unconfirmed. Retain the original admission fence.")
     require(manager.authorize(), "Restarting the retired worker requires its native start permission.")
-    manager.bind_retired(intent)
+    manager.bind_retired(intent, candidate_failed=failed)
     publish_record(directory / "worker-drained.json", drained)
+    journal = core_publication.read_publication(fence, intent["source_commit"], intent["installed_helpers"])
+    selector = intent["release_selector"]
+    with fence.hold_for_publication():
+        if selector is not None:
+            current, _ = core_release_selector.selection(fence.root)
+            previous = selector["previous"]
+            require(current == previous or journal is not None and current == selector["candidate"],
+                    "The interrupted systemd release reference is unrecognized.")
+            path = core_release_selector.entrypoint(fence.root, manager.baseline, previous)
+            require(str(path) == intent["original_argv"][-2], "The original release reference has changed.")
+        if journal is not None and read_record(directory, "helpers-restored.json", optional=True) is None:
+            core_publication.restore_locked(fence, intent["source_commit"], *journal)
+        verify_files(fence, intent, intent["installed_helpers"], candidate=False)
+        if selector is not None and current != previous:
+            core_release_selector.switch(fence.root, current, previous)
     publish_record(directory / "predecessor-start-requested.json", {"unit": manager.unit})
     running = manager.start()
     manager.verify_selected(running)

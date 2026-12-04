@@ -225,7 +225,7 @@ class SystemdWorker:
     def idle_for_recovery(self):
         return self._idle_unit(self._show())
 
-    def bind_retired(self, intent):
+    def bind_retired(self, intent, *, candidate_failed=False):
         self.definition = intent["definition_sha256"]
         self._check_definition()
         self.original = {"argv": intent["original_argv"], "invocation": intent["original_invocation"]}
@@ -234,9 +234,10 @@ class SystemdWorker:
         self.baseline = self._baseline(command)
         worker = self._worker()
         status = self._show()
-        require(self._idle_unit(status) and status["Result"] == "success" and not self._lock_owners()
+        require(self._idle_unit(status) and (status["Result"] != "success") == candidate_failed
+                and not self._lock_owners()
                 and worker and worker["stopped"] and worker["generation"] == self.generation
-                and self._expected_argv() == self.original["argv"]
+                and (self.baseline is not None) == (intent["release_selector"] is not None)
                 and (self.baseline is not None or command == self.original["argv"]),
                 "The retired systemd worker could not be bound to the original activation.")
 

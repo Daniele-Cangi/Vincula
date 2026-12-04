@@ -290,14 +290,15 @@ class TaskSchedulerWorker:
         task = self._task()
         return task.State == READY and task.GetInstances(0).Count == 0
 
-    def bind_retired(self, intent):
+    def bind_retired(self, intent, *, candidate_failed=False):
         self.definition = intent["definition_sha256"]
         self._bind_task()
         self.original = {"argv": intent["original_argv"], "invocation": intent["original_invocation"]}
         self.generation = intent["original_generation"]
         task = self._task()
         worker = self._worker()
-        require(task.State == READY and task.GetInstances(0).Count == 0 and task.LastTaskResult == 0
+        require(task.State == READY and task.GetInstances(0).Count == 0
+                and (task.LastTaskResult != 0) == candidate_failed
                 and not self._lock_held() and self.argv == self.original["argv"]
                 and worker and worker["stopped"] and worker["generation"] == self.generation,
                 "The retired Windows worker could not be bound to the original activation.")

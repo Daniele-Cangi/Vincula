@@ -90,8 +90,6 @@ def activate(source, pin, catalog, directory, manager):
         try:
             change.publish()
         except (OSError, ValueError):
-            require(core_upgrade._installed_helpers(manager.root) == staged["installed_helpers"],
-                    "The helper publication remains uncertain. Review the activation receipts.")
             restored = True
         else:
             restored = False
@@ -110,12 +108,13 @@ def activate(source, pin, catalog, directory, manager):
                 change.restore()
                 restored = True
         if restored:
+            expected = staged["installed_helpers"]
+            core_activation_recovery.verify_files(fence, intent, expected, candidate=False)
             publish_record(directory / "predecessor-start-requested.json", {"unit": manager.unit})
             running = manager.start()
-            expected = staged["installed_helpers"]
         else:
             expected = {name: change.manifest["files"]["agent/" + name]["sha256"] for name in jobs.HELPERS}
-        require(core_upgrade._installed_helpers(manager.root) == expected, "The selected helper set changed before reopening.")
+        core_activation_recovery.verify_files(fence, intent, expected, candidate=not restored)
         manager.verify_selected(running)
         capability = (core_activation_recovery._original_capability(fence, intent) if restored
                       else core_activation_recovery.capability(expected))

@@ -21,6 +21,7 @@ sys.path.insert(0, str(AGENT))
 import core_activation
 import core_activation_recovery
 import core_maintenance
+import core_publication
 import core_release_selector
 import core_systemd
 import jobs
@@ -59,6 +60,8 @@ def prepare(home, fail):
                 candidate = b"if __name__ == '__main__':\n    import time\n    time.sleep(2)\n    raise SystemExit(4)\n" + baseline
             else:
                 candidate += b"\n# Candidate activation fixture\n"
+        elif name == "node_ssh.py":
+            candidate += b"\n# Candidate activation fixture\n"
         (package / name).write_bytes(candidate)
         files["agent/" + name] = {"sha256": sha256(candidate).hexdigest(), "bytes": len(candidate)}
     manifest = json.dumps({"source_commit": "a" * 40, "files": files}).encode()
@@ -139,6 +142,33 @@ def interrupt(arguments):
     core_activation.UNITS[scope] = unit
     if phase == "recover":
         return core_activation.main(["--scope", scope, "--recover", *args])
+    if phase == "interrupt_rollback":
+        replace = core_publication._replace
+
+        def replaced_then_exit(source, target):
+            replace(source, target)
+            os._exit(73)
+
+        with patch.object(core_publication, "_replace", replaced_then_exit):
+            return core_activation.main(["--scope", scope, "--recover", *args])
+    if phase in {"publication", "partial_restore", "selector_switch", "failed_restore"}:
+        module = core_release_selector if phase == "selector_switch" else core_publication
+        method = "switch" if module is core_release_selector else "_replace"
+        action = getattr(module, method)
+        limit = {"partial_restore": 2, "failed_restore": 3}.get(phase, 1)
+        writes = 0
+
+        def update_then_exit(*parameters):
+            nonlocal writes
+            action(*parameters)
+            writes += 1
+            if writes == limit:
+                os._exit(73)
+
+        source, pin, catalog = args
+        with patch.object(module, method, update_then_exit):
+            return core_activation.main(["--scope", scope, "--release-dir", source, "--manifest-sha256", pin,
+                                         "--catalog", catalog, "--apply"])
     before_write = phase in {"drained_unrecorded", "ready", "reopened"}
     module, record = {
         "fenced": (core_maintenance, "admission-closed.json"),
@@ -188,6 +218,10 @@ def recover_interruption(home, phase, unit, root, source, pin, catalog, *, scope
                 assert core_maintenance._gates(db)
         finally:
             entrypoint.chmod(mode)
+    if phase == "partial_restore":
+        competing = child(unit, ["interrupt_rollback", operation], home, scope)
+        assert competing.returncode == 73, (competing.stdout, competing.stderr)
+        assert len(list(directory.glob("*.restore.json"))) == 1
     recovered = child(unit, ["recover", operation], home, scope)
     assert recovered.returncode == 0, (recovered.stdout, recovered.stderr)
     repeat = child(unit, ["recover", operation], home, scope)
@@ -228,7 +262,7 @@ def check(home, fail, *, versioned=False, previously_selected=False, interruptio
                 result = recover_interruption(home, interruption, unit, root, source, pin, catalog)
         if interruption == "fenced":
             wanted = "retained_previous"
-        elif fail or interruption in {"drained", "drained_unrecorded"}:
+        elif fail or interruption in {"drained", "drained_unrecorded", "publication", "partial_restore", "selector_switch"}:
             wanted = "restored_previous"
         else:
             wanted = "activated"
@@ -238,6 +272,8 @@ def check(home, fail, *, versioned=False, previously_selected=False, interruptio
         assert result["status"] == wanted, result
         expected = (AGENT / "jobs.py") if restored else source / "agent/jobs.py"
         assert (root / "jobs.py").read_bytes() == expected.read_bytes()
+        assert (root / "node_ssh.py").read_bytes() == (expected.parent / "node_ssh.py").read_bytes()
+        assert not list(root.glob(".core-helper-*"))
         if versioned:
             selected, _ = core_release_selector.selection(root)
             candidate_root = home / "candidates" if interruption is None else root.parent / "Vincula-Candidates/core-upgrades"
@@ -266,9 +302,11 @@ def main():
                                  previously_selected=previously_selected))
     with TemporaryDirectory(prefix="vincula-systemd-preview-") as directory:
         reports.append(check_legacy_preview(Path(directory).resolve()))
-    for phase in ("fenced", "drained", "drained_unrecorded", "ready", "reopened"):
+    for phase in ("fenced", "drained", "drained_unrecorded", "publication", "partial_restore",
+                  "selector_switch", "failed_restore", "ready", "reopened"):
         with TemporaryDirectory(prefix="vincula-systemd-recovery-") as directory:
-            reports.append(check(Path(directory).resolve(), False, versioned=True, interruption=phase))
+            reports.append(check(Path(directory).resolve(), phase == "failed_restore", versioned=True,
+                                 previously_selected=phase == "selector_switch", interruption=phase))
     print(json.dumps(reports, sort_keys=True))
 
 
