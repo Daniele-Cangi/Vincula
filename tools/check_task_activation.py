@@ -238,8 +238,8 @@ def check_boot_migration(scheduler, folder, home, *, interrupt_after_update=Fals
     except Exception:
         for receipt in profile.glob("Vincula-Candidates/task-migrations/*/task-migration.json"):
             record = json.loads(receipt.read_text(encoding="utf-8"))
-            before = re.split(r"(?<=>)(?=<)", windows_worker_migration._xml(record["boot"]["xml"]))
-            after = re.split(r"(?<=>)(?=<)", windows_worker_migration._xml(folder.GetTask(name).Xml))
+            before = re.split(r"(?<=>)(?=<)", windows_worker_migration._xml(record["boot"]["xml"], record["sddl"]))
+            after = re.split(r"(?<=>)(?=<)", windows_worker_migration._xml(folder.GetTask(name).Xml, record["sddl"]))
             print("\n".join(unified_diff(before, after, "expected boot task", "registered task")), file=sys.stderr)
         raise
     finally:

@@ -30,7 +30,7 @@ class WindowsTaskDefinitionTests(unittest.TestCase):
     def test_migration_recognizes_only_the_recorded_task_definitions_and_acl(self):
         interactive = "<Task><Logon>interactive</Logon><Command>command.exe</Command></Task>"
         boot = "<Task><Logon>boot</Logon><Command>command.exe</Command></Task>"
-        task = SimpleNamespace(Xml=boot, Definition=SimpleNamespace(Principal=SimpleNamespace(LogonType=2)),
+        task = SimpleNamespace(Xml=boot, Definition=SimpleNamespace(Principal=SimpleNamespace(LogonType=2, RunLevel=0)),
                                GetSecurityDescriptor=lambda _flags: "original-acl")
         manager = SimpleNamespace(unit="Fixture", folder=SimpleNamespace(GetTask=lambda _name: task))
         record = {"original": {"xml": interactive, "logon": 3},
@@ -46,6 +46,29 @@ class WindowsTaskDefinitionTests(unittest.TestCase):
         task.GetSecurityDescriptor = lambda _flags: "different-acl"
         with self.assertRaisesRegex(ValueError, "permissions changed"):
             windows_worker_migration._definition(manager, record)
+
+    def test_migration_normalizes_only_native_defaults_and_the_verified_duplicate_acl(self):
+        explicit = """
+          <Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task" version="1.2">
+            <RegistrationInfo><SecurityDescriptor>acl</SecurityDescriptor><URI>worker</URI></RegistrationInfo>
+            <Settings><Hidden>false</Hidden><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
+            <Principals><Principal><RunLevel>LeastPrivilege</RunLevel><LogonType>S4U</LogonType></Principal></Principals>
+            <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
+          </Task>
+        """
+        defaults = """
+          <Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task" version="1.2">
+            <RegistrationInfo><URI>worker</URI></RegistrationInfo>
+            <Triggers><BootTrigger/></Triggers>
+            <Principals><Principal><LogonType>S4U</LogonType></Principal></Principals>
+            <Settings><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
+          </Task>
+        """
+        self.assertEqual(windows_worker_migration._xml(explicit, "acl"), windows_worker_migration._xml(defaults, "acl"))
+        self.assertNotEqual(windows_worker_migration._xml(explicit, "other-acl"),
+                            windows_worker_migration._xml(defaults, "other-acl"))
+        self.assertNotEqual(windows_worker_migration._xml(explicit.replace(">true<", ">false<"), "acl"),
+                            windows_worker_migration._xml(defaults, "acl"))
 
     def test_readiness_waits_for_a_sample_from_the_same_task_generation(self):
         manager = core_task_scheduler.TaskSchedulerWorker(Path("fixture"))

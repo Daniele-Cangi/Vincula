@@ -29,6 +29,16 @@ from windows_worker_install import password_for
 
 UPDATE_WITHOUT_TRIGGER_OR_ACL_CHANGES = 0x4 | 0x10 | 0x20
 SNAPSHOT = "task-migration.json"
+TASK_XML = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
+DEFAULT_ELEMENTS = {
+    TASK_XML + "Settings": {
+        "AllowHardTerminate": "true", "StartWhenAvailable": "false", "RunOnlyIfNetworkAvailable": "false",
+        "AllowStartOnDemand": "true", "Enabled": "true", "Hidden": "false", "RunOnlyIfIdle": "false",
+        "WakeToRun": "false", "Priority": "7",
+    },
+    TASK_XML + "BootTrigger": {"Enabled": "true"},
+    TASK_XML + "Principal": {"RunLevel": "LeastPrivilege"},
+}
 
 
 def path_for(operation):
@@ -36,9 +46,20 @@ def path_for(operation):
     return jobs.ROOT.parent / "Vincula-Candidates" / "task-migrations" / operation
 
 
-def _xml(value):
+def _xml(value, sddl=None):
     root = ElementTree.fromstring(value)
-    for element in root.iter():
+    registration = root.find(TASK_XML + "RegistrationInfo")
+    if registration is not None:
+        acl = registration.find(TASK_XML + "SecurityDescriptor")
+        if acl is not None and acl.text == sddl:
+            registration.remove(acl)  # The native descriptor is verified separately.
+    for element in list(root.iter()):
+        for name, default in DEFAULT_ELEMENTS.get(element.tag, {}).items():
+            field = element.find(TASK_XML + name)
+            if field is not None and not len(field) and not field.attrib and field.text == default:
+                element.remove(field)
+        if element.tag in {TASK_XML + "Task", TASK_XML + "Settings"}:
+            element[:] = sorted(element, key=lambda child: child.tag)
         if len(element) and element.text and not element.text.strip():
             element.text = None
         if element.tail and not element.tail.strip():
@@ -49,10 +70,12 @@ def _xml(value):
 def _definition(manager, record):
     task = manager.folder.GetTask(manager.unit)
     require(task.GetSecurityDescriptor(7) == record["sddl"], "The scheduled worker permissions changed.")
-    observed = _xml(task.Xml)
+    principal = task.Definition.Principal
+    require(principal.RunLevel == 0, "The scheduled worker privilege level changed.")
+    observed = _xml(task.Xml, record["sddl"])
     for key in ("original", "boot"):
-        if observed == _xml(record[key]["xml"]):
-            require(task.Definition.Principal.LogonType == record[key]["logon"], "The worker logon changed.")
+        if observed == _xml(record[key]["xml"], record["sddl"]):
+            require(principal.LogonType == record[key]["logon"], "The worker logon changed.")
             return task, key
     raise ValueError("The scheduled worker definition differs from both recorded definitions.")
 
