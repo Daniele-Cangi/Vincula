@@ -17,7 +17,7 @@ from threading import RLock
 import time
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import uuid4, uuid5
 
 import execution_plans
 import jobs
@@ -174,6 +174,36 @@ class ExecutionRecoveryTests(unittest.TestCase):
             execute = next(i for i, request in enumerate(calls) if request.get("operation") == "execute")
             self.assertLess(store, execute)
             self.assertEqual(self.network.sql(node, "SELECT COUNT(*) FROM programs")[0][0], 0)
+
+    def test_prepare_execution_inputs_returns_submission_only_after_published_receipt(self):
+        tasks = [server.ExecutionPreviewTask(**self.tasks[0].model_dump())]
+        preview = asyncio.run(server.preview_execution_plan(self.key, self.authority, tasks))
+        item = server.ExecutionInput(
+            source={"node_id": self.authority, "root": "shared", "path": "input.bin"},
+            destination={"node_id": self.left, "root": "shared", "path": "prepared.bin"},
+            expected_sha256="1" * 64)
+        key = uuid5(self.key, f"execution-input:{self.authority}:0")
+        dest_id = uuid5(key, "import")
+        pending = server.TransferReceipt(transfer_id=key, source=None, destination={
+            "id": dest_id, "operation": "import", "state": "pending", "root": "shared", "path": "prepared.bin",
+            "result": None})
+        published = pending.model_copy(update={"destination": pending.destination.model_copy(update={
+            "state": "completed", "result": {"sha256": item.expected_sha256, "size": 1}})})
+        with patch.object(server, "transfer_with_lock", side_effect=[pending, published]) as transfer:
+            waiting = asyncio.run(server.prepare_execution_inputs(preview.submission, [item]))
+            self.assertIsNone(waiting.submission)
+            self.assertEqual(waiting.transfers, [pending])
+            completed = asyncio.run(server.prepare_execution_inputs(preview.submission, [item]))
+            self.assertEqual(completed.submission, preview.submission)
+            self.assertEqual(completed.transfers, [published])
+            self.assertEqual([call.args for call in transfer.call_args_list],
+                             [(key, item.source, item.destination, item.expected_sha256)] * 2)
+            self.network.sql(self.left, "UPDATE resource_identity SET state_id=?", (str(uuid4()),))
+            with self.assertRaisesRegex(server.ToolError, "destination state changed"):
+                asyncio.run(server.prepare_execution_inputs(preview.submission, [item]))
+            self.assertEqual(transfer.call_count, 2)
+        self.assertEqual(self.network.count(), 0)
+        self.assertFalse(any(request.get("operation") == "store" for _, request in self.network.calls))
 
     def test_lost_execute_ack_and_repeated_submit_keep_original_job_ids(self):
         self.network.lost.add((self.left, "process", "execute"))

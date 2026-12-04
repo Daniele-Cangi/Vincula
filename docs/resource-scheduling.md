@@ -180,6 +180,19 @@ ogni nodo scelto all’identità del suo stato persistente. Dopo aver
 preparato gli input e i programmi su quei nodi, passa tutta `submission`
 a `submit_execution_plan`.
 
+Per preparare le copie ordinarie in un solo passaggio usa
+`prepare_execution_inputs` con `submission` e fino a quattro file
+ordinati. Ogni file indica `source`, `destination` e `expected_sha256`.
+Gli estremi usano `node_id`, l’alias della cartella autorizzata `root`
+e il `path` relativo. Le destinazioni devono appartenere al piano.
+Vincula riusa gli identificativi delle copie al retry e restituisce
+`submission` quando tutte le destinazioni hanno pubblicato i file
+previsti. Ripeti la stessa richiesta se Ask lascia una copia in attesa.
+Le copie già approvate possono completarsi anche quando un altro file
+è ancora in attesa. `submit_execution_plan` rimane il passo di avvio.
+Per file oltre 64 MiB usa il [trasferimento per dataset grandi](large-file-transfers.md)
+prima di inviare il piano.
+
 L’anteprima fa soltanto letture delle risorse. L’invio ricontrolla le
 risorse e, quando riceve `expected_destination_states`, verifica il
 vincolo prima di salvare il piano o di avviare i job di un piano già
@@ -246,6 +259,12 @@ sopra e codice zero. Una nuova sessione MCP su Kali ha recuperato
 entrambi i piani e i risultati originali con `get_execution_plan`,
 usando Ubuntu come autorità. I file temporanei sono stati rimossi
 dopo il collaudo.
+
+Su questi stessi due PC è stata verificata anche la preparazione con
+`prepare_execution_inputs`. La chiamata ha copiato il file di 2 MiB
+da Ubuntu a Kali, confermato il digest previsto e restituito l’invio
+pronto. Il processo su Kali ha letto quella copia e ha restituito
+il digest e il codice zero. Il profilo Full era già configurato.
 
 ## Autorità, ripetizione e cambio di origine
 

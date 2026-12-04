@@ -771,7 +771,7 @@ ExpectedExecutionStates = Annotated[dict[NodeId, UUID], Field(min_length=1, max_
 class ExecutionSubmission(BaseModel):
     plan_id: UUID
     authority_node_id: NodeId
-    tasks: list[ExecutionTask]
+    tasks: list[ExecutionTask] = Field(min_length=1, max_length=execution_plans.MAX_TASKS)
     expected_destination_states: ExpectedExecutionStates
 
 
@@ -1274,6 +1274,9 @@ class FileEndpoint(BaseModel):
     path: RelativeFile
 
 
+FileDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class TransferReceipt(BaseModel):
     transfer_id: UUID
     source: FileRequest | None
@@ -1364,12 +1367,14 @@ def file_stage_block(node, request_id, offset, expected, *, payload=None):
     return data
 
 
-def copy_paired_stages(source, destination, source_id, destination_id):
+def copy_paired_stages(source, destination, source_id, destination_id, expected_sha256=None):
     local = local_node()
     source_blocks = source.node_id == local or paired_route(source)
     destination_blocks = destination.node_id == local or paired_route(destination)
-    exported = file_request(source.node_id, "prepare-export" if source_blocks else "stage", source_id)
+    pin = {"expected_sha256": expected_sha256} if expected_sha256 is not None else {}
+    exported = file_request(source.node_id, "prepare-export" if source_blocks else "stage", source_id, **pin)
     expected = jobs.files.transfer_receipt({field: exported[field] for field in ("size", "sha256")})
+    jobs.files.require_transfer_digest(expected, expected_sha256)
     block_size = jobs.transfer_wire.BLOCK_BYTES
     offsets = range(0, expected["size"], block_size)
     if source_blocks and destination_blocks:
@@ -1407,45 +1412,51 @@ def cleanup_transfer(source_node, source_id, dest_node, dest_id):
             file_request(node, "cleanup", request_id)
 
 
-def execute_transfer(transfer_id, source, destination):
+def execute_transfer(transfer_id, source, destination, expected_sha256=None):
     source_node = registered_node(source.node_id)
     destination_node = registered_node(destination.node_id)
     if source_node.node_id == destination_node.node_id:
         raise ValueError("Choose endpoints on different registered nodes.")
+    pin = {"expected_sha256": expected_sha256} if expected_sha256 is not None else {}
     with jobs.transaction() as db:
         jobs.files.save_plan(db, str(transfer_id), {
-            "source": source.model_dump(), "destination": destination.model_dump(),
+            "source": source.model_dump(), "destination": destination.model_dump(), **pin,
         })
     source_id, dest_id = uuid5(transfer_id, "export"), uuid5(transfer_id, "import")
     dest = file_request(destination.node_id, "request", dest_id, root=destination.root,
                         relative=destination.path, operation_kind="import")
     if dest["state"] == "completed":
+        jobs.files.require_transfer_digest(dest["result"], expected_sha256)
         cleanup_transfer(source.node_id, source_id, destination.node_id, dest_id)
         return TransferReceipt(transfer_id=transfer_id, source=None, destination=dest)
     src = file_request(source.node_id, "request", source_id, root=source.root,
                        relative=source.path, operation_kind="export")
     if src["state"] == dest["state"] == "approved":
         if paired_route(source_node) or paired_route(destination_node):
-            expected = copy_paired_stages(source_node, destination_node, source_id, dest_id)
+            expected = copy_paired_stages(source_node, destination_node, source_id, dest_id, expected_sha256)
         else:
-            outbound = file_request(source.node_id, "stage", source_id)
-            inbound = file_request(destination.node_id, "stage", dest_id)
+            outbound = file_request(source.node_id, "stage", source_id, **pin)
             expected = {"size": outbound["size"], "sha256": outbound["sha256"]}
+            jobs.files.require_transfer_digest(expected, expected_sha256)
+            inbound = file_request(destination.node_id, "stage", dest_id)
             copy_staged(source_node, destination_node, outbound["path"], inbound["path"], expected)
         file_request(destination.node_id, "commit", dest_id, expected=expected)
         dest = file_request(destination.node_id, "status", dest_id)
+        if dest["state"] != "completed":
+            raise ValueError("The destination did not confirm file publication.")
+        jobs.files.require_transfer_digest(dest["result"], expected_sha256)
         cleanup_transfer(source.node_id, source_id, destination.node_id, dest_id)
     return TransferReceipt(transfer_id=transfer_id, source=src, destination=dest)
 
 
-def transfer_with_lock(transfer_id, source, destination):
+def transfer_with_lock(transfer_id, source, destination, expected_sha256=None):
     try:
         if not jobs.DATABASE.is_file():
             raise ValueError("Initialize the job runner on the origin first.")
         locks = jobs.ROOT / "file-transfer-locks"
         locks.mkdir(mode=0o700, exist_ok=True)
         with jobs.process_lock(locks / f"{transfer_id}.lock"):
-            return execute_transfer(transfer_id, source, destination)
+            return execute_transfer(transfer_id, source, destination, expected_sha256)
     except ValueError as error:
         raise ToolError(str(error)) from None
     except (OSError, subprocess.SubprocessError, windows_ssh.LinkError):
@@ -1453,9 +1464,67 @@ def transfer_with_lock(transfer_id, source, destination):
 
 
 @mcp.tool()
-async def transfer_file(transfer_id: UUID, source: FileEndpoint, destination: FileEndpoint) -> TransferReceipt:
-    """Transfer a file after both nodes grant access. Reuse the UUID while waiting or retrying."""
-    return await asyncio.to_thread(transfer_with_lock, transfer_id, source, destination)
+async def transfer_file(transfer_id: UUID, source: FileEndpoint, destination: FileEndpoint,
+        expected_sha256: FileDigest | None = None) -> TransferReceipt:
+    """Transfer a file after both nodes grant access. Reuse the UUID while waiting or retrying.
+    Pass expected_sha256 to publish only the exact expected bytes. Preserve the digest on retry.
+    """
+    return await asyncio.to_thread(transfer_with_lock, transfer_id, source, destination, expected_sha256)
+
+
+class ExecutionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: FileEndpoint
+    destination: FileEndpoint
+    expected_sha256: FileDigest
+
+
+class ExecutionInputPreparation(BaseModel):
+    transfers: list[TransferReceipt]
+    submission: ExecutionSubmission | None
+
+
+async def check_execution_input_destinations(expected):
+    observed = await asyncio.gather(*(node_resources(node) for node in expected))
+    if any(snapshot.state_id != expected[snapshot.node_id] for snapshot in observed):
+        raise ToolError("A prepared destination state changed. Recheck the inputs and preview the plan again.")
+
+
+@mcp.tool()
+async def prepare_execution_inputs(submission: ExecutionSubmission,
+        files: Annotated[list[ExecutionInput], Field(min_length=1, max_length=4)]) -> ExecutionInputPreparation:
+    """Prepare ordinary files for the exact candidates selected in preview_execution_plan.
+    Pass its submission and ordered files with their expected SHA-256. Reuse both unchanged for retries.
+    Ask may leave transfers pending owner approval. Submit the returned submission once it is present.
+    Approved copies can remain if another transfer waits or fails. This operation never launches jobs.
+    """
+    authority = registered_node(submission.authority_node_id).node_id
+    request = canonical_execution_request({"tasks": [task.model_dump() for task in submission.tasks]})
+    choices = [task["candidates"] for task in request["tasks"]]
+    expected = submission.expected_destination_states
+    if any(len(candidates) != 1 for candidates in choices) or expected.keys() != {
+            candidates[0]["node_id"] for candidates in choices}:
+        raise ToolError("Use the exact candidates and destination states from the execution preview.")
+    inputs, destinations = [], set()
+    for item in files:
+        source = registered_node(item.source.node_id)
+        destination = registered_node(item.destination.node_id)
+        key = (destination.node_id, item.destination.root, item.destination.path)
+        if destination.node_id not in expected or destination.node_id == source.node_id or key in destinations:
+            raise ToolError("Each input needs a distinct destination file on a selected peer.")
+        destinations.add(key)
+        inputs.append((item.source.model_copy(update={"node_id": source.node_id}),
+                       item.destination.model_copy(update={"node_id": destination.node_id}), item.expected_sha256))
+
+    await check_execution_input_destinations(expected)
+    receipts = []
+    for index, (source, destination, digest) in enumerate(inputs):
+        transfer_id = uuid5(submission.plan_id, f"execution-input:{authority}:{index}")
+        receipts.append(await asyncio.to_thread(transfer_with_lock, transfer_id, source, destination, digest))
+    if any(receipt.destination is None or receipt.destination.state != "completed" for receipt in receipts):
+        return ExecutionInputPreparation(transfers=receipts, submission=None)
+    await check_execution_input_destinations(expected)
+    return ExecutionInputPreparation(transfers=receipts, submission=submission)
 
 
 class CapabilityParameter(BaseModel):

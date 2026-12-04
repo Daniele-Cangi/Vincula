@@ -120,7 +120,7 @@ def save_plan(db, key, plan):
     db.execute("INSERT OR IGNORE INTO file_transfers VALUES(?,?)", (key, canonical))
     saved = db.execute("SELECT plan FROM file_transfers WHERE id=?", (key,)).fetchone()[0]
     if saved != canonical:
-        raise ValueError("Transfer ID already used with different endpoints.")
+        raise ValueError("Transfer ID already used with different endpoints or expected content.")
 
 
 def browse(path, offset):
@@ -227,19 +227,32 @@ def approved_transfer(db, key, *, operation=None):
     return row, path
 
 
-def stage(db, home, key, *, operation=None):
-    row, path = approved_transfer(db, key, operation=operation)
+def require_transfer_digest(receipt, expected_sha256):
+    if expected_sha256 is not None and (not isinstance(receipt, dict) or receipt.get("sha256") != expected_sha256):
+        raise ValueError("File content does not match the requested SHA-256.")
+
+
+def stage(db, home, key, *, operation=None, expected_sha256=None):
+    if expected_sha256 is not None:
+        from transfer_wire import DIGEST
+
+        if not isinstance(expected_sha256, str) or not DIGEST.fullmatch(expected_sha256):
+            raise ValueError("Use a lowercase SHA-256 for the requested file content.")
+    row, path = approved_transfer(db, key, operation="export" if expected_sha256 is not None else operation)
     payload = stage_path(home, key, paired=operation is not None)
     if row["operation"] == "import":
         if os.path.lexists(payload):
             file_info(payload)
         return {"path": str(payload)}
     if row["result"] and payload.is_file():
-        return dict(json.loads(row["result"]), path=str(payload))
+        receipt = json.loads(row["result"])
+        require_transfer_digest(receipt, expected_sha256)
+        return dict(receipt, path=str(payload))
     with NamedTemporaryFile(dir=payload.parent, delete=False) as output:
         scratch = Path(output.name)
         try:
             receipt = copy_limited(path, output)
+            require_transfer_digest(receipt, expected_sha256)
         except BaseException:
             output.close()
             scratch.unlink(missing_ok=True)
@@ -408,9 +421,9 @@ def dispatch(db, home, mode, operation, request_id=None, **fields):
             raise ValueError("The file request is not a transfer operation.")
         return status(db, key)
     if operation == "stage":
-        return stage(db, home, key)
+        return stage(db, home, key, expected_sha256=fields.get("expected_sha256"))
     if operation == "prepare-export":
-        receipt = stage(db, home, key, operation="export")
+        receipt = stage(db, home, key, operation="export", expected_sha256=fields.get("expected_sha256"))
         return {name: receipt[name] for name in ("sha256", "size")}
     if operation == "prepare-import":
         return prepare_import(db, home, key, **fields)

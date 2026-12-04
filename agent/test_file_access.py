@@ -214,19 +214,34 @@ class FileAccessTests(unittest.TestCase):
                     key = uuid4()
                     origin = server.FileEndpoint(node_id=source, root="shared", path=name)
                     dest = server.FileEndpoint(node_id=target, root="shared", path="copied-" + name)
+                    pin = sha256(expected_data).hexdigest() if source == local_id else None
                     if lose_write_reply:
                         with self.assertRaisesRegex(server.ToolError, "Retry with the same transfer ID"):
-                            server.transfer_with_lock(key, origin, dest)
+                            server.transfer_with_lock(key, origin, dest, pin)
                         self.assertFalse((folder / dest.path).exists())
-                    result = server.transfer_with_lock(key, origin, dest)
+                    result = server.transfer_with_lock(key, origin, dest, pin)
                     self.assertEqual(result.source.id, uuid5(key, "export"))
                     self.assertEqual(result.destination.id, uuid5(key, "import"))
                     self.assertEqual(result.destination.state, "completed")
                     self.assertEqual((folder / dest.path).read_bytes(), expected_data)
                     before = blocks.call_count
-                    retry = server.transfer_with_lock(key, origin, dest)
+                    retry = server.transfer_with_lock(key, origin, dest, pin)
                     self.assertEqual(retry.destination, result.destination)
                     self.assertEqual(blocks.call_count, before)
+                    with self.assertRaisesRegex(server.ToolError, "expected content"):
+                        server.transfer_with_lock(key, origin, dest, "0" * 64)
+                    # A different coordinator has no local transfer journal.
+                    # It must still check any completed receiver receipt.
+                    with patch.object(jobs.files, "save_plan"), self.assertRaisesRegex(server.ToolError, "requested SHA-256"):
+                        server.transfer_with_lock(key, origin, dest, "0" * 64)
+
+            rejected = uuid4()
+            origin = server.FileEndpoint(node_id=local_id, root="shared", path="source.bin")
+            dest = server.FileEndpoint(node_id=peer_id, root="shared", path="mismatched.bin")
+            with self.assertRaisesRegex(server.ToolError, "requested SHA-256"):
+                server.transfer_with_lock(rejected, origin, dest, "0" * 64)
+            self.assertFalse((peer_share / dest.path).exists())
+            self.assertFalse((self.root / "file-stage" / str(uuid5(rejected, "export")) / "payload").exists())
             self.assertEqual([call.args[2]["operation"] for call in blocks.call_args_list], ["write", "write", "read"])
 
     def test_mixed_transfer_uses_sftp_only_at_the_legacy_endpoint(self):
@@ -261,6 +276,13 @@ class FileAccessTests(unittest.TestCase):
                 else:
                     metadata.assert_any_call(paired.node_id, "prepare-import", target_id, expected=expected)
                     block.assert_called_once_with(paired, target_id, 0, expected, payload=data)
+                sftp.reset_mock()
+                block.reset_mock()
+                # An earlier receiver can ignore the optional source pin.
+                with self.assertRaisesRegex(ValueError, "requested SHA-256"):
+                    server.copy_paired_stages(source, target, source_id, target_id, "0" * 64)
+                sftp.assert_not_called()
+                block.assert_not_called()
 
     def test_read_pages_keep_utf8_characters_intact(self):
         self.full()
