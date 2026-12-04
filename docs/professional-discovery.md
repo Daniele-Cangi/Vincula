@@ -52,8 +52,9 @@ Full**. Su un ricevente Linux senza interfaccia grafica usa l’equivalente
 [`vincula-core join`](core-debian-package.md#associa-il-ricevente-professional).
 
 Su Windows, **Aggiungi nodo → Associa questo PC** apre la stessa conferma
-Full. Il ricevente richiede il worker Full già avviato, il catalogo privato
-del suo account e i file del rilascio Core approvato. OpenSSH deve includere
+Full. Su un ricevente nuovo, il [comando di predisposizione Windows](local-core-setup.md#registrare-lavvio-su-un-nuovo-nodo-windows)
+prepara il catalogo privato, il worker e il collegamento al file
+di chiavi gestito. OpenSSH deve includere
 `Vincula-Jobs/core-authorized-keys` fra i file di chiavi autorizzate
 effettivi per il solo proprietario, conservando quelli già configurati.
 

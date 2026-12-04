@@ -204,6 +204,34 @@ tramite password sul nodo operativo.
 
 ### Registrare l’avvio su un nuovo nodo Windows
 
+Per un ricevente nuovo, esegui il programma del pacchetto Core approvato
+da una console amministrativa dello stesso account Windows che eseguirà
+il worker. Il sorgente e l’interprete devono essere protetti dal sistema.
+Servono Win32 OpenSSH già installato e `pywin32` nel Python di sistema.
+
+```powershell
+python.exe -I -B agent/windows_worker_install.py --profile full --logon s4u --manifest-sha256 SHA256_DEL_MANIFEST_CORE --apply
+```
+
+Il comando verifica il pacchetto e la configurazione OpenSSH, prepara il
+catalogo locale, avvia il task di sistema e aggiunge il file di chiavi
+gestito all’account del worker. Conserva le chiavi OpenSSH esistenti.
+L’installazione verifica lo stato del worker prima di pubblicare il
+collegamento delle chiavi. Il servizio OpenSSH di Windows carica la
+configurazione al successivo avvio.
+
+`--logon s4u` usa il task in background per un ricevente con risorse
+locali. Se i lavori devono usare credenziali di rete dell’account o
+file cifrati con EFS, usa `--logon password` e immetti la credenziale
+una volta nella console. Il comando accetta anche `--profile ask`.
+[Modalità di accesso per i task](https://learn.microsoft.com/windows/win32/taskschd/principal-logontype)
+
+Omettendo `--apply` si può verificare il pacchetto e la configurazione
+prevista. Per associazione e verifica remota resta il flusso
+[Aggiungi nodo](professional-discovery.md#aggiungi-un-nodo-da-desktop).
+
+### Registrare l’avvio di un nodo Windows già preparato
+
 Per un nodo già preparato con `local_setup.py`, apri una console
 Windows con l’account del proprietario. Il pacchetto Core fornisce
 `windows_worker_install.py`.

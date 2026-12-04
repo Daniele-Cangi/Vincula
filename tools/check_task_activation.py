@@ -7,17 +7,20 @@ import argparse
 import base64
 from contextlib import closing
 from difflib import unified_diff
+from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
 import re
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
-from check_systemd_activation import core_activation, jobs, prepare, recover_interruption, wait_worker
+from check_systemd_activation import AGENT, core_activation, jobs, prepare, recover_interruption, wait_worker, write
 import core_task_scheduler
 import transfer_storage as storage
 import receiver_bootstrap
@@ -206,6 +209,77 @@ def check_boot_install(scheduler, folder, home):
             retire(scheduler, task, folder, name, root)
 
 
+def check_fresh_provision(scheduler, folder, home):
+    import win32api
+    import windows_openssh_install
+
+    profile = storage._directory(home / "profile", private=True, create=True)
+    root = profile / "Vincula-Jobs"
+    catalog = profile / "catalog" / "nodes.json"
+    source = home / "release"
+    agent = storage._directory(source / "agent", private=True, create=True)
+    summary = windows_worker_install.local_setup._source()
+    files = {}
+    for name in summary["files"]:
+        data = (AGENT / name).read_bytes()
+        if name == "jobs.py":
+            # The disposable task inherits the normal Windows account, but uses this isolated state.
+            data = f"import os\nos.environ['LOCALAPPDATA'] = {str(profile)!r}\n".encode() + data
+        write(agent / name, data)
+        digest = sha256(data).hexdigest()
+        summary["files"][name] = digest
+        files["agent/" + name] = {"sha256": digest, "bytes": len(data)}
+    manifest = json.dumps({"source_commit": "a" * 40, "files": files}).encode()
+    write(source / "_release-manifest.json", manifest)
+    pin = sha256(manifest).hexdigest()
+
+    sshd = Path(win32api.GetSystemDirectory()) / "OpenSSH/sshd.exe"
+    key = profile / "host"
+    subprocess.run([str(sshd.with_name("ssh-keygen.exe")), "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+                   capture_output=True, check=True, timeout=15)
+    cfg = profile / "sshd_config"
+    original = (f'HostKey "{key.as_posix()}"\r\nPasswordAuthentication no\r\n'
+                'AuthorizedKeysFile ".ssh/personal with spaces"\r\n').encode()
+    write(cfg, original)
+    owner = win32api.GetUserName().lower()
+    ssh = windows_openssh_install.Installer(owner, root / "core-authorized-keys", config=cfg, sshd=sshd,
+                                            program_data=profile)
+    name = "Vincula Core QA " + uuid4().hex
+    manager = core_task_scheduler.TaskSchedulerWorker(root, name)
+    manager._connect()
+    flags = SimpleNamespace(isolated=1, dont_write_bytecode=True)
+    try:
+        # Substitute the OS-global config/task name, while keeping real local
+        # setup, native task registration and Win32 OpenSSH config publication.
+        with patch.multiple(jobs, ROOT=root, DATABASE=root / "jobs.sqlite3"), \
+                patch.object(windows_worker_install.scheduler, "TaskSchedulerWorker", return_value=manager), \
+                patch.object(windows_worker_install, "sys", SimpleNamespace(flags=flags, executable=sys.executable)), \
+                patch.object(windows_worker_install.local_setup, "_source", return_value={**summary, "path": str(agent)}), \
+                patch.object(windows_worker_install.windows_receiver, "account_name", return_value=owner), \
+                patch.object(windows_openssh_install, "_admin_paths", return_value=ssh):
+            preview = windows_worker_install.provision(source, pin, catalog, "full", core_task_scheduler.S4U_LOGON)
+            assert not preview["worker_ready"] and not root.exists() and cfg.read_bytes() == original
+            assert windows_worker_install.registered_task(manager) is None
+            applied = windows_worker_install.provision(source, pin, catalog, "full", core_task_scheduler.S4U_LOGON,
+                                                       apply=True)
+            assert applied["ok"] and applied["worker_ready"] and not applied["ssh_ready"], applied
+            assert applied["ssh_configuration"]["changed"] and not applied["ssh_configuration"]["reload_performed"]
+            original_keys = (".ssh/personal with spaces", (root / "core-authorized-keys").as_posix())
+            assert ssh.effective(cfg, ssh.contexts[0])[0] == original_keys
+            assert windows_openssh_install._snapshot(Path(applied["ssh_configuration"]["backup"])).raw == original
+            repeated = windows_worker_install.provision(source, pin, catalog, "full", core_task_scheduler.S4U_LOGON,
+                                                        apply=True)
+            assert repeated["ok"] and not repeated["ssh_configuration"]["changed"], repeated
+            assert applied["worker"]["generation"] == repeated["worker"]["generation"]
+            assert applied["setup"]["state_id"] == repeated["setup"]["state_id"]
+            return {"fresh_receiver": True, "worker_ready": True, "openssh_linked": True,
+                    "idempotent": True, "native_job_session_id": check_native_background_job()}
+    finally:
+        task = windows_worker_install.registered_task(manager)
+        if task is not None:
+            retire(scheduler, task, folder, name, root)
+
+
 def check_boot_migration(scheduler, folder, home, *, interrupt_after_update=False):
     profile = storage._directory(home / "profile", private=True, create=True)
     root, source, pin, catalog, state_id = prepare(profile, False)
@@ -303,6 +377,8 @@ def main():
     if args.background:
         with TemporaryDirectory(prefix="vincula-task-qa-") as directory:
             reports.append(check_boot_install(scheduler, folder, Path(directory).resolve()))
+        with TemporaryDirectory(prefix="vincula-task-qa-") as directory:
+            reports.append(check_fresh_provision(scheduler, folder, Path(directory).resolve()))
     print(json.dumps(reports, sort_keys=True))
 
 

@@ -269,7 +269,7 @@ class Installer:
         return {"configured": True, "changed": True, "backup": str(backup), "reload_performed": False}
 
 
-def _admin_paths(owner):
+def _admin_paths(owner, *, release_files=()):
     import win32api
     import win32security
     import win32service
@@ -313,13 +313,17 @@ def _admin_paths(owner):
     security.trusted = {SYSTEM, ADMINISTRATORS, win32security.ConvertSidToStringSid(trusted_installer)}
     sources = (sys.modules[__name__], parser, storage, core_service, desktop_security,
                sys.modules[InstallerWindowsSecurity.__module__])
-    files = (config, sshd, Path(sys.executable), *(Path(source.__file__).absolute() for source in sources))
+    files = (config, sshd, Path(sys.executable), *(Path(source.__file__).absolute() for source in sources), *release_files)
+    parents = set()
     for path in files:
-        storage._directory(path.parent)
+        parent = path.parent
+        if parent not in parents:
+            storage._directory(parent)
+            security.verify_parent(parent)
+            parents.add(parent)
         info = storage._safe(path.lstat())
         require(stat.S_ISREG(info.st_mode), "Use protected regular installer and OpenSSH files.")
         security.verify_parent(path)
-        security.verify_parent(path.parent)
     for entry in sys.path:
         path = Path(entry)
         if path.is_dir():
