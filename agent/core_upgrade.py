@@ -126,12 +126,14 @@ def _binding(catalog):
     with storage._open(catalog, private=not jobs.WINDOWS) as stream:
         catalog_bytes = stream.read(maximum + 1)
     require(len(catalog_bytes) <= maximum, "The existing Core catalog is too large.")
-    family = "windows" if jobs.WINDOWS else "linux"
-    local = node_registry.from_service_document(json.loads(catalog_bytes.decode("utf-8-sig")), family,
-                                                "NUL" if jobs.WINDOWS else "/dev/null").local_id
+    document = json.loads(catalog_bytes.decode("utf-8-sig"))
+    # This is the existing desktop/MCP catalog. Its valid legacy routes
+    # remain in place during the read-only rehearsal.
+    local = nodes.validate(document).local_id
+    legacy = [entry["id"] for entry in document["nodes"] if "legacy_route" in entry]
     with storage._open(jobs.DATABASE, private=True) as stream:
         database = os.fstat(stream.fileno())
-    return {"node_id": local, "catalog_sha256": sha256(catalog_bytes).hexdigest(),
+    return {"node_id": local, "catalog_sha256": sha256(catalog_bytes).hexdigest(), "legacy_route_nodes": legacy,
             "database_identity": {"dev": str(database.st_dev), "ino": str(database.st_ino)}}
 
 

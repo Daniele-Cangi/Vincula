@@ -30,8 +30,12 @@ class PrepareCoreUpgradeTests(unittest.TestCase):
         (self.source / "agent").mkdir(parents=True)
         self.node_id, self.state_id, self.job_id = (str(uuid4()) for _ in range(3))
         family = "windows" if jobs.WINDOWS else "linux"
-        self.write(self.catalog, json.dumps({"local": self.node_id,
-            "nodes": [{"id": self.node_id, "label": "Owner", "family": family}]}).encode())
+        self.legacy_id = str(uuid4())
+        peer_family, route = ("linux", "ubuntu") if jobs.WINDOWS else ("windows", "windows")
+        self.catalog_bytes = json.dumps({"local": self.node_id, "nodes": [
+            {"id": self.node_id, "label": "Owner", "family": family},
+            {"id": self.legacy_id, "label": "Peer", "family": peer_family, "legacy_route": route}]}).encode()
+        self.write(self.catalog, self.catalog_bytes)
         self.write(self.database, b"")
         runtime = patch.multiple(jobs, ROOT=self.root, DATABASE=self.database)
         runtime.start()
@@ -63,6 +67,7 @@ class PrepareCoreUpgradeTests(unittest.TestCase):
 
     def assert_original(self, original_helper):
         self.assertEqual((self.root / "jobs.py").read_bytes(), original_helper)
+        self.assertEqual(self.catalog.read_bytes(), self.catalog_bytes)
         self.assertFalse((self.root / "worker.stop").exists())
         with closing(sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True)) as db:
             self.assertEqual(db.execute("SELECT id,state FROM jobs").fetchall(), [(self.job_id, "running")])
@@ -74,6 +79,7 @@ class PrepareCoreUpgradeTests(unittest.TestCase):
         receipt = self.prepare()
         self.assertFalse(receipt["activated"])
         self.assertEqual(receipt["node_id"], self.node_id)
+        self.assertEqual(receipt["legacy_route_nodes"], [self.legacy_id])
         self.assertEqual(receipt["changed_helpers"], ["jobs.py"])
         self.assertEqual(receipt["rehearsal"]["state_id"], self.state_id)
         self.assertEqual(receipt["rehearsal"]["mode"], "full")
