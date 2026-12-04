@@ -93,6 +93,14 @@ lo stesso trattamento riservato.
 
 ### Raccolta dei ticket dalle origini autorizzate
 
+Nella finestra **Associa un nodo Professional** di Ubuntu e Windows,
+il proprietario usa **Autorizza raccolta dei ticket** per scegliere la
+rete e le origini abilitate. Può cambiare o svuotare la selezione in
+seguito. Dall’origine abilitata, **Gruppo di controller** mostra i
+controller selezionabili nel catalogo Core. Seleziona i membri e premi
+**Crea ticket**. La finestra resta aperta mentre il proprietario del
+nuovo computer verifica il ticket di gruppo e conferma l’accesso Full.
+
 Ogni proprietario può abilitare sul proprio controller la raccolta da
 un UUID Core già associato. Questa configurazione si fa una volta per
 origine, con l’indirizzo locale raggiungibile dal nuovo ricevente.
@@ -218,9 +226,8 @@ letto il codice di uscita 7 del lavoro avviato dal primo. Dopo la revoca
 del primo collegamento, il secondo controller ha eseguito un altro lavoro
 e conservato la propria chiave. Il processo di raccolta ha mostrato
 conteggi e identificativi e ha rimosso il file temporaneo alla chiusura.
-La prova ha usato profili Linux isolati in loopback. L’integrazione
-della raccolta nelle finestre desktop e il collaudo sui PC fisici
-restano da completare.
+La prova ha usato profili Linux isolati in loopback. Il collaudo sui
+PC fisici resta da completare.
 
 ### Verifica del desktop
 

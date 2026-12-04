@@ -112,7 +112,7 @@ def configure_ticket_provider(settings, initiators):
     import jobs
 
     approved = sorted({professional.identity(item) for item in initiators})
-    professional.require(1 <= len(approved) <= 16, "Seleziona da uno a sedici controller autorizzati.")
+    professional.require(len(approved) <= 16, "Seleziona al massimo sedici origini autorizzate.")
     folder = storage._directory(jobs.ROOT, private=True)
     target = folder / jobs.PAIRING_PROVIDER
     settings = {**settings, "version": 1, "initiators": approved}
@@ -131,6 +131,35 @@ def configure_ticket_provider(settings, initiators):
         storage._sync_directory(folder)
     finally:
         stage.unlink(missing_ok=True)
+
+
+def ticket_options(catalog, registry, release, pin, networks):
+    """Expose selectable catalog identities and the local delegation settings."""
+    import jobs
+
+    registered = nodes.validate(registry)
+    try:
+        _, keys = jobs.node_ssh.read_managed_keys(jobs.ROOT / jobs.node_ssh.KEYS_FILE)
+    except (OSError, ValueError):
+        keys = {}
+    try:
+        with storage._open(jobs.ROOT / jobs.PAIRING_PROVIDER, private=True) as stream:
+            provider = json.loads(stream.read(16385))
+        if not isinstance(provider, dict) or not isinstance(provider.get("initiators"), list):
+            provider = {}
+    except (OSError, ValueError):
+        provider = {}
+    configured = (provider.get("catalog") == str(catalog) and provider.get("release") == str(release)
+                  and provider.get("pin") == pin)
+    local_id = registered.local_id
+    labels = {node.node_id: node.label for node in registered.nodes}
+    controllers = [{"id": node.node_id, "label": node.label} for node in registered.nodes
+                   if (node.node_id == local_id and configured
+                       or node.route is not None and node.route.core_state_id is not None and node.route.configured())]
+    return {"networks": networks, "controllers": controllers,
+            "initiators": [{"id": key, "label": labels.get(key, key)} for key, entry in keys.items() if entry.binding],
+            "delegation": {"initiators": provider.get("initiators", []) if configured else [],
+                           "bind": provider.get("bind") if configured else None}}
 
 
 def _cancel_on_input():
@@ -193,13 +222,14 @@ def main(argv=None):
     bundle.add_argument("--output", type=Path, required=True)
     bundle.add_argument("tickets", type=Path, nargs="+")
     provider = commands.add_parser("configure-ticket-provider")
-    provider.add_argument("--initiator", action="append", required=True)
+    provider.add_argument("--initiator", action="append", default=[])
     provider.add_argument("--bind", required=True)
     serve = commands.add_parser("serve-ticket")
     serve.add_argument("--initiator", required=True)
     collect = commands.add_parser("collect-tickets")
     collect.add_argument("--controller", action="append", required=True)
     collect.add_argument("--ticket-output", type=Path, required=True)
+    collect.add_argument("--cancel-stdin", action="store_true")
     revoke = commands.add_parser("revoke")
     revoke.add_argument("--node", required=True)
     pair = commands.add_parser("pair")
@@ -217,7 +247,9 @@ def main(argv=None):
             from professional_group import collect_group
 
             catalog = nodes.registry_path(desktop=True)
-            return 0 if run(collect_group(catalog, args.controller, args.ticket_output, emit)) else 1
+            cancelled = _cancel_on_input() if args.cancel_stdin else None
+            return 0 if run(collect_group(catalog, args.controller, args.ticket_output, emit,
+                                          cancelled=cancelled)) else 1
         if args.action == "serve-ticket":
             serve_ticket(args.initiator)
             return 0
@@ -247,11 +279,15 @@ def main(argv=None):
         origin = professional.identity(registry["local"])
         release = core_release(Path(__file__).resolve().parents[1])
         pin = professional.manifest_digest(release)
+        if args.action == "options":
+            try:
+                networks = selectable_networks(discovery_client())
+            except (OSError, ValueError, KeyError, TypeError):
+                networks = []
+            emit("options", origin=origin, **ticket_options(catalog, registry, release, pin, networks))
+            return 0
         discovery = discovery_client()
         networks = selectable_networks(discovery)
-        if args.action == "options":
-            emit("options", origin=origin, networks=networks)
-            return 0
         professional.require(args.bind in {row["address"] for row in networks},
                              "La rete selezionata non è più disponibile sul controller.")
         if args.action == "configure-ticket-provider":
@@ -262,7 +298,7 @@ def main(argv=None):
                         "entrypoint_sha256": sha256(entrypoint.read_bytes()).hexdigest(),
                         "discovery_python": str(discovery.python), "discovery_state": str(discovery.state)}
             configure_ticket_provider(settings, args.initiator)
-            emit("configured")
+            emit("configured", controller={"id": origin, "label": nodes.validate(registry).get(origin).label})
             return 0
         professional.require(args.origin == origin, "Il catalogo Core è cambiato. Riapri la finestra di associazione.")
         target = args.ticket_output

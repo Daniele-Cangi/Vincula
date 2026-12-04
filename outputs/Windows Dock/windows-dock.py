@@ -171,7 +171,7 @@ class ProfessionalPairEditor(Gtk.Window):
                          modal=True, destroy_with_parent=True)
         self.owner = parent.owner
         self.get_style_context().add_class("dock")
-        self.set_default_size(490, 230)
+        self.set_default_size(540, 300)
         self.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
         self.alive = True
         self.child = None
@@ -180,15 +180,41 @@ class ProfessionalPairEditor(Gtk.Window):
         self.ticket = None
         self.phase = None
         self.cancelled = False
+        self.group_supported = False
         self.connect("delete-event", self.closing)
         self.connect("destroy", self.destroyed)
         body = vertical(12)
         body.set_border_width(18)
         self.add(body)
-        add(body, label("Rete del nuovo computer"))
+        self.mode = Gtk.ComboBoxText()
+        self.mode.set_no_show_all(True)
+        for key, text in (("single", "Questo controller"), ("group", "Gruppo di controller"),
+                          ("delegate", "Autorizza raccolta dei ticket")):
+            self.mode.append(key, text)
+        self.mode.set_active_id("single")
+        add(body, self.mode)
+        self.network_label = label("Rete del nuovo computer")
+        self.network_label.set_no_show_all(True)
+        add(body, self.network_label)
         self.networks = Gtk.ComboBoxText()
+        self.networks.set_no_show_all(True)
         self.networks.connect("changed", lambda *_: self.controls())
         add(body, self.networks)
+        self.peer_lists, self.peers = {}, {}
+        for key, text in (("group", "Controller che emettono i ticket"), ("delegate", "Origini abilitate alla raccolta")):
+            section = vertical(4)
+            add(section, label(text))
+            choices = vertical(2)
+            pane = Gtk.ScrolledWindow()
+            pane.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            pane.set_min_content_height(85)
+            pane.add(choices)
+            add(section, pane)
+            section.show_all()
+            section.set_no_show_all(True)
+            add(body, section)
+            self.peer_lists[key] = (section, choices)
+            self.peers[key] = {}
         self.status = label("Caricamento delle reti disponibili…", "muted")
         self.status.set_line_wrap(True)
         self.status.set_selectable(True)
@@ -199,12 +225,40 @@ class ProfessionalPairEditor(Gtk.Window):
         add(actions, self.close_button)
         add(actions, self.start_button)
         add(body, actions)
+        self.mode.connect("changed", lambda *_: self.controls())
         self.run_core("options")
 
+    def selected_peers(self, mode):
+        return [node for node, button in self.peers[mode].items() if button.get_active()]
+
+    def add_peer(self, mode, row, enabled=False):
+        identity = str(UUID(row["id"]))
+        if identity in self.peers[mode]:
+            return
+        choices = self.peer_lists[mode][1]
+        button = Gtk.CheckButton.new_with_label(row["label"])
+        button.set_tooltip_text(identity)
+        button.set_active(enabled)
+        button.connect("toggled", lambda *_: self.controls())
+        self.peers[mode][identity] = button
+        add(choices, button)
+        button.show()
+
     def controls(self):
-        ready = self.child is None and self.active_node is None
+        mode = self.mode.get_active_id()
+        ready = self.child is None and self.active_node is None and self.origin is not None
+        self.mode.set_visible(self.group_supported)
+        self.mode.set_sensitive(ready)
+        self.network_label.set_visible(mode != "group")
+        self.networks.set_visible(mode != "group")
         self.networks.set_sensitive(ready)
-        self.start_button.set_sensitive(ready and self.networks.get_active_id() is not None)
+        for key, (section, _) in self.peer_lists.items():
+            section.set_visible(key == mode)
+            section.set_sensitive(ready)
+        ready_input = (2 <= len(self.selected_peers("group")) <= 16 if mode == "group"
+                       else self.networks.get_active_id() is not None)
+        self.start_button.set_label("Salva delega" if mode == "delegate" else "Crea ticket")
+        self.start_button.set_sensitive(ready and ready_input)
         waiting = self.child is not None and self.ticket is not None and self.phase != "verifying"
         self.close_button.set_label("Annulla" if waiting else "Chiudi")
         self.close_button.set_sensitive(self.child is None or (waiting and not self.cancelled))
@@ -231,14 +285,23 @@ class ProfessionalPairEditor(Gtk.Window):
         self.end_input()
 
     def start(self, *_):
+        mode = self.mode.get_active_id()
         address = self.networks.get_active_id()
-        if self.child is not None or not address:
+        if self.child is not None or (mode != "group" and not address):
+            return
+        if mode == "delegate":
+            args = [value for peer in self.selected_peers(mode) for value in ("--initiator", peer)]
+            self.ticket = None
+            self.run_core("configure-ticket-provider", "--bind", address, *args)
+            return
+        peers = self.selected_peers(mode) if mode == "group" else []
+        if mode == "group" and not 2 <= len(peers) <= 16:
             return
         chooser = Gtk.FileChooserDialog(title="Salva il ticket di associazione", transient_for=self,
                                         modal=True, action=Gtk.FileChooserAction.SAVE)
         chooser.add_button("Annulla", Gtk.ResponseType.CANCEL)
         chooser.add_button("Crea ticket", Gtk.ResponseType.ACCEPT)
-        chooser.set_current_name("vincula-ticket.json")
+        chooser.set_current_name("vincula-gruppo.json" if mode == "group" else "vincula-ticket.json")
         path = chooser.get_filename() if chooser.run() == Gtk.ResponseType.ACCEPT else None
         chooser.destroy()
         if not path:
@@ -248,7 +311,11 @@ class ProfessionalPairEditor(Gtk.Window):
             return
         self.status.set_text("Preparazione del ticket…")
         self.ticket = path
-        self.run_core("pair", "--origin", self.origin, "--bind", address, "--ticket-output", path)
+        if peers:
+            args = [value for peer in peers for value in ("--controller", peer)]
+            self.run_core("collect-tickets", "--cancel-stdin", "--ticket-output", path, *args)
+        else:
+            self.run_core("pair", "--origin", self.origin, "--bind", address, "--ticket-output", path)
 
     def run_core(self, *arguments):
         self.phase = arguments[0]
@@ -273,10 +340,10 @@ class ProfessionalPairEditor(Gtk.Window):
         except GLib.Error:
             self.error = "Impossibile leggere l’esito dell’associazione."
             self.end_input()
-            self.child.wait_check_async(None, self.finished)
+            self.child.wait_async(None, self.finished)
             return
         if line is None:
-            self.child.wait_check_async(None, self.finished)
+            self.child.wait_async(None, self.finished)
             return
         if self.error is None:
             try:
@@ -294,7 +361,7 @@ class ProfessionalPairEditor(Gtk.Window):
             message = reply.get("message")
             self.error = message if isinstance(message, str) and message else "Associazione non completata."
             self.end_input()
-        elif state == "ticket" and self.phase == "pair":
+        elif state == "ticket" and self.phase in ("pair", "collect-tickets"):
             self.phase = state
             if not self.cancelled:
                 self.status.set_text(f"Consegna il ticket temporaneo al proprietario e lascia aperta questa finestra.\n{self.ticket}")
@@ -303,7 +370,9 @@ class ProfessionalPairEditor(Gtk.Window):
             self.status.set_text("Associazione ricevuta. Verifica del nodo via SSH…")
         elif (state == "options" and self.phase == "options"
               or state in ("active", "activation_pending") and self.phase == "verifying"
-              or state == "cancelled" and self.phase in ("pair", "ticket")):
+              or state == "group-results" and self.phase == "ticket"
+              or state == "configured" and self.phase == "configure-ticket-provider"
+              or state == "cancelled" and self.phase in ("pair", "collect-tickets", "ticket")):
             self.reply = reply
         else:
             raise ValueError("Unexpected association state")
@@ -315,9 +384,11 @@ class ProfessionalPairEditor(Gtk.Window):
         self.end_input()
         self.child = None
         try:
-            child.wait_check_finish(result)
+            child.wait_finish(result)
             if self.error is not None or self.reply is None:
                 raise ValueError("Missing association result")
+            if not child.get_successful() and self.reply["state"] != "group-results":
+                raise ValueError("Association failed")
             self.show_result(self.reply)
         except (GLib.Error, ValueError, KeyError, TypeError, AttributeError):
             self.status.set_text(self.error or "Il Core si è chiuso senza confermare l’associazione. Verifica l’installazione.")
@@ -330,15 +401,35 @@ class ProfessionalPairEditor(Gtk.Window):
             for address, name in networks:
                 self.networks.append(address, f"{name} · {address}")
             self.origin = origin
-            if len(networks) == 1:
+            self.group_supported = "controllers" in reply and "delegation" in reply
+            delegation = reply.get("delegation", {})
+            if delegation.get("bind") in {address for address, _ in networks}:
+                self.networks.set_active_id(delegation["bind"])
+            elif len(networks) == 1:
                 self.networks.set_active(0)
-            self.status.set_text("Scegli la rete raggiungibile dal nuovo computer.")
+            for mode, field in (("group", "controllers"), ("delegate", "initiators")):
+                for row in reply.get(field, []):
+                    self.add_peer(mode, row, mode == "delegate" and row["id"] in delegation.get("initiators", []))
+            if not networks and len(self.peers["group"]) >= 2:
+                self.mode.set_active_id("group")
+            self.status.set_text("Scegli il controller o il gruppo che userà il nuovo nodo.")
         elif reply["state"] == "active":
             self.active_node = str(UUID(reply["node"]))
             self.status.set_text(f"Nodo associato e disponibile agli agenti MCP.\n{self.active_node}")
             self.owner.catalog_request({"action": "list"})
         elif reply["state"] == "activation_pending":
             self.status.set_text("Associazione salvata. MCP riproverà la verifica automaticamente.")
+        elif reply["state"] == "configured":
+            self.add_peer("group", reply["controller"])
+            self.status.set_text("Delega salvata per le origini selezionate.")
+        elif reply["state"] == "group-results":
+            controllers = reply["controllers"]
+            active = [row for row in controllers if row["status"] == "active"]
+            self.status.set_text(f"Nodo disponibile via MCP su {len(active)} di {len(controllers)} controller.")
+            local = next((row for row in active if row["controller_id"] == self.origin), None)
+            if local is not None:
+                self.active_node = str(UUID(local["node_id"]))
+                self.owner.catalog_request({"action": "list"})
         else:
             self.status.set_text("Attesa dell’associazione terminata.")
 

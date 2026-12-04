@@ -78,7 +78,36 @@ async def _outcome(process):
     return {"status": "unconfirmed"}
 
 
-async def collect_group(catalog, controllers, output, notify):
+async def collect_group(catalog, controllers, output, notify, *, cancelled=None):
+    task = asyncio.create_task(_collect_group(catalog, controllers, output, notify))
+    if cancelled is None:
+        return await task
+
+    async def watch_cancel():
+        while not cancelled.is_set():
+            await asyncio.sleep(.1)
+
+    watcher = asyncio.create_task(watch_cancel())
+    try:
+        done, _ = await asyncio.wait((task, watcher), return_when=asyncio.FIRST_COMPLETED)
+        if task in done:
+            return task.result()
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        notify("cancelled")
+        return True
+    finally:
+        watcher.cancel()
+        with suppress(asyncio.CancelledError):
+            await watcher
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+async def _collect_group(catalog, controllers, output, notify):
     """Keep the original pairing channels open until the receiver answers."""
     identifiers = [professional.identity(item) for item in controllers]
     professional.require(2 <= len(identifiers) <= handoff.MAX_GROUP_CONTROLLERS
