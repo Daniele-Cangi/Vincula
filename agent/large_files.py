@@ -175,6 +175,15 @@ def reserve(runtime, key, epoch, expected_state, binding=(None, None)):
         return dict(state.status(db, key), reservation=result)
 
 
+def _existing_commit(db, job_id, key, epoch, binding):
+    row = db.execute("SELECT endpoint_id,epoch,kind FROM large_file_jobs WHERE job_id=?", (job_id,)).fetchone()
+    if row is None:
+        return False
+    if tuple(row) != (key, epoch, "commit") or _job_binding(db, job_id) != binding:
+        raise ValueError("The original commit job belongs to another request.")
+    return True
+
+
 def queue(runtime, key, epoch, expected_state, binding=(None, None), commit_run_id=None):
     record = _authorize(runtime, key, epoch, expected_state=expected_state, binding=binding)
     kind = "prepare" if record["spec"]["role"] == "export" else "commit"
@@ -190,13 +199,8 @@ def queue(runtime, key, epoch, expected_state, binding=(None, None), commit_run_
         _pinned(db, key, expected_state)
         state.guard(db, key, epoch, grant=_grant(db, _endpoint(record)["root"]))
         _binding_guard(runtime, db, key, epoch, binding)
-        if correlated is not None:
-            existing = db.execute("SELECT endpoint_id,epoch,kind FROM large_file_jobs WHERE job_id=?",
-                                  (correlated,)).fetchone()
-            if existing is not None:
-                if tuple(existing) != (key, epoch, kind) or _job_binding(runtime, db, correlated) != binding:
-                    raise ValueError("The original commit job belongs to another request.")
-                return dict(state.status(db, key), job_id=correlated)
+        if correlated is not None and _existing_commit(db, correlated, key, epoch, binding):
+            return dict(state.status(db, key), job_id=correlated)
         active = db.execute("SELECT j.id FROM large_file_jobs f JOIN jobs j ON j.id=f.job_id "
                             "WHERE f.endpoint_id=? AND j.state IN ('pending','queued','running','stopping')", (key,)).fetchone()
         if active:
