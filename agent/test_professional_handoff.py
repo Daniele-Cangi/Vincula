@@ -2,8 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import base64
+from pathlib import Path
 import ssl
+from tempfile import TemporaryDirectory
+from threading import Event
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import node_enrollment
@@ -76,3 +81,27 @@ class CoreHandoffTests(unittest.TestCase):
             with self.assertRaises(ssl.SSLCertVerificationError):
                 handoff.request(substituted, "/controller", self.discovery.node)
         self.assertEqual(self.discovery.state, "cancelled")
+
+    def test_operator_cancel_removes_the_ticket_and_cancels_unused_discovery_pairing(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            public = root / "identity.pub"
+            public.write_text(self.public, encoding="ascii")
+            output = root / "ticket.json"
+            args = SimpleNamespace(registry=str(root / "nodes.json"), identity_file=str(root / "identity"),
+                identity_agent=None, controller_public_key=str(public), release_dir=str(root),
+                approved_sha256="a" * 64, ticket_output=str(output), release="1.0", bind="127.0.0.1",
+                endpoint_index=0)
+            cancelled = Event()
+            def notify(state):
+                self.assertEqual(state, "ticket")
+                self.assertTrue(output.is_file())
+                cancelled.set()
+
+            with patch.object(handoff.nodes, "snapshot", return_value={"registry": {"local": self.origin}}), \
+                    patch.object(handoff.professional, "verify_runtime_artifact"), \
+                    patch.object(handoff, "activate", side_effect=AssertionError("Cancelled ticket reached activation")):
+                with self.assertRaises(handoff.PairingCancelled):
+                    handoff.pair_core(self.discovery, args, cancelled=cancelled, notify=notify)
+            self.assertFalse(output.exists())
+            self.assertEqual(self.discovery.state, "cancelled")

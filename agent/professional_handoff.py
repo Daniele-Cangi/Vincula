@@ -40,6 +40,10 @@ MAX_BODY = 32768
 SESSION_SECONDS = 180
 
 
+class PairingCancelled(Exception):
+    """The local operator ended the wait for an association."""
+
+
 def decode(raw):
     require(0 < len(raw) <= MAX_BODY, "The Core handoff document exceeds its bound.")
     return json.loads(raw, object_pairs_hook=professional._unique_manifest_keys)
@@ -109,7 +113,8 @@ def tls_context(address, folder):
 class Exchange:
     """One D9 association and at most one immutable receiver offer."""
 
-    def __init__(self, discovery, association, origin, public_key, release, approved_digest, token, deadline):
+    def __init__(self, discovery, association, origin, public_key, release, approved_digest, token, deadline,
+                 cancelled=None):
         self.discovery = discovery
         self.association = association
         self.origin = professional.identity(origin)
@@ -119,6 +124,7 @@ class Exchange:
         self.approved_digest = approved_digest
         self.token = token
         self.deadline = deadline
+        self.cancelled = cancelled
         self.ready = Event()
         self.receiver = None
 
@@ -130,6 +136,7 @@ class Exchange:
         paired = self.discovery.pairing("status", session)
         require(paired["state"] == "associated" and paired["controller_id"] == self.association["controller_id"]
                 and paired["node_id"] == node, "This node has not completed this Discovery association.")
+        require(self.cancelled is None or not self.cancelled.is_set(), "The controller stopped waiting.")
         if action == "/controller":
             return {"origin_id": self.origin, "public_key": self.public, "profile": "full",
                     "release": self.release, "artifact_sha256": self.approved_digest}
@@ -140,7 +147,12 @@ class Exchange:
         return {"accepted": True}
 
     def wait(self):
-        require(self.ready.wait(max(0, self.deadline - monotonic())), "The receiver offer did not arrive.")
+        while not self.ready.is_set():
+            if self.cancelled is not None and self.cancelled.is_set():
+                raise PairingCancelled()
+            remaining = self.deadline - monotonic()
+            require(remaining > 0, "The receiver offer did not arrive.")
+            self.ready.wait(remaining if self.cancelled is None else min(remaining, .2))
         return self.receiver
 
 
@@ -176,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def listen(discovery, bind, origin_id, public_key, release, approved_digest):
+def listen(discovery, bind, origin_id, public_key, release, approved_digest, *, cancelled=None):
     address = ip_address(bind)
     require(not address.is_unspecified and not address.is_multicast, "Select a local unicast interface address.")
     require(professional.RELEASE.fullmatch(release) and professional.DIGEST.fullmatch(approved_digest),
@@ -215,7 +227,7 @@ def listen(discovery, bind, origin_id, public_key, release, approved_digest):
             association = discovery.pairing("start")
             token = secrets.token_hex(32)
             exchange = Exchange(discovery, association, origin_id, public_key, release, approved_digest,
-                                token, monotonic() + SESSION_SECONDS)
+                                token, monotonic() + SESSION_SECONDS, cancelled)
             server.exchange = exchange
             ticket = {"version": VERSION, "host": str(address), "port": server.server_port, "certificate": certificate,
                       "token": token, "d9": association["activation"]["qr_text"],
@@ -278,8 +290,7 @@ def join_discovery(ticket, python, state, *, loopback=False):
     return professional.identity(joined["node_id"])
 
 
-def activate(exchange, catalog, connection, release_directory, *, endpoint_index=0):
-    receiver = exchange.wait()
+def activate(exchange, receiver, catalog, connection, release_directory, *, endpoint_index=0):
     before = nodes.snapshot(catalog)
     require(before["registry"] is not None and before["registry"]["local"] == exchange.origin,
             "The original Core controller catalog changed.")
@@ -300,11 +311,12 @@ def activate(exchange, catalog, connection, release_directory, *, endpoint_index
             approved_digest=exchange.approved_digest, grant=grant, activate=True)
 
 
-def pair_core(discovery, args):
+def pair_core(discovery, args, *, expected_origin=None, notify=lambda _state: None, cancelled=None):
     """Run the controller side of a Core association from its existing catalog."""
     catalog = Path(args.registry).resolve()
     before = nodes.snapshot(catalog)["registry"]
     require(before is not None, "Prepare the local Core catalog before adding a node.")
+    require(expected_origin in (None, before["local"]), "The selected Core identity changed.")
     connection = {"identity_file": args.identity_file}
     if args.identity_agent is not None:
         connection["identity_agent"] = args.identity_agent
@@ -316,7 +328,11 @@ def pair_core(discovery, args):
     require(len(public) <= 8192, "Supply one bounded controller public key.")
     line = public.decode("utf-8").removesuffix("\n").removesuffix("\r")
     ticket_path = Path(args.ticket_output).absolute()
-    with listen(discovery, args.bind, before["local"], line, args.release, args.approved_sha256) as (ticket, exchange):
+    transfer_storage._directory(ticket_path.parent)
+    if cancelled is not None and cancelled.is_set():
+        raise PairingCancelled()
+    with listen(discovery, args.bind, before["local"], line, args.release, args.approved_sha256,
+                cancelled=cancelled) as (ticket, exchange):
         stage = ticket_path.with_name(".core-ticket-" + uuid4().hex)
         try:
             with transfer_storage._open(stage, create=True, write=True, private=True) as stream:
@@ -324,7 +340,10 @@ def pair_core(discovery, args):
                 stream.write(json.dumps(ticket, separators=(",", ":"), ensure_ascii=True).encode("ascii") + b"\n")
             transfer_storage.publish_new(stage, ticket_path)
             try:
-                return activate(exchange, catalog, connection, release_directory, endpoint_index=args.endpoint_index)
+                notify("ticket")
+                receiver = exchange.wait()
+                notify("verifying")
+                return activate(exchange, receiver, catalog, connection, release_directory, endpoint_index=args.endpoint_index)
             finally:
                 with suppress(FileNotFoundError):
                     if os.path.samestat(original, ticket_path.lstat()):
