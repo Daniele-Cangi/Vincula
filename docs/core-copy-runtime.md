@@ -50,7 +50,7 @@ catalogo esplicito del servizio ha precedenza quando è configurato.
 Il ricevente applica le policy locali, i grant e lo stato del trasferimento
 prima di accettare il binding.
 
-`large-copy-controller.json` contiene esattamente `version: 1`, `node_id` e il
+Sull’autorità, `large-copy-controller.json` contiene esattamente `version: 1`, `node_id` e il
 percorso assoluto `registry_path`. Profilo e catalogo devono essere file regolari
 protetti da scritture di altri utenti, per esempio con permessi `0600`. Il Core
 fissa digest di profilo, catalogo, provider e 27 helper; una modifica impedisce
@@ -93,6 +93,35 @@ incerto richiede riconciliazione esplicita; nessun TTL libera risorse incerte.
 La migrazione fra origini fisiche e il rollout sui PC reali richiedono un
 collaudo separato. Le prove locali con trasporto sostitutivo non certificano
 OpenSSH, le credenziali di servizio o la rete Wi-Fi.
+
+## Collaudo fisico da Ubuntu a Kali
+
+Il candidato `747ba28` ha pubblicato **67.108.885 byte** in 17 blocchi
+via OpenSSH su Wi-Fi. Ubuntu era autorità e sorgente. Gli endpoint
+usavano worker e profili Full di prova, con una sola posizione
+disponibile nel pool normale dell’autorità.
+
+Il client MCP ha preparato gli endpoint, riconciliato l’associazione
+dei binding e accodato la copia. Alla chiusura del client e del server
+stdio, il run `df88a3ea-3a0f-412c-954e-686355cebcb8` era ancora attivo.
+Il worker ha completato la pubblicazione, il cleanup dei guardian e il
+rilascio delle prenotazioni e dello slot I/O. Un nuovo client ha recuperato
+il run originale e la ricevuta degli stessi endpoint. Il file su Kali e
+la sorgente hanno SHA-256
+`fcedf8f917daec813444d182cc31521d6058351c72d6eb192aceb479d4aa1f6f`.
+
+Sono trascorsi **317,757 secondi** dalla preparazione del piano al
+completamento, compresa l’associazione dei binding. È una misura end to
+end di una singola prova. Rimangono da qualificare la copia autonoma verso
+il Lenovo e il comportamento dopo l’arresto del worker durante un run.
+
+Con `03b5224`, Kali ha ricevuto **4.194.325 byte** usando il catalogo del
+solo nodo locale e la chiave SSH dell’associazione. Ha completato il
+binding in ingresso con le policy locali abilitate, senza un file
+`large-copy-controller.json` sul ricevente. Il nuovo client MCP ha riletto
+lo stesso run dopo la pubblicazione. Lo SHA-256 a destinazione era
+`dba5186838c4fc4dfd974a5ea16fbd85229bfc155390ebf03985ba44b6806ddd`;
+prenotazioni, slot I/O e guardian risultavano rilasciati.
 
 ## Qualificazione locale
 
