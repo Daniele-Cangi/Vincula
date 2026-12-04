@@ -260,12 +260,13 @@ def initialize():
 
 
 @contextmanager
-def transaction():
+def transaction(*, read_only=False):
     if not DATABASE.is_file():
         raise ValueError("Initialize the job runner on this node first.")
-    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=rw", uri=True, timeout=5)) as db, db:
+    access = "ro" if read_only else "rw"
+    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=" + access, uri=True, timeout=5)) as db, db:
         db.row_factory = sqlite3.Row
-        db.execute("BEGIN IMMEDIATE")
+        db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
         expected = _EXPECTED_CORE_STATE.get()
         if expected is not None and resource_policy.state_id(db) != expected:
             raise ValueError("The destination Core state changed. Reverify the node before retrying.")
@@ -540,7 +541,8 @@ def dispatch(action, **payload):
 def dispatch_process(operation, protocol_version, job_id=None, **payload):
     if type(protocol_version) is not int or protocol_version not in getattr(direct_execution, "SUPPORTED_PROTOCOLS", (1,)):
         raise ValueError("Unsupported direct process protocol version.")
-    with transaction() as db:
+    read_only = protocol_version == direct_execution.TERMINAL_PROTOCOL_VERSION and operation in {"info", "terminal-read"}
+    with transaction(read_only=read_only) as db:
         if operation == "info" and not payload and job_id is None:
             return dict(direct_execution.support(db, protocol_version=protocol_version), mode=mode(db))
         key = str(UUID(job_id))

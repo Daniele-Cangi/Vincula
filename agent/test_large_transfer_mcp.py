@@ -39,6 +39,9 @@ class LargeTransferMCPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(tools), 45)
             self.assertTrue({"get_terminal_support", "open_terminal", "read_terminal",
                              "send_terminal_input", "resize_terminal"} <= tools.keys())
+            terminal = await client.call_tool("get_terminal_support", {"node_id": harness.node})
+            self.assertFalse(terminal.is_error, terminal.content)
+            self.assertEqual(terminal.structured_content["interactive"], sys.platform == "linux")
             self.assertTrue(new <= tools.keys())
             copy = {"get_copy_runtime_info", "prepare_large_copy", "start_large_copy_run", "get_large_copy_run", "stop_large_copy_run"}
             self.assertTrue(copy <= tools.keys())

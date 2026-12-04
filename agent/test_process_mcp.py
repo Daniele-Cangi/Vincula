@@ -248,6 +248,42 @@ sys.exit(23)
             finished = await self.terminal(client, job_id, "cancelled")
             self.assertEqual(finished["outcome"]["reason"], "stop")
 
+            self.cli("mode", "full")
+            crash_id = str(uuid4())
+            request = {"job_id": crash_id, "argv": [sys.executable, "-c",
+                       "import time; print('CRASH READY', flush=True); time.sleep(120)"]}
+            await self.call(client, "open_terminal", **request)
+            deadline = time.monotonic() + 10
+            while True:
+                page = await self.call(client, "read_terminal", job_id=crash_id)
+                if b"CRASH READY" in base64.b64decode(page["data_base64"]):
+                    break
+                self.assertLess(time.monotonic(), deadline, page)
+                await asyncio.sleep(0.05)
+            self.worker.kill()
+            self.worker.wait(timeout=10)
+            root_lock = self.root / "worker.lock"
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    with jobs.process_lock(root_lock):
+                        break
+                except BlockingIOError:
+                    self.assertLess(time.monotonic(), deadline)
+                    await asyncio.sleep(0.05)
+            self.worker = subprocess.Popen([sys.executable, str(self.source), "worker"], env=self.env,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            lost = await self.terminal(client, crash_id, "unconfirmed")
+            self.assertIn("CRASH READY", lost["stdout"]["text"])
+            self.assertEqual((await self.call(client, "open_terminal", **request))["state"], "unconfirmed")
+            deadline = time.monotonic() + 10
+            while True:
+                state = await self.call(client, "get_node_resources")
+                if all(claim["job_id"] != crash_id for claim in state["claims"]):
+                    break
+                self.assertLess(time.monotonic(), deadline, state)
+                await asyncio.sleep(0.05)
+
     async def test_resource_plan_real_stdio_parallel_admission_ask_and_scoped_stop(self):
         """Real private worker/MCP, cooperative budgets; no network or OS hard caps."""
         self.cli("process-access", "enable")
