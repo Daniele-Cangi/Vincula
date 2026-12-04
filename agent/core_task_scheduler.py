@@ -1,0 +1,296 @@
+# SPDX-FileCopyrightText: 2026 Daniele Cangi
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Operate one existing Windows worker task using its original instance and processes."""
+
+from contextlib import ExitStack, closing
+import ctypes
+from ctypes import wintypes
+from datetime import datetime, timedelta, timezone
+import errno
+from hashlib import sha256
+import ntpath
+import os
+from pathlib import Path
+import sqlite3
+from time import monotonic, sleep
+from uuid import UUID
+
+from core_systemd import WorkerStartFailed
+from linux_install import require
+import resource_policy
+import transfer_storage as storage
+
+
+WORKER_TASK = "Vincula Agent Worker"
+READY, RUNNING = 3, 4
+WAIT_OBJECT_0, WAIT_TIMEOUT = 0, 258
+
+
+def _arguments(text):
+    parser = ctypes.WinDLL("shell32", use_last_error=True).CommandLineToArgvW
+    parser.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+    parser.restype = ctypes.POINTER(wintypes.LPWSTR)
+    count = ctypes.c_int()
+    vector = parser(text, ctypes.byref(count))
+    if not vector:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return [vector[index] for index in range(count.value)]
+    finally:
+        release = ctypes.WinDLL("kernel32", use_last_error=True).LocalFree
+        release.argtypes = [wintypes.HLOCAL]
+        release.restype = wintypes.HLOCAL
+        release(ctypes.cast(vector, wintypes.HLOCAL))
+
+
+def _norm(path):
+    return ntpath.normcase(ntpath.normpath(path))
+
+
+def _same_arguments(actual, expected):
+    return (len(actual) == len(expected) and _norm(actual[0]) == _norm(expected[0])
+            and _norm(actual[-2]) == _norm(expected[-2]) and actual[1:-2] == expected[1:-2]
+            and actual[-1] == expected[-1])
+
+
+def _kernel():
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    filetime = ctypes.POINTER(wintypes.FILETIME)
+    api.GetProcessTimes.argtypes = [wintypes.HANDLE, filetime, filetime, filetime, filetime]
+    api.GetProcessTimes.restype = wintypes.BOOL
+    api.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                              ctypes.POINTER(wintypes.DWORD)]
+    api.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    api.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    api.WaitForSingleObject.restype = wintypes.DWORD
+    return api
+
+
+def _terminated(api, handle):
+    status = api.WaitForSingleObject(int(handle), 0)
+    require(status in (WAIT_OBJECT_0, WAIT_TIMEOUT), "Windows could not wait on the captured worker.")
+    return status == WAIT_OBJECT_0
+
+
+def _bind_handle(stack, api, row, owner):
+    import win32api
+    import win32security
+
+    pid, _parent, stamp, executable = row
+    handle = win32api.OpenProcess(0x1000 | 0x100000, False, pid)  # Query limited information and synchronize.
+    stack.callback(handle.Close)
+    stamps = [wintypes.FILETIME() for _ in range(4)]
+    require(api.GetProcessTimes(int(handle), *(ctypes.byref(stamp) for stamp in stamps)),
+            "Windows could not confirm the worker creation time.")
+    created = (stamps[0].dwHighDateTime << 32) | stamps[0].dwLowDateTime
+    native = datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=created // 10)
+    require(len(stamp) == 25 and stamp[21] in "+-" and stamp[22:].isdecimal(),
+            "WMI did not report a complete worker creation time.")
+    offset = int(stamp[21:])
+    sampled = datetime.strptime(stamp[:21], "%Y%m%d%H%M%S.%f").replace(tzinfo=timezone(timedelta(minutes=offset)))
+    require(abs(native - sampled) <= timedelta(microseconds=1), "The captured worker creation time changed.")
+    buffer = ctypes.create_unicode_buffer(32768)
+    size = wintypes.DWORD(len(buffer))
+    require(api.QueryFullProcessImageNameW(int(handle), 0, buffer, ctypes.byref(size))
+            and _norm(buffer.value) == _norm(executable), "The captured worker executable changed.")
+    token = win32security.OpenProcessToken(handle, win32security.TOKEN_QUERY)
+    try:
+        sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+        require(win32security.ConvertSidToStringSid(sid) == owner, "The task worker belongs to a different account.")
+    finally:
+        token.Close()
+    require(not _terminated(api, handle), "A worker process exited during capture.")
+    return handle
+
+
+class TaskSchedulerWorker:
+    scope = "task"
+
+    def __init__(self, root, unit=WORKER_TASK):
+        require(unit and not any(char in unit for char in "\\/") and unit.isprintable(), "Select a specific worker task.")
+        self.root, self.unit = root, unit
+        self.handles = ExitStack()
+
+    def _connect(self):
+        import win32com.client
+
+        self.scheduler = win32com.client.Dispatch("Schedule.Service")
+        self.scheduler.Connect()
+        self.folder = self.scheduler.GetFolder("\\")
+
+    def _task(self):
+        task = self.folder.GetTask(self.unit)
+        settings, principal = task.Definition.Settings, task.Definition.Principal
+        require(task.Enabled and settings.AllowDemandStart and settings.RestartCount == 0
+                and settings.MultipleInstances == 2 and settings.ExecutionTimeLimit == "PT0S"
+                and principal.LogonType == 3 and principal.RunLevel == 0,
+                "The task must be an enabled, demand-start interactive worker without an execution timeout or automatic restart.")
+        if hasattr(self, "definition"):
+            require(sha256(task.Xml.encode("utf-8")).hexdigest() == self.definition, "The selected task definition changed.")
+        return task
+
+    def authorize(self):
+        import pywintypes
+
+        try:
+            if not hasattr(self, "folder"):
+                self._connect()
+            self._task()
+            return True
+        except (ValueError, pywintypes.com_error):
+            return False
+
+    def _command(self, task):
+        require(task.Definition.Actions.Count == 1, "The worker task needs one executable action.")
+        action = task.Definition.Actions.Item(1)
+        require(action.Type == 0 and Path(action.Path).is_absolute(), "The task does not launch a Python worker directly.")
+        args = _arguments('"' + action.Path + '" ' + action.Arguments)
+        require(len(args) >= 4 and args[-1] == "worker" and _norm(args[-2]) == _norm(str(self.root / "jobs.py"))
+                and "-I" in args[1:-2] and all(arg in {"-I", "-B", "-s"} for arg in args[1:-2]),
+                "The task does not launch the installed Core worker.")
+        return args
+
+    def _rows(self, engine):
+        query = self.wmi.ExecQuery("SELECT ProcessId,ParentProcessId,CreationDate,ExecutablePath,CommandLine "
+                                   "FROM Win32_Process WHERE Name='python.exe' OR Name='python3.exe'")
+        rows = sorted((int(row.ProcessId), int(row.ParentProcessId), str(row.CreationDate), str(row.ExecutablePath))
+                      for row in query if row.CommandLine and _same_arguments(_arguments(row.CommandLine), self.argv))
+        pids = {row[0] for row in rows}
+        roots = [row for row in rows if row[1] not in pids]
+        require(len(rows) == self.process_count and len(roots) == 1 and engine in roots[0][:2],
+                "The worker process tree does not match the selected task engine.")
+        return rows
+
+    def _lock_held(self):
+        import msvcrt
+
+        with storage._open(self.root / "worker.lock", private=True, write=True) as stream:
+            info = os.fstat(stream.fileno())
+            require((info.st_dev, info.st_ino) == self.lock, "The Windows worker lock was replaced.")
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as error:
+                if error.errno in (errno.EACCES, errno.EAGAIN):
+                    return True
+                raise
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        return False
+
+    def _worker(self):
+        database = self.root / "jobs.sqlite3"
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+            return resource_policy.worker_status(db)
+
+    def _capture(self, invocation=None):
+        task = self._task()
+        instances = task.GetInstances(0)
+        require(task.State == RUNNING and instances.Count == 1, "Expected exactly one running task instance.")
+        instance = instances.Item(1)
+        guid, engine = str(UUID(instance.InstanceGuid)), int(instance.EnginePID)
+        require(invocation is None or guid == invocation, "The task manager started a different instance.")
+        rows = self._rows(engine)
+        with ExitStack() as capture:
+            handles = [_bind_handle(capture, self.api, row, self.owner) for row in rows]
+            process = {"invocation": guid, "engine": engine, "rows": rows, "handles": handles, "argv": self.argv}
+            self._verify_processes(process)
+            self.handles.enter_context(capture.pop_all())
+            return process
+
+    def _verify_processes(self, process):
+        task = self._task()
+        instances = task.GetInstances(0)
+        require(task.State == RUNNING and instances.Count == 1, "The captured task instance is no longer running.")
+        instance = instances.Item(1)
+        require(str(UUID(instance.InstanceGuid)) == process["invocation"] and int(instance.EnginePID) == process["engine"]
+                and not any(_terminated(self.api, handle) for handle in process["handles"])
+                and self._rows(process["engine"]) == process["rows"] and self._lock_held(),
+                "The captured task instance, process tree or worker lock changed.")
+
+    def __enter__(self):
+        import win32com.client
+
+        try:
+            self._connect()
+            task = self._task()
+            self.definition = sha256(task.Xml.encode("utf-8")).hexdigest()
+            self.argv = self._command(task)
+            self.api = _kernel()
+            self.owner = storage._windows_account()[1]
+            self.wmi = win32com.client.GetObject("winmgmts:")
+            self.process_count = 2 if (Path(self.argv[0]).parent.parent / "pyvenv.cfg").is_file() else 1
+            with storage._open(self.root / "worker.lock", private=True) as lock:
+                info = os.fstat(lock.fileno())
+                self.lock = (info.st_dev, info.st_ino)
+            self.original = self._capture()
+            worker = self._worker()
+            require(worker and worker["fresh"] and worker["observation_fresh"], "The original Windows worker is not ready.")
+            self.generation = worker["generation"]
+            return self
+        except BaseException:
+            self.handles.close()
+            raise
+
+    def __exit__(self, *_failure):
+        self.handles.close()
+
+    def uses_installed_helpers(self):
+        return _norm(self.argv[-2]) == _norm(str(self.root / "jobs.py"))
+
+    def require_installed_helpers(self):
+        require(self.uses_installed_helpers(), "The task must launch the installed Core helper.")
+
+    def drain(self, timeout=30):
+        self._verify_processes(self.original)
+        with storage._open(self.root / "worker.stop", create=True, private=True, write=True) as marker:
+            os.fsync(marker.fileno())
+        storage._sync_directory(self.root)
+        deadline = monotonic() + timeout
+        while monotonic() < deadline:
+            task = self._task()
+            instances = task.GetInstances(0)
+            require(instances.Count == 0 or (instances.Count == 1 and
+                    str(UUID(instances.Item(1).InstanceGuid)) == self.original["invocation"]),
+                    "Another task instance appeared during retirement.")
+            if (task.State == READY and instances.Count == 0 and task.LastTaskResult == 0
+                    and all(_terminated(self.api, handle) for handle in self.original["handles"]) and not self._lock_held()):
+                worker = self._worker()
+                if worker and worker["generation"] == self.generation and worker["stopped"]:
+                    return
+            sleep(0.1)
+        raise TimeoutError("The original Windows worker's clean retirement is unconfirmed.")
+
+    def start(self, timeout=40):
+        task = self._task()
+        require(task.State == READY and task.GetInstances(0).Count == 0 and not self._lock_held(),
+                "A Windows task instance or worker lock is still active.")
+        request = task.Run(None)
+        guid = str(UUID(request.InstanceGuid))
+        require(guid != self.original["invocation"], "Task Scheduler reused the original invocation.")
+        appeared = False
+        deadline = monotonic() + timeout
+        while monotonic() < deadline:
+            task = self._task()
+            instances = task.GetInstances(0)
+            require(instances.Count == 0 or (instances.Count == 1
+                    and str(UUID(instances.Item(1).InstanceGuid)) == guid),
+                    "An unexpected Windows task instance appeared during startup.")
+            if instances.Count == 1:
+                appeared = True
+                worker = self._worker()
+                if worker and worker["generation"] != self.generation and worker["fresh"] and worker["observation_fresh"]:
+                    self.selected = self._capture(guid)
+                    return {"invocation": guid, "generation": worker["generation"]}
+            if (appeared and task.State == READY and instances.Count == 0 and task.LastTaskResult != 0
+                    and not self._lock_held()):
+                raise WorkerStartFailed("Task Scheduler reports a terminal candidate start failure.")
+            sleep(0.15)
+        raise TimeoutError("The requested Windows task start remains unconfirmed.")
+
+    def verify_selected(self, receipt):
+        require(receipt["invocation"] == self.selected["invocation"], "The original Task Scheduler receipt changed.")
+        self._verify_processes(self.selected)
+        worker = self._worker()
+        require(worker and worker["generation"] == receipt["generation"] and worker["fresh"] and worker["observation_fresh"],
+                "The selected task worker is not ready.")

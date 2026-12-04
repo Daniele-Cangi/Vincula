@@ -123,8 +123,26 @@ gli helper precedenti. Un avvio dall’esito incerto conserva l’ammissione
 chiusa e le ricevute per la riconciliazione.
 
 `python -B tools/check_systemd_activation.py` collauda successo e
-ripristino con unità utente transitorie e database isolati. Rimane da
-collegare Utilità di pianificazione di Windows.
+ripristino con unità utente transitorie e database isolati.
+
+Su Windows, `--scope task` usa il task interattivo esistente
+`Vincula Agent Worker`. Collega il worker alla singola istanza di
+Utilità di pianificazione, verifica l’identità dei processi e del lock,
+e attende il ritiro ordinato prima di pubblicare i file. Il ripristino
+richiede che l’istanza del candidato sia stata osservata e sia terminata
+con un errore.
+
+```text
+python.exe -I -B agent/core_activation.py --scope task --release-dir PERCORSO_CORE --manifest-sha256 SHA256_DEL_MANIFEST_CORE --probe-protection
+```
+
+`--probe-protection` verifica sui soli helper da sostituire che l’account
+possa riprodurne i permessi, usando file temporanei vuoti e privati.
+`--apply` esegue sempre questo controllo prima di chiudere l’ammissione.
+Se il controllo fallisce, il worker continua a operare e la ricevuta
+`helper-protection.json` identifica i file bloccati.
+`python -B tools/check_task_activation.py` esercita il passaggio e il
+ripristino con task e database isolati.
 
 ## Dal runtime preparato al nodo utilizzabile
 

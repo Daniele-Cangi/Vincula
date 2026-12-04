@@ -38,19 +38,25 @@ def write(path, raw):
 
 
 def prepare(home, fail):
-    root = storage._directory(home / ".local/share/vincula-jobs", create=True, private=True)
+    root = storage._directory(home / ("Vincula-Jobs" if jobs.WINDOWS else ".local/share/vincula-jobs"),
+                              create=True, private=True)
     source = home / "release"
     package = source / "agent"
     package.mkdir(parents=True)
     files = {}
     for name in sorted(linux_install.REQUIRED):
         baseline = (AGENT / name).read_bytes()
+        if jobs.WINDOWS and name == "jobs.py":
+            baseline = f"import os\nos.environ['LOCALAPPDATA'] = {str(home)!r}\n".encode() + baseline
         if name in jobs.HELPERS:
             write(root / name, baseline)
         candidate = baseline
         if name == "jobs.py":
-            candidate = b"if __name__ == '__main__':\n    raise SystemExit(4)\n" + baseline if fail else \
-                baseline + b"\n# Candidate systemd fixture\n"
+            if fail:
+                # Let the native manager observe the failing invocation before exit.
+                candidate = b"if __name__ == '__main__':\n    import time\n    time.sleep(2)\n    raise SystemExit(4)\n" + baseline
+            else:
+                candidate += b"\n# Candidate activation fixture\n"
         (package / name).write_bytes(candidate)
         files["agent/" + name] = {"sha256": sha256(candidate).hexdigest(), "bytes": len(candidate)}
     manifest = json.dumps({"source_commit": "a" * 40, "files": files}).encode()
@@ -59,8 +65,9 @@ def prepare(home, fail):
     database = root / "jobs.sqlite3"
     write(database, b"")
     jobs.initialize_schema(database, state_id=state_id)
-    catalog = home / "nodes.json"
-    write(catalog, json.dumps({"local": node_id, "nodes": [{"id": node_id, "family": "linux",
+    catalog = storage._directory(home / "catalog", create=True, private=True) / "nodes.json"
+    family = "windows" if jobs.WINDOWS else "linux"
+    write(catalog, json.dumps({"local": node_id, "nodes": [{"id": node_id, "family": family,
                                                            "label": "Fixture"}]}).encode())
     return root, source, sha256(manifest).hexdigest(), catalog, state_id
 
@@ -78,7 +85,7 @@ def wait_worker(database):
                 else:
                     return worker["generation"]
         sleep(0.1)
-    raise TimeoutError("The isolated systemd worker did not report readiness.")
+    raise TimeoutError("The isolated worker did not report readiness.")
 
 
 def check(home, fail):

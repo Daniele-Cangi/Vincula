@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Daniele Cangi
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Apply a rehearsed Core release to an existing owner-managed systemd worker."""
+"""Apply a rehearsed Core release through the existing native worker manager."""
 
 import argparse
 import json
@@ -17,6 +17,7 @@ import core_maintenance
 import core_publication
 import core_service
 import core_systemd
+import core_task_scheduler
 import core_upgrade
 import jobs
 from linux_install import publish_record, release_manifest, require
@@ -24,7 +25,8 @@ import nodes
 import transfer_storage as storage
 
 
-UNITS = {"user": "vincula-agent-worker.service", "system": "vincula-core-worker.service"}
+UNITS = {"user": "vincula-agent-worker.service", "system": "vincula-core-worker.service",
+         "task": core_task_scheduler.WORKER_TASK}
 
 
 def _capability(pins):
@@ -32,20 +34,23 @@ def _capability(pins):
                                                          for name, digest in pins.items()}})
 
 
-def plan(source, pin, catalog, manager):
+def plan(source, pin, catalog, manager, *, probe=False):
     manifest = release_manifest(source, pin)
     observed = core_upgrade._binding(catalog)
     with manager:
         authorized = manager.authorize()
+        protection = core_publication.probe_protection(manager.root, manifest) if probe else None
+        if protection is not None:
+            authorized = authorized and not protection["blocked"]
         return {**observed, "source_commit": manifest["source_commit"], "artifact_sha256": pin,
                 "unit": manager.unit, "scope": manager.scope, "generation": manager.generation,
                 "entrypoint": manager.original["argv"][-2],
                 "uses_installed_helpers": manager.uses_installed_helpers(),
-                "activation_authorized": authorized, "activated": False}
+                "activation_authorized": authorized, "activated": False, "helper_protection": protection}
 
 
 def activate(source, pin, catalog, directory, manager):
-    require(manager.authorize(), "Starting the selected systemd worker requires local authorization.")
+    require(manager.authorize(), "Starting the selected Core worker requires local authorization.")
     staged = core_upgrade.prepare(source, pin, catalog, directory)
     require(not staged["rehearsal"]["added_schema"], "This activation requires an unchanged schema.")
     if not staged["changed_helpers"]:
@@ -56,7 +61,11 @@ def activate(source, pin, catalog, directory, manager):
     with manager, core_maintenance.AdmissionFence(manager.root, directory, operation) as fence:
         manager.require_installed_helpers()
         require(staged["rehearsal"]["worker_generation"] == manager.generation,
-                "The systemd worker changed after the rehearsal.")
+                "The Core worker changed after the rehearsal.")
+        protection = core_publication.probe_protection(manager.root, release_manifest(release, pin))
+        publish_record(directory / "helper-protection.json", protection)
+        require(not protection["blocked"],
+                "The worker was left running because its helper protection could not be preserved. See helper-protection.json.")
         publish_record(directory / "activation-intent.json", {
             "operation_id": operation, "unit": manager.unit, "scope": manager.scope,
             "definition_sha256": manager.definition, "original_invocation": manager.original["invocation"],
@@ -106,19 +115,32 @@ def main(argv=None):
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--catalog", type=Path)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--probe-protection", action="store_true")
     args = parser.parse_args(argv)
+    errors = (OSError, ValueError, KeyError, TypeError, ImportError, sqlite3.Error, subprocess.SubprocessError)
+    if jobs.WINDOWS:
+        try:
+            import pywintypes
+        except ImportError as error:
+            print(json.dumps({"ok": False, "error": str(error)}), file=sys.stderr)
+            return 1
+        errors += (pywintypes.error, pywintypes.com_error)
     try:
-        require(sys.platform.startswith("linux") and os.getuid() == os.geteuid() and os.getuid() != 0,
-                "Run as the existing Linux worker owner.")
+        if args.scope == "task":
+            require(jobs.WINDOWS, "Task Scheduler activation requires Windows.")
+            manager = core_task_scheduler.TaskSchedulerWorker(jobs.ROOT)
+        else:
+            require(sys.platform.startswith("linux") and os.getuid() == os.geteuid() and os.getuid() != 0,
+                    "Run as the existing Linux worker owner.")
+            manager = core_systemd.SystemdWorker(jobs.ROOT, args.scope, UNITS[args.scope])
         source = args.release_dir.resolve(strict=True)
         catalog = args.catalog or nodes.registry_path(desktop=True)
-        manager = core_systemd.SystemdWorker(jobs.ROOT, args.scope, UNITS[args.scope])
         directory = jobs.ROOT.parent / "Vincula-Candidates/core-upgrades"
         if args.apply:
             result = activate(source, args.manifest_sha256, catalog, directory, manager)
         else:
-            result = plan(source, args.manifest_sha256, catalog, manager)
-    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
+            result = plan(source, args.manifest_sha256, catalog, manager, probe=args.probe_protection)
+    except errors as error:
         print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=True), file=sys.stderr)
         return 1
     print(json.dumps({"ok": True, **result}, ensure_ascii=True))

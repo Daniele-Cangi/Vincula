@@ -59,8 +59,11 @@ def _create_windows_stage(path, protection):
     attributes.bInheritHandle = False
     attributes.SECURITY_DESCRIPTOR = security.ConvertStringSecurityDescriptorToSecurityDescriptor(protection["sddl"], 1)
     sharing = win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE
-    handle = win32file.CreateFile(str(path), win32con.GENERIC_READ | win32con.GENERIC_WRITE, sharing,
-                                  attributes, win32con.CREATE_NEW, 0x00200000, None)  # OPEN_REPARSE_POINT
+    try:
+        handle = win32file.CreateFile(str(path), win32con.GENERIC_READ | win32con.GENERIC_WRITE, sharing,
+                                      attributes, win32con.CREATE_NEW, 0x00200000, None)  # OPEN_REPARSE_POINT
+    except pywintypes.error as error:
+        raise OSError(0, error.strerror, str(path), error.winerror) from error
     try:
         descriptor = msvcrt.open_osfhandle(int(handle), os.O_BINARY | os.O_RDWR)
     except BaseException:
@@ -83,6 +86,47 @@ def _set_posix_protection(stream, protection):
         os.removexattr(descriptor, name)
     for name, value in protection["xattrs"].items():
         os.setxattr(descriptor, name, base64.b64decode(value, validate=True))
+
+
+def _empty_stage(root, protection):
+    path = root / (".core-helper-" + uuid4().hex)
+    created = None
+    try:
+        with storage._open(path, create=True, private=True, write=True) as stream:
+            created = os.fstat(stream.fileno())
+            if not jobs.WINDOWS:
+                _set_posix_protection(stream, protection)
+        if jobs.WINDOWS and _snapshot(path)[0]["protection"] != protection:
+            # Reassigning an existing DACL can change its auto-inheritance flags.
+            storage._unlink_owned(path, created)
+            created = None
+            created = _create_windows_stage(path, protection)
+        proof, _ = _snapshot(path)
+        require(proof["identity"] == [str(created.st_dev), str(created.st_ino)]
+                and proof["protection"] == protection, "The staged helper protection differs.")
+        return path, created
+    except BaseException:
+        if created is not None:
+            storage._unlink_owned(path, created)
+        raise
+
+
+def probe_protection(root, manifest):
+    checked, blocked = [], {}
+    for name in sorted(jobs.HELPERS):
+        proof, _ = _snapshot(root / name)
+        if proof["sha256"] == manifest["files"]["agent/" + name]["sha256"]:
+            continue
+        try:
+            path, info = _empty_stage(root, proof["protection"])
+        except (OSError, ValueError) as error:
+            blocked[name] = getattr(error, "winerror", None) or error.args[0]
+        else:
+            storage._unlink_owned(path, info)
+            checked.append(name)
+    if checked or blocked:
+        storage._sync_directory(root)
+    return {"checked": checked, "blocked": blocked}
 
 
 def _write(stream, raw):
@@ -125,20 +169,8 @@ class HelperPublication:
 
     def _stage(self, raw, expected, protection):
         require(sha256(raw).hexdigest() == expected, "The approved helper bytes changed.")
-        path = self.root / (".core-helper-" + uuid4().hex)
-        created = None
+        path, created = _empty_stage(self.root, protection)
         try:
-            with storage._open(path, create=True, private=True, write=True) as stream:
-                created = os.fstat(stream.fileno())
-                if not jobs.WINDOWS:
-                    _set_posix_protection(stream, protection)
-            if jobs.WINDOWS and _snapshot(path)[0]["protection"] != protection:
-                # Set a different descriptor at creation. Reassigning an
-                # existing DACL can change its auto-inheritance flags.
-                storage._unlink_owned(path, created)
-                created = None
-                created = _create_windows_stage(path, protection)
-            require(_snapshot(path)[0]["protection"] == protection, "The staged helper protection differs.")
             with storage._open(path, private=jobs.WINDOWS, write=True) as stream:
                 require(os.path.samestat(os.fstat(stream.fileno()), created), "The empty helper stage changed.")
                 _write(stream, raw)
@@ -147,8 +179,7 @@ class HelperPublication:
                     "The helper stage changed.")
             return path, snapshot
         except BaseException:
-            if created is not None:
-                storage._unlink_owned(path, created)
+            storage._unlink_owned(path, created)
             raise
 
     def _known_postimages(self):
