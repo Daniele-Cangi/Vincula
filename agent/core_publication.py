@@ -246,11 +246,11 @@ class HelperPublication:
         require(receipt["status"] == "staged" and not receipt["activated"],
                 "Use the receipt for an approved staged release.")
         rehearse = receipt["rehearsal"]
-        require(not rehearse["added_schema"], "This handover requires an unchanged schema.")
         require(fence.record is not None and
                 [receipt["database_identity"][field] for field in ("dev", "ino")] == fence.record["database_identity"]
                 and rehearse["state_id"] == fence.record["state_id"]
-                and rehearse["worker_generation"] == fence.record["original_generation"],
+                and rehearse["worker_generation"] == fence.record["original_generation"]
+                and rehearse["added_schema"] == fence.record.get("added_schema", []),
                 "The rehearsal belongs to another database or worker generation.")
         self.fence = fence
         self.root, self.directory = fence.root, fence.directory

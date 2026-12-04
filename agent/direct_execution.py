@@ -42,6 +42,8 @@ INSERT OR IGNORE INTO direct_execution_policy VALUES(1,0);
 CREATE TABLE IF NOT EXISTS direct_process_jobs(
     id TEXT PRIMARY KEY, manifest TEXT NOT NULL, approved_sha256 TEXT, approval_mode TEXT, outcome TEXT
 );
+"""
+TERMINAL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS terminal_worker(
     id INTEGER PRIMARY KEY CHECK(id=1), generation TEXT NOT NULL
 );
@@ -53,6 +55,7 @@ CREATE TABLE IF NOT EXISTS terminal_controls(
 );
 CREATE INDEX IF NOT EXISTS terminal_control_queue ON terminal_controls(job_id,state,sequence);
 """
+SCHEMA += TERMINAL_SCHEMA
 
 
 def has_terminal_schema(db):

@@ -99,7 +99,7 @@ Process protocol 3 runs a program on a genuine Linux PTY. It uses the owner's ex
 
 The worker holds the resource claim until its guardian completes process-tree cleanup. Closing an MCP client leaves the terminal running until the program exits, the owner stops it, or its timeout expires. A restarted worker discards pending input from the previous generation. New input requires the running job to retain its current destination authorization.
 
-Linux terminals require the protocol 3 worker and the additive terminal tables. The upgrade rehearsal can verify that the tables can be added while preserving existing data. The current activation command requires an unchanged schema, so deployment to a previously installed worker still requires an additive migration. Windows ConPTY remains pending.
+Linux terminals require the protocol 3 worker and its terminal tables. On an existing node the activation command applies the rehearsed, additive terminal migration in the transaction that closes admission. It preserves existing definitions, data and owner policy. If the preceding worker is restored, the compatible terminal schema stays installed. Windows ConPTY remains pending. [Core activation](local-core-setup.md#collaudo-del-passaggio-fra-worker).
 
 ## Verification
 

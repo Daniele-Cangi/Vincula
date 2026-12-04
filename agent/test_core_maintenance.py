@@ -156,6 +156,34 @@ class CoreMaintenanceTests(unittest.TestCase):
         self.assertIsNone(process.poll())
         self.assertEqual(self.gates(), {})
 
+    def test_terminal_migration_rolls_back_if_admission_does_not_commit(self):
+        process, generation, staged = self.stage_upgrade()
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("DROP TABLE terminal_controls")
+            db.execute("DROP TABLE terminal_worker")
+            self.create_job(db, "completed")
+        rehearsal = core_upgrade._rehearse(self.database, self.receipts)
+        manifest = linux_install.release_manifest(Path(staged["staged_release"]), staged["artifact_sha256"])
+        migration = core_upgrade.additive_migration(rehearsal, manifest)
+        record = maintenance.publish_record
+
+        def fail_before_commit(path, value):
+            record(path, value)
+            if path.name == "admission-intent.json":
+                raise OSError("Interrupted before admission commit")
+
+        with maintenance.AdmissionFence(self.root, self.receipts, str(uuid4())) as fence:
+            with patch.object(maintenance, "publish_record", side_effect=fail_before_commit):
+                with self.assertRaisesRegex(OSError, "before admission commit"):
+                    fence.acquire(generation, migration=migration)
+        self.assertEqual(self.gates(), {})
+        self.assertIsNone(process.poll())
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.assertFalse(jobs.direct_execution.has_terminal_schema(db))
+            self.assertEqual(db.execute("SELECT state FROM jobs").fetchall(), [("completed",)])
+            self.assertEqual(jobs.resource_policy.state_id(db), self.state_id)
+
     def test_failed_candidate_restores_original_helpers_before_reopening(self):
         original, generation, staged = self.stage_upgrade(failing_candidate=True)
         with maintenance.AdmissionFence(self.root, self.receipts, str(uuid4())) as fence:

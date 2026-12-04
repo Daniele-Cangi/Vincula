@@ -95,10 +95,50 @@ def _rehearse(database, directory):
                     "The rehearsed database did not pass SQLite's consistency check.")
         generation = state.pop("worker_generation")
         state["worker_generation"] = generation[0] if generation is not None else None
+        additions = sorted(after_schema.keys() - schema.keys())
         return {**state, "existing_tables_preserved": len(before),
-                "added_schema": [list(entry) for entry in sorted(after_schema.keys() - schema.keys())]}
+                "added_schema": [list(entry) for entry in additions],
+                "added_schema_definitions": [[*entry, after_schema[entry]] for entry in additions]}
     finally:
         shutil.rmtree(scratch)
+
+
+def additive_migration(rehearsal, manifest):
+    """Resolve rehearsed additions against the migration shipped by this CLI."""
+    additions = rehearsal["added_schema"]
+    if not additions:
+        return None
+    expected = manifest["files"]["agent/direct_execution.py"]["sha256"]
+    actual = sha256(Path(jobs.direct_execution.__file__).read_bytes()).hexdigest()
+    require(expected == actual, "Use the activation command shipped with the selected migration release.")
+    with closing(sqlite3.connect(":memory:")) as example:
+        example.executescript(jobs.direct_execution.TERMINAL_SCHEMA)
+        definitions = _schema(example)
+    requested = {tuple(entry) for entry in additions}
+    require(len(requested) == len(additions) and requested <= definitions.keys(),
+            "The rehearsal contains a schema addition this activation does not support.")
+    require(rehearsal["added_schema_definitions"] == [[*key, definitions[key]] for key in sorted(requested)],
+            "The rehearsed SQL differs from the registered terminal migration.")
+    return definitions, requested
+
+
+def apply_additive_migration(db, migration):
+    """Apply the registered SQL within the original admission transaction."""
+    definitions, requested = migration
+    before_schema, before_rows = _schema(db), _rows(db)
+    require(definitions.keys() - before_schema.keys() == requested
+            and all(before_schema[key] == definitions[key] for key in definitions.keys() & before_schema.keys()),
+            "The terminal schema changed after rehearsal.")
+    # Tables precede indexes. Every definition comes from the registered, pinned migration.
+    for key in sorted(requested, key=lambda key: (key[0] != "table", key)):
+        db.execute(definitions[key])
+    require(_schema(db) == before_schema | definitions, "The additive migration changed other schema objects.")
+    after_rows = _rows(db)
+    require(all(after_rows.get(table) == digest for table, digest in before_rows.items()),
+            "The additive migration changed existing data.")
+    require(db.execute("PRAGMA quick_check").fetchall() == [("ok",)],
+            "The migrated database did not pass SQLite's consistency check.")
+    return [list(key) for key in sorted(requested)]
 
 
 @contextmanager

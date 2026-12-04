@@ -102,7 +102,13 @@ l’avvio fallito di un candidato. La pubblicazione richiede il lock del
 worker e una ricevuta di ritiro della sua generazione. Conserva una copia
 privata dei file cambiati, applica gli stessi permessi e ripristina le
 sostituzioni riconosciute se una pubblicazione si interrompe a metà.
-Questa procedura si applica ai rilasci con schema invariato.
+La stessa procedura applica la migrazione additiva del terminale. Confronta
+le definizioni SQL della prova con quelle del rilascio verificato e aggiunge
+le tabelle e l’indice mancanti nella stessa transazione che chiude
+l’ammissione. Verifica le definizioni e le righe già presenti prima di
+procedere al drenaggio. In caso di ripristino del worker precedente,
+conserva gli oggetti aggiunti vuoti e compatibili. Altre variazioni di
+schema richiedono una migrazione registrata.
 Su Linux, `agent/core_activation.py` verifica il worker dell’unità
 esistente con un pidfd e la corrispondenza fra processo, lock e generazione.
 Eseguito senza `--apply`, legge soltanto lo stato e verifica il rilascio.

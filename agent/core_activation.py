@@ -52,15 +52,17 @@ def plan(source, pin, catalog, manager, *, probe=False, render_selector=False):
 def activate(source, pin, catalog, directory, manager):
     require(manager.authorize(), "Starting the selected Core worker requires local authorization.")
     staged = core_upgrade.prepare(source, pin, catalog, directory)
-    require(not staged["rehearsal"]["added_schema"], "This activation requires an unchanged schema.")
     release = Path(staged["staged_release"])
+    manifest = release_manifest(release, pin)
+    additions = staged["rehearsal"]["added_schema"]
+    migration = core_upgrade.additive_migration(staged["rehearsal"], manifest)
     operation = str(uuid4())
     with manager, ExitStack() as custody:
         manager.require_installed_helpers()
         baseline = getattr(manager, "baseline", None)
         candidate = {"directory": str(release), "manifest_sha256": pin}
         prior = manager.release_choice if baseline is not None else None
-        if not staged["changed_helpers"] and (baseline is None or prior == candidate):
+        if not staged["changed_helpers"] and not additions and (baseline is None or prior == candidate):
             return {"activated": False, "status": "already_current", "source_commit": staged["source_commit"]}
         if baseline is not None:
             core_release_selector.entrypoint(manager.root, baseline, candidate)
@@ -69,7 +71,7 @@ def activate(source, pin, catalog, directory, manager):
         fence.lock_operation()
         require(staged["rehearsal"]["worker_generation"] == manager.generation,
                 "The Core worker changed after the rehearsal.")
-        protection = core_publication.probe_protection(manager.root, release_manifest(release, pin))
+        protection = core_publication.probe_protection(manager.root, manifest)
         publish_record(directory / "helper-protection.json", protection)
         require(not protection["blocked"],
                 "The worker was left running because its helper protection could not be preserved. See helper-protection.json.")
@@ -79,10 +81,11 @@ def activate(source, pin, catalog, directory, manager):
             "definition_sha256": manager.definition, "original_invocation": manager.original["invocation"],
             "original_generation": manager.generation, "original_argv": manager.original["argv"],
             "installed_helpers": staged["installed_helpers"],
+            "added_schema": additions,
             "release_selector": {"previous": prior, "candidate": candidate} if baseline is not None else None,
             "source_commit": staged["source_commit"], "artifact_sha256": pin}
         publish_record(directory / "activation-intent.json", intent)
-        fence.acquire(manager.generation)
+        fence.acquire(manager.generation, migration=migration)
         change = core_publication.HelperPublication(fence, release, staged)
         publish_record(directory / "worker-drain-requested.json", {"invocation": manager.original["invocation"]})
         manager.drain()

@@ -40,7 +40,7 @@ def write(path, raw):
         stream.write(raw)
 
 
-def prepare(home, fail):
+def prepare(home, fail, *, migrate=False):
     root = storage._directory(home / ("Vincula-Jobs" if jobs.WINDOWS else ".local/share/vincula-jobs"),
                               create=True, private=True)
     source = home / "release"
@@ -51,13 +51,17 @@ def prepare(home, fail):
         baseline = (AGENT / name).read_bytes()
         if jobs.WINDOWS and name == "jobs.py":
             baseline = f"import os\nos.environ['LOCALAPPDATA'] = {str(home)!r}\n".encode() + baseline
-        if name in jobs.HELPERS:
-            write(root / name, baseline)
         candidate = baseline
+        if name in jobs.HELPERS:
+            if migrate and name == "jobs.py":
+                announced = b"            direct_execution.terminal_worker_started(db, generation)\n"
+                assert baseline.count(announced) == 1
+                baseline = baseline.replace(announced, b"")
+            write(root / name, baseline)
         if name == "jobs.py":
             if fail:
                 # Let the native manager observe the failing invocation before exit.
-                candidate = b"if __name__ == '__main__':\n    import time\n    time.sleep(2)\n    raise SystemExit(4)\n" + baseline
+                candidate = b"if __name__ == '__main__':\n    import time\n    time.sleep(2)\n    raise SystemExit(4)\n" + candidate
             else:
                 candidate += b"\n# Candidate activation fixture\n"
         elif name == "node_ssh.py":
@@ -70,6 +74,14 @@ def prepare(home, fail):
     database = root / "jobs.sqlite3"
     write(database, b"")
     jobs.initialize_schema(database, state_id=state_id)
+    if migrate:
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("DROP TABLE terminal_controls")
+            db.execute("DROP TABLE terminal_worker")
+            db.execute("INSERT INTO jobs(id,program,argv,state,exit_code,created,finished) VALUES(?,?,?,?,?,?,?)",
+                       (node_id, "existing-job", "[]", "completed", 23, 1, 2))
+            db.execute("UPDATE direct_execution_policy SET enabled=1")
+            db.execute("UPDATE policy SET mode=?", ("ask" if fail else "full",))
     catalog = storage._directory(home / "catalog", create=True, private=True) / "nodes.json"
     family = "windows" if jobs.WINDOWS else "linux"
     write(catalog, json.dumps({"local": node_id, "nodes": [{"id": node_id, "family": family,
@@ -97,7 +109,7 @@ def versioned_baseline(home, root, *, previously_selected):
     baseline = storage._directory(home / "old release 100%" / "agent", create=True, private=True)
     entries = {}
     for name in sorted(linux_install.REQUIRED):
-        data = (AGENT / name).read_bytes()
+        data = ((root if name in jobs.HELPERS else AGENT) / name).read_bytes()
         write(baseline / name, data)
         entries["agent/" + name] = {"sha256": sha256(data).hexdigest(), "bytes": len(data)}
     manifest = json.dumps({"source_commit": "b" * 40, "files": entries}).encode()
@@ -232,8 +244,9 @@ def recover_interruption(home, phase, unit, root, source, pin, catalog, *, scope
     return json.loads(recovered.stdout)
 
 
-def check(home, fail, *, versioned=False, previously_selected=False, interruption=None):
-    root, source, pin, catalog, state = prepare(home, fail)
+def check(home, fail, *, versioned=False, previously_selected=False, interruption=None, migrate=False):
+    root, source, pin, catalog, state = prepare(home, fail, migrate=migrate)
+    original = {name: (root / name).read_bytes() for name in ("jobs.py", "node_ssh.py")}
     nonce = uuid4().hex
     unit, anchor = f"vincula-worker-qa-{nonce}.service", f"vincula-anchor-qa-{nonce}.service"
     command_line = [sys.executable, "-I", "-B", str(root / "jobs.py"), "worker"]
@@ -270,10 +283,19 @@ def check(home, fail, *, versioned=False, previously_selected=False, interruptio
         assert (result["generation"] == generation) == (wanted == "retained_previous")
         assert result["state_id"] == state and result["admission_reopened"]
         assert result["status"] == wanted, result
-        expected = (AGENT / "jobs.py") if restored else source / "agent/jobs.py"
-        assert (root / "jobs.py").read_bytes() == expected.read_bytes()
-        assert (root / "node_ssh.py").read_bytes() == (expected.parent / "node_ssh.py").read_bytes()
+        for name, old in original.items():
+            assert (root / name).read_bytes() == (old if restored else (source / "agent" / name).read_bytes())
         assert not list(root.glob(".core-helper-*"))
+        if migrate:
+            assert result["added_schema"] == [
+                ["index", "terminal_control_queue"], ["table", "terminal_controls"], ["table", "terminal_worker"]]
+            with closing(sqlite3.connect(root / "jobs.sqlite3")) as db:
+                assert db.execute("SELECT program,state,exit_code FROM jobs").fetchall() == [("existing-job", "completed", 23)]
+                assert db.execute("SELECT mode FROM policy").fetchone()[0] == ("ask" if fail else "full")
+                assert db.execute("SELECT enabled FROM direct_execution_policy").fetchone()[0] == 1
+                assert db.execute("SELECT COUNT(*) FROM terminal_controls").fetchone()[0] == 0
+                assert db.execute("SELECT generation FROM terminal_worker").fetchall() == (
+                    [] if restored else [(result["generation"],)])
         if versioned:
             selected, _ = core_release_selector.selection(root)
             candidate_root = home / "candidates" if interruption is None else root.parent / "Vincula-Candidates/core-upgrades"
@@ -284,7 +306,7 @@ def check(home, fail, *, versioned=False, previously_selected=False, interruptio
                 assert str(selected_job) == current.original["argv"][-2]
         return {"requested": "fallback" if fail else "candidate", "result": result["status"],
                 "admission_reopened": True, "state_preserved": True, "versioned": versioned,
-                "previously_selected": previously_selected, "interrupted": interruption}
+                "previously_selected": previously_selected, "interrupted": interruption, "migrated": migrate}
     finally:
         command("/usr/bin/systemctl", "--no-ask-password", "stop", anchor, unit, check=False)
         command("/usr/bin/systemctl", "--no-ask-password", "reset-failed", anchor, unit, check=False)
@@ -307,6 +329,9 @@ def main():
         with TemporaryDirectory(prefix="vincula-systemd-recovery-") as directory:
             reports.append(check(Path(directory).resolve(), phase == "failed_restore", versioned=True,
                                  previously_selected=phase == "selector_switch", interruption=phase))
+    for fail, interruption in ((False, None), (True, None), (False, "fenced")):
+        with TemporaryDirectory(prefix="vincula-systemd-migration-") as directory:
+            reports.append(check(Path(directory).resolve(), fail, versioned=True, interruption=interruption, migrate=True))
     print(json.dumps(reports, sort_keys=True))
 
 

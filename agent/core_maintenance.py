@@ -199,7 +199,7 @@ class AdmissionFence:
                 require(str(UUID(key)) == key, "Noncanonical transfer custody lock.")
                 self._lock(self.stack, directory / (key + ".lock"), create=True)
 
-    def acquire(self, expected_generation):
+    def acquire(self, expected_generation, *, migration=None):
         require(self.record is None and not os.path.lexists(self.directory / "admission-intent.json"),
                 "Use a new receipt directory for each maintenance operation.")
         with self._transaction() as (db, identity):
@@ -211,6 +211,7 @@ class AdmissionFence:
                     "The original worker is unavailable or changed.")
             attestations = _original_attestations(db, expected_generation)
             self._retain_custody(db)
+            added_schema = core_upgrade.apply_additive_migration(db, migration) if migration is not None else []
             state = resource_policy.state_id(db)
             rows, schema = _durable_rows(db), core_upgrade._schema(db)
             gates = {}
@@ -227,7 +228,7 @@ class AdmissionFence:
             record = {"operation_id": self.operation_id, "database_identity": identity, "state_id": state,
                       "original_generation": expected_generation, "durable_rows": rows,
                       "schema": [[*key, value] for key, value in sorted(schema.items())], "gates": gates,
-                      "retirements": _retirements(db), "attestations": attestations}
+                      "retirements": _retirements(db), "attestations": attestations, "added_schema": added_schema}
             publish_record(self.directory / "admission-intent.json", record)
         self.record = record
         publish_record(self.directory / "admission-closed.json", record)

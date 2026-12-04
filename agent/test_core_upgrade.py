@@ -97,6 +97,8 @@ class PrepareCoreUpgradeTests(unittest.TestCase):
         self.assertEqual(self.prepare(), receipt)
         self.assertEqual(core_upgrade.prepare(Path(receipt["staged_release"]), self.pin, self.catalog, self.directory),
                          receipt)
+        with self.assertRaisesRegex(ValueError, "schema addition this activation does not support"):
+            core_upgrade.additive_migration(receipt["rehearsal"], json.loads(self.manifest))
         self.assert_original(original_helper)
 
     def test_rehearsal_rejects_alterations_to_the_existing_data(self):

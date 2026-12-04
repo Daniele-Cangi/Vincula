@@ -37,6 +37,8 @@ def complete(fence, intent, running, status, expected_capability):
               "generation": running["generation"], "admission_reopened": True,
               "activated": status == "activated", "status": status, "source_commit": intent["source_commit"],
               "manager_invocation": running["invocation"]}
+    if intent.get("added_schema"):
+        result["added_schema"] = intent["added_schema"]
     publish_record(directory / "activation-completion-intent.json", result)
     fence.release(running["generation"], expected_capability=expected_capability)
     publish_record(directory / "activation-result.json", result)
@@ -51,6 +53,7 @@ def _finish_receipt(fence, intent):
     selected = read_record(directory, "worker-selected.json")
     require(result["operation_id"] == fence.operation_id and result["source_commit"] == intent["source_commit"]
             and result["state_id"] == fence.record["state_id"]
+            and result.get("added_schema", []) == intent.get("added_schema", [])
             and result["manager_invocation"] == selected["invocation"]
             and result["generation"] == selected["generation"]
             and opened == {name: result[name] for name in ("state_id", "generation", "admission_reopened")}
@@ -185,6 +188,7 @@ def recover(directory, operation, manager):
                 "The activation record does not match the selected worker manager.")
         active = fence.resume()
         require(intent["original_generation"] == fence.record["original_generation"]
+                and intent.get("added_schema", []) == fence.record.get("added_schema", [])
                 and set(intent["installed_helpers"]) == set(jobs.HELPERS),
                 "The activation does not match the original admission fence.")
         if not active:
