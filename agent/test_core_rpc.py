@@ -187,6 +187,9 @@ class CoreRuntimeTests(unittest.TestCase):
         self.assertEqual({'result': expected_info}, rpc(node_info, *options))
         self.assertIn('error', rpc(node_info, '--catalog', 'relative.json'))
         self.assertIn('error', rpc(node_info, '--catalog', str(home / 'missing.json')))
+        wrong_binding = ('--state-id', str(uuid4()))
+        self.assertIn('Core state changed', rpc(node_info, *options, *wrong_binding)['error'])
+        self.assertIn('Core state changed', rpc({'action': 'resources'}, *wrong_binding)['error'])
 
         worker = subprocess.Popen([sys.executable, '-I', '-B', str(helper), 'worker'],
             env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

@@ -2012,7 +2012,7 @@ def _core_node_info(catalog):
             if worker is not None else None}
 
 
-def core_rpc_serve(source, output, original_command, *, catalog=None):
+def core_rpc_serve(source, output, original_command, *, catalog=None, state_id=None):
     """Dispatch exactly once; a lost reply must be read/retried by original ID.
 
     Never initialize a missing runtime, approve a request, or restart a worker.
@@ -2022,8 +2022,13 @@ def core_rpc_serve(source, output, original_command, *, catalog=None):
         request = core_rpc_request(source, original_command)
         if request["action"] == "node-info":
             result = _core_node_info(catalog)
+            if state_id is not None and result["state_id"] != state_id:
+                raise ValueError("The destination Core state changed. Reauthorize this route locally.")
         else:
-            binding = _EXPECTED_CORE_STATE.set(request.pop("expected_core_state_id", None))
+            expected = request.pop("expected_core_state_id", None)
+            if state_id is not None and expected not in (None, state_id):
+                raise ValueError("The destination Core state changed. Reverify the node before retrying.")
+            binding = _EXPECTED_CORE_STATE.set(state_id if state_id is not None else expected)
             try:
                 result = dispatch(**request)
             finally:
@@ -2109,6 +2114,7 @@ def main():
     commands.add_parser("process-stdin")
     core = commands.add_parser("core-stdin", help="Fixed-purpose framed Core RPC; no owner CLI operations.")
     core.add_argument("--catalog", type=Path, help="Destination-local catalog for the node-info action.")
+    core.add_argument("--state-id", type=UUID, help="Bind a forced SSH authorization to this runtime state.")
     commands.add_parser("large-files-stdin")
     commands.add_parser("copy-binding-framed-stdin")
     args = parser.parse_args()
@@ -2120,7 +2126,7 @@ def main():
         args.document = json.loads(raw)
     if args.command == "core-stdin":
         core_rpc_serve(sys.stdin.buffer, sys.stdout.buffer, os.environ.get("SSH_ORIGINAL_COMMAND"),
-                       catalog=args.catalog)
+                       catalog=args.catalog, state_id=str(args.state_id) if args.state_id is not None else None)
     elif args.command == "init":
         initialize()
     elif args.command == "worker":

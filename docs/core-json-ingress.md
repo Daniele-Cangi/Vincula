@@ -45,6 +45,25 @@ CPU, RAM and GPU observations remain available through `get_node_resources`.
 Core requests that use the job database check the pinned state UUID inside
 their destination transaction before applying operations.
 
+## Linux receiver preparation
+
+The bundled `receiver prepare` command takes the owner's selected profile
+and an authenticated controller public key from the enrollment flow. It
+resumes the existing owner-local setup and publishes the key in the private
+`core-authorized-keys` file under the runtime. When given the destination's
+public host key and listener endpoints, it returns a public `receiver_offer`
+with the invitation and state UUID for the controller. Transfer that object
+through the authenticated enrollment handoff. The rest of the response is
+for the local installer.
+
+The Linux OpenSSH installation can include the managed file in its
+`AuthorizedKeysFile` list. Each entry uses `restrict` and fixes the command
+to the Core receiver with that runtime's state UUID. The owner can revoke a
+specific key and leave other controller entries in place. The managed file
+is separate from personal SSH authorization files. The foreground
+`receiver serve` command also starts the prepared worker. Persistent startup
+uses the platform service installer. [OpenSSH key options](https://man.openbsd.org/sshd#AUTHORIZED_KEYS_FILE_FORMAT)
+
 Ask/Full is read on the destination by the same backend as before. Full permits
 arbitrary native process argv without registering a program. Ask queues that
 same request as pending until the destination owner approves its exact digest.
@@ -77,11 +96,12 @@ other. An exact repeat of activation preserves the catalog revision.
 
 Before enabling automatic association with a Core-purpose SSH identity:
 
-- Issue the public controller identity and authenticated Core descriptor in the
-  same owner-approved association, then provision the destination key and worker.
-- Apply revocation to the Core credential and its live routing entries as part
-  of the association lifecycle. Discovery revocation currently blocks grant
-  reuse. Installed SSH authorizations have their own lifecycle.
+- Carry the authenticated controller key and receiver offer in the same
+  owner-approved association. Wire Linux receiver preparation into the
+  installer so OpenSSH loads the managed file automatically.
+- Wire Discovery revocation to selective receiver-key removal and update the
+  origin catalogs. The receiver can already remove the identified key and
+  leave the other controllers' keys in place.
 - Qualify provisioning and reconnects on the supported destination OSes.
 - Reuse `transfer_wire` for binary large-file blocks and migrate autonomous copy
   callers as well as the MCP caller. The JSON dispatcher still rejects binary

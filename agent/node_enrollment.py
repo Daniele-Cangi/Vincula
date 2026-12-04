@@ -99,13 +99,19 @@ def validate_invitation(document):
             "endpoints": _endpoints(document["endpoints"]), "ssh_host_key": key}
 
 
-def create_invitation(path, endpoints, public_host_key):
-    """Export an existing local UUID and a supplied public OpenSSH key line."""
-    if not isinstance(public_host_key, str) or "\n" in public_host_key or "\r" in public_host_key:
+def ed25519_public_key(line):
+    """Parse one public OpenSSH line without importing its comment or options."""
+    if not isinstance(line, str) or "\n" in line or "\r" in line:
         raise ValueError("Supply one public OpenSSH Ed25519 key line.")
-    pieces = public_host_key.split()
+    pieces = line.split()
     if len(pieces) < 2 or pieces[0] != "ssh-ed25519":
         raise ValueError("Supply one public OpenSSH Ed25519 key line.")
+    return _host_key(pieces[1])
+
+
+def create_invitation(path, endpoints, public_host_key):
+    """Export an existing local UUID and a supplied public OpenSSH key line."""
+    key = ed25519_public_key(public_host_key)
     with nodes.edit_lock(Path(path).resolve()):
         registry = nodes.snapshot(Path(path).resolve())["registry"]
         if registry is None:
@@ -113,7 +119,7 @@ def create_invitation(path, endpoints, public_host_key):
         local = next(entry for entry in registry["nodes"] if entry["id"] == registry["local"])
         return validate_invitation({"format": "vincula-node-invitation", "version": 1,
                                     "node": {name: local[name] for name in ("id", "label", "family")},
-                                    "endpoints": endpoints, "ssh_host_key": _host_key(pieces[1])})
+                                    "endpoints": endpoints, "ssh_host_key": key})
 
 
 def _connection(value):

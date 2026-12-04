@@ -14,7 +14,7 @@ PYTHON = RUNTIME / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
-        print("python vincula.py setup | mobile --profile DIRECTORY COMMAND | core PROFESSIONAL_ARGS")
+        print("python vincula.py setup | mobile --profile DIRECTORY COMMAND | core PROFESSIONAL_ARGS | receiver ARGS")
         return 0
     if argv == ["setup"]:
         if sys.version_info < (3, 11):
@@ -27,9 +27,10 @@ def main(argv):
         return subprocess.call([str(PYTHON), "-m", "pip", "install", "-r",
                                 str(ROOT / "agent/requirements.txt"), "-r",
                                 str(ROOT / "agent/requirements-professional.txt"), *map(str, wheels)])
-    entries = {"mobile": "professional_mobile.py", "core": "professional.py"}
+    entries = {"mobile": "professional_mobile.py", "core": "professional.py",
+               "receiver": "receiver_bootstrap.py"}
     if argv[0] not in entries:
-        raise SystemExit("Usa setup, mobile o core.")
+        raise SystemExit("Usa setup, mobile, core o receiver.")
     if not PYTHON.is_file():
         raise SystemExit("Prima esegui python vincula.py setup.")
     return subprocess.call([str(PYTHON), str(ROOT / "agent" / entries[argv[0]]), *argv[1:]])
