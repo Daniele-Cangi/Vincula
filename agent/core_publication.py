@@ -60,9 +60,16 @@ def _create_windows_stage(path, protection):
     attributes = pywintypes.SECURITY_ATTRIBUTES()
     attributes.bInheritHandle = False
     attributes.SECURITY_DESCRIPTOR = security.ConvertStringSecurityDescriptorToSecurityDescriptor(protection["sddl"], 1)
+    control, _ = attributes.SECURITY_DESCRIPTOR.GetSecurityDescriptorControl()
+    # CreateFile can copy inherited ACEs without setting SE_DACL_AUTO_INHERITED.
+    # Reapply that DACL on the original handle so NTFS records inheritance.
+    inherits = bool(control & 0x0400 and not control & 0x1000)  # AUTO_INHERITED, PROTECTED
+    access = win32con.GENERIC_READ | win32con.GENERIC_WRITE
+    if inherits:
+        access |= win32con.WRITE_DAC
     sharing = win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE
     try:
-        handle = win32file.CreateFile(str(path), win32con.GENERIC_READ | win32con.GENERIC_WRITE, sharing,
+        handle = win32file.CreateFile(str(path), access, sharing,
                                       attributes, win32con.CREATE_NEW, 0x00200000, None)  # OPEN_REPARSE_POINT
     except pywintypes.error as error:
         raise OSError(0, error.strerror, str(path), error.winerror) from error
@@ -71,11 +78,23 @@ def _create_windows_stage(path, protection):
     except BaseException:
         handle.Close()
         raise
-    handle.Detach()
+    native_handle = handle.Detach()
+    created = None
     try:
-        return os.fstat(descriptor)
-    finally:
-        os.close(descriptor)
+        try:
+            created = os.fstat(descriptor)
+            if inherits:
+                security.SetSecurityInfo(native_handle, security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION,
+                                         None, None, attributes.SECURITY_DESCRIPTOR.GetSecurityDescriptorDacl(), None)
+            return created
+        finally:
+            os.close(descriptor)
+    except BaseException as error:
+        if created is not None:
+            storage._unlink_owned(path, created)
+        if isinstance(error, pywintypes.error):
+            raise OSError(0, error.strerror, str(path), error.winerror) from error
+        raise
 
 
 def _set_posix_protection(stream, protection):

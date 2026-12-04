@@ -251,6 +251,26 @@ class CoreMaintenanceTests(unittest.TestCase):
             sleep(0.05)
         self.fail((self.home / "fixture-workers.log").read_text(encoding="utf-8", errors="replace"))
 
+    @unittest.skipUnless(sys.platform == "win32", "Requires NTFS helper inheritance")
+    def test_windows_helper_stage_preserves_inherited_dacl_descriptor(self):
+        import win32security as security
+
+        original = self.root / "inheritance-example.py"
+        original.write_bytes(b"fixture")
+        current = security.GetNamedSecurityInfo(str(original), security.SE_FILE_OBJECT,
+                                               security.DACL_SECURITY_INFORMATION)
+        security.SetNamedSecurityInfo(str(original), security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION,
+                                     None, None, current.GetSecurityDescriptorDacl(), None)
+        protection = publication._snapshot(original)[0]["protection"]
+        descriptor = security.ConvertStringSecurityDescriptorToSecurityDescriptor(protection["sddl"], 1)
+        control, _ = descriptor.GetSecurityDescriptorControl()
+        self.assertEqual(control & 0x1400, 0x0400)  # Auto-inherited, unprotected DACL.
+        stage, identity = publication._empty_stage(self.root, protection)
+        try:
+            self.assertEqual(publication._snapshot(stage)[0]["protection"], protection)
+        finally:
+            storage._unlink_owned(stage, identity)
+
     def test_partial_publication_restores_the_first_helper_and_preserves_its_permissions(self):
         original, generation, staged = self.stage_upgrade()
         with maintenance.AdmissionFence(self.root, self.receipts, str(uuid4())) as fence:
