@@ -1052,24 +1052,32 @@ def resize_linux_terminal(fd, geometry):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", geometry["rows"], geometry["columns"], 0, 0))
 
 
-@contextmanager
-def linux_launch(payload, claim):
-    if not isinstance(payload, dict) or "terminal" not in payload.get("request", {}):
-        with launch_context(payload) as (argv, options):
-            yield subprocess.Popen(argv, start_new_session=True, **options), None
-        return
-    if (set(payload) != {"protocol_version", "request"} or type(payload["protocol_version"]) is not int
-            or payload["protocol_version"] != LAUNCH_PROTOCOL_VERSION
-            or claim is None):
-        raise ValueError("The native terminal requires its original job claim.")
-    import fcntl
-    import pty
-    import termios
+def is_terminal_launch(payload):
+    return isinstance(payload, dict) and "terminal" in payload.get("request", {})
 
+
+def terminal_launch_spec(payload, claim):
+    if (set(payload) != {"protocol_version", "request"} or type(payload["protocol_version"]) is not int
+            or payload["protocol_version"] != LAUNCH_PROTOCOL_VERSION or claim is None):
+        raise ValueError("The native terminal requires its original job claim.")
     spec = direct_execution.request(**payload["request"], protocol_version=direct_execution.TERMINAL_PROTOCOL_VERSION,
                                     _check_size=False)
     if not Path(spec["argv"][0]).is_absolute() or spec["cwd"] is None or spec["env"] is None:
         raise ValueError("The native terminal requires a resolved process specification.")
+    return spec
+
+
+@contextmanager
+def linux_launch(payload, claim):
+    if not is_terminal_launch(payload):
+        with launch_context(payload) as (argv, options):
+            yield subprocess.Popen(argv, start_new_session=True, **options), None
+        return
+    import fcntl
+    import pty
+    import termios
+
+    spec = terminal_launch_spec(payload, claim)
 
     def controlling_terminal():
         # This runs only inside the single-threaded Linux guardian.
@@ -1107,7 +1115,7 @@ def drain_terminal_output(master):
     return "more"
 
 
-def apply_terminal_control(master, claim):
+def apply_terminal_control(claim, write_input, resize):
     job_id = claim["job_id"]
     with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         pending = db.execute("SELECT 1 FROM terminal_controls WHERE job_id=? AND state='pending' LIMIT 1",
@@ -1129,15 +1137,15 @@ def apply_terminal_control(master, claim):
         sequence, operation, payload = control
         try:
             if operation == "resize":
-                resize_linux_terminal(master, direct_execution.terminal_size(json.loads(payload)))
+                resize(direct_execution.terminal_size(json.loads(payload)))
             elif operation == "input":
-                written = os.write(master, payload)
+                written = write_input(payload)
                 if written < len(payload):
                     db.execute("UPDATE terminal_controls SET payload=? WHERE sequence=?", (payload[written:], sequence))
                     return
             else:
                 raise ValueError("Invalid queued terminal operation.")
-        except BlockingIOError:
+        except (BlockingIOError, BrokenPipeError):
             return
         except OSError as error:
             if error.errno == errno.EIO:
@@ -1178,10 +1186,16 @@ def supervise_linux(parent_pid, ready_fd, claim=None):
         try:
             with suppress(BrokenPipeError):
                 os.write(ready_fd, b'{"started":true}\n')
+            def write_input(data):
+                return os.write(master, data)
+
+            def resize(geometry):
+                resize_linux_terminal(master, geometry)
+
             while not interrupted and not exited(proc):
                 reap_linux_children(proc.pid)
                 if master is not None and drain_terminal_output(master) != "closed":
-                    apply_terminal_control(master, claim)
+                    apply_terminal_control(claim, write_input, resize)
                 time.sleep(0.025)
         finally:
             try:
@@ -1550,6 +1564,178 @@ def windows_launch(payload):
     return 0
 
 
+def start_conpty_program(kernel, pseudoconsole, spec):
+    import ctypes
+    from ctypes import wintypes
+
+    class StartupInfo(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD), ("reserved", wintypes.LPWSTR),
+            ("desktop", wintypes.LPWSTR), ("title", wintypes.LPWSTR),
+            ("x", wintypes.DWORD), ("y", wintypes.DWORD),
+            ("width", wintypes.DWORD), ("height", wintypes.DWORD),
+            ("columns", wintypes.DWORD), ("rows", wintypes.DWORD),
+            ("fill", wintypes.DWORD), ("flags", wintypes.DWORD),
+            ("show", wintypes.WORD), ("reserved_size", wintypes.WORD),
+            ("reserved_bytes", ctypes.c_void_p), ("stdin", wintypes.HANDLE),
+            ("stdout", wintypes.HANDLE), ("stderr", wintypes.HANDLE),
+        ]
+
+    class StartupInfoEx(ctypes.Structure):
+        _fields_ = [("startup", StartupInfo), ("attributes", ctypes.c_void_p)]
+
+    class ProcessInfo(ctypes.Structure):
+        _fields_ = [("process", wintypes.HANDLE), ("thread", wintypes.HANDLE),
+                    ("pid", wintypes.DWORD), ("tid", wintypes.DWORD)]
+
+    kernel.InitializeProcThreadAttributeList.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    kernel.InitializeProcThreadAttributeList.restype = wintypes.BOOL
+    kernel.UpdateProcThreadAttribute.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+        ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    kernel.UpdateProcThreadAttribute.restype = wintypes.BOOL
+    kernel.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
+    kernel.DeleteProcThreadAttributeList.restype = None
+    kernel.CreateProcessW.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL,
+        wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(StartupInfoEx),
+        ctypes.POINTER(ProcessInfo),
+    ]
+    kernel.CreateProcessW.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+
+    size = ctypes.c_size_t()
+    kernel.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(size))
+    if not size.value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    attributes = ctypes.create_string_buffer(size.value)
+    if not kernel.InitializeProcThreadAttributeList(attributes, 1, 0, ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        pseudoconsole_attribute = 0x00020016
+        if not kernel.UpdateProcThreadAttribute(attributes, 0, pseudoconsole_attribute, pseudoconsole,
+                                                ctypes.sizeof(pseudoconsole), None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        startup, process = StartupInfoEx(), ProcessInfo()
+        startup.startup.cb = ctypes.sizeof(startup)
+        startup.attributes = ctypes.addressof(attributes)
+        command = ctypes.create_unicode_buffer(subprocess.list2cmdline(spec["argv"]))
+        # Windows expects a sorted, double-NUL-terminated Unicode environment block.
+        entries = (f"{key}={spec['env'][key]}" for key in sorted(spec["env"], key=str.casefold))
+        environment = ctypes.create_unicode_buffer("\0".join(entries) + "\0")
+        flags = 0x00080000 | 0x00000400  # EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
+        if not kernel.CreateProcessW(spec["argv"][0], command, None, None, False, flags, environment, spec["cwd"],
+                                     ctypes.byref(startup), ctypes.byref(process)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        kernel.CloseHandle(process.thread)
+        return process.process
+    finally:
+        kernel.DeleteProcThreadAttributeList(attributes)
+
+
+def windows_terminal_launch(payload, claim):
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+    import win32event
+    import win32process
+
+    class Coord(ctypes.Structure):
+        _fields_ = [("columns", wintypes.SHORT), ("rows", wintypes.SHORT)]
+
+    def dimensions(geometry):
+        return Coord(geometry["columns"], geometry["rows"])
+
+    def check_hresult(code, operation):
+        if code < 0:
+            raise OSError(f"{operation} failed (HRESULT 0x{code & 0xFFFFFFFF:08x}).")
+
+    def drain_output(source):
+        with source:
+            while block := source.read(8192):
+                sys.stdout.buffer.write(block)
+                sys.stdout.buffer.flush()
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreatePseudoConsole.argtypes = [
+        Coord, wintypes.HANDLE, wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
+    ]
+    kernel.CreatePseudoConsole.restype = wintypes.LONG
+    kernel.ResizePseudoConsole.argtypes = [wintypes.HANDLE, Coord]
+    kernel.ResizePseudoConsole.restype = wintypes.LONG
+    kernel.ClosePseudoConsole.argtypes = [wintypes.HANDLE]
+    kernel.ClosePseudoConsole.restype = None
+    kernel.SetNamedPipeHandleState.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    kernel.SetNamedPipeHandleState.restype = wintypes.BOOL
+    kernel.WriteFile.argtypes = [
+        wintypes.HANDLE, ctypes.c_char_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
+    ]
+    kernel.WriteFile.restype = wintypes.BOOL
+    pseudoconsole = wintypes.HANDLE()
+
+    def open_pipe(reader, writer):
+        read_fd, write_fd = os.pipe()
+        return (reader.enter_context(os.fdopen(read_fd, "rb", buffering=0)),
+                writer.enter_context(os.fdopen(write_fd, "wb", buffering=0)))
+
+    def resize(geometry):
+        check_hresult(kernel.ResizePseudoConsole(pseudoconsole, dimensions(geometry)), "ResizePseudoConsole")
+
+    with ExitStack() as stack:
+        try:
+            spec = terminal_launch_spec(payload, claim)
+            # Release the console-side duplicates before waiting for output EOF.
+            with ExitStack() as console_ends:
+                host_read, console_write = open_pipe(stack, console_ends)
+                console_read, host_write = open_pipe(console_ends, stack)
+                input_handle = msvcrt.get_osfhandle(host_write.fileno())
+                # Only the host writer is nonblocking. The ConPTY ends remain synchronous.
+                pipe_nowait = wintypes.DWORD(1)
+                if not kernel.SetNamedPipeHandleState(input_handle, ctypes.byref(pipe_nowait), None, None):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                # Drain on a separate thread during creation and shutdown too.
+                output = Thread(target=drain_output, args=(host_read,), daemon=True)
+                output.start()
+                stack.callback(output.join)
+                check_hresult(kernel.CreatePseudoConsole(
+                    dimensions(spec["terminal"]), msvcrt.get_osfhandle(console_read.fileno()),
+                    msvcrt.get_osfhandle(console_write.fileno()), 0, ctypes.byref(pseudoconsole)), "CreatePseudoConsole")
+                stack.callback(kernel.ClosePseudoConsole, pseudoconsole)
+                process = start_conpty_program(kernel, pseudoconsole, spec)
+                stack.callback(kernel.CloseHandle, process)
+        except Exception as error:
+            write_launch_status({"error": str(error)})
+            raise
+
+        def write_input(data):
+            written = wintypes.DWORD()
+            if not kernel.WriteFile(input_handle, data, len(data), ctypes.byref(written), None):
+                code = ctypes.get_last_error()
+                if code in {109, 232, 233}:  # The pipe stopped accepting input.
+                    raise BrokenPipeError()
+                raise ctypes.WinError(code)
+            return written.value
+
+        write_launch_status({"started": True})
+        while win32event.WaitForSingleObject(process, 25) == win32event.WAIT_TIMEOUT:
+            try:
+                apply_terminal_control(claim, write_input, resize)
+            except OSError:
+                # The console can disappear between checking the process and applying a control.
+                if win32event.WaitForSingleObject(process, 0) != win32event.WAIT_OBJECT_0:
+                    raise
+                break
+        code = win32process.GetExitCodeProcess(process)
+        write_launch_status({"started": True, "exit_code": code}, completed=True)
+    return 0
+
+
 def _read_windows_launch_status(path):
     """Preserve native sharing errors and own the original handle exactly once."""
     import ctypes
@@ -1664,7 +1850,14 @@ def windows_supervise(parent_handle, control_handle, ack_leaf, claim=None):
         win32job.SetInformationJobObject(group, win32job.JobObjectExtendedLimitInformation, limits)
         # This helper waits for JSON until containment is established. Neither
         # the guardian nor its original-worker handle belongs to the JobObject.
-        proc = subprocess.Popen([sys.executable, "-I", "-B", __file__, "_launch"], stdin=subprocess.PIPE,
+        terminal = is_terminal_launch(payload)
+        command = [sys.executable, "-I", "-B", __file__]
+        if terminal:
+            claim_document(claim)
+            command += ["_terminal_launch", claim["generation"], claim["job_id"], claim["cleanup_nonce"]]
+        else:
+            command.append("_launch")
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE,
                                 creationflags=subprocess.CREATE_NO_WINDOW, cwd=ack, close_fds=True)
         try:
             win32job.AssignProcessToJobObject(group, int(proc._handle))
@@ -1674,8 +1867,14 @@ def windows_supervise(parent_handle, control_handle, ack_leaf, claim=None):
             raise
         proc.stdin.write(json.dumps(payload).encode())
         proc.stdin.close()
+        drain_deadline = None
         while proc.poll() is None and not stopped.is_set():
             if win32event.WaitForSingleObject(parent_handle, 0) == win32event.WAIT_OBJECT_0:
+                break
+            if terminal and drain_deadline is None and (ack / "outcome.json").is_file():
+                # Older Windows can wait inside ClosePseudoConsole while descendants keep it open.
+                drain_deadline = time.monotonic() + 3
+            if drain_deadline is not None and time.monotonic() >= drain_deadline:
                 break
             time.sleep(0.025)
     finally:
@@ -2409,5 +2608,10 @@ if __name__ == "__main__":
         import ctypes
         code = windows_launch(json.load(sys.stdin))
         ctypes.windll.kernel32.ExitProcess(ctypes.c_uint32(code))
+    elif len(sys.argv) == 5 and sys.argv[1] == "_terminal_launch" and WINDOWS:
+        ROOT = Path.cwd().parent
+        DATABASE = ROOT / "jobs.sqlite3"
+        claim = dict(zip(("generation", "job_id", "cleanup_nonce"), sys.argv[2:]))
+        sys.exit(windows_terminal_launch(json.load(sys.stdin), claim))
     else:
         main()

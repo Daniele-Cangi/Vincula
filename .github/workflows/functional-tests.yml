@@ -8,6 +8,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      windows_terminal_only:
+        description: Run the Windows ConPTY integration tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(inputs.windows_terminal_only && '["windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         python: ['3.10', '3.14']
     env:
       PYTHONWARNINGS: error::DeprecationWarning
@@ -48,19 +53,26 @@ jobs:
         run: |
           python .github/scripts/check_ci_dependencies.py
           python -m pip check
+      - name: Test Windows ConPTY through MCP
+        if: inputs.windows_terminal_only
+        run: python -m unittest discover -s agent -p "test_process_mcp.py" -k windows_terminal -v
       - name: Test runtime, permissions, registry and files
+        if: ${{ ! inputs.windows_terminal_only }}
         run: python -m unittest discover -s agent -p "test_*.py" -v
       - name: Test bounded benchmark fixture
+        if: ${{ ! inputs.windows_terminal_only }}
         run: python -m unittest discover -s tools -p "test_*.py" -v
       - name: Test isolated smoke diagnostics
+        if: ${{ ! inputs.windows_terminal_only }}
         run: python -B -W error -m unittest discover -s .github/scripts -p "test_mcp_smoke_diagnostics.py" -v
       - name: Test isolated MCP sessions
+        if: ${{ ! inputs.windows_terminal_only }}
         run: python .github/scripts/mcp_smoke.py
       - name: Compile Python desktop entry points
         if: runner.os == 'Linux'
         run: python -m compileall -q "outputs/Windows Dock"
       - name: Build Windows desktop application
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !inputs.windows_terminal_only
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'

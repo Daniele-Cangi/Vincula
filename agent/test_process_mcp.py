@@ -143,7 +143,104 @@ class ProcessMCPTests(unittest.IsolatedAsyncioTestCase):
             catalog = await self.call(client, "list_jobs")
             self.assertEqual(catalog["programs"], [])
 
-    @unittest.skipUnless(sys.platform == "linux", "The native PTY backend is Linux.")
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows ConPTY.")
+    async def test_windows_terminal_ask_attach_resize_and_confirm_exit(self):
+        self.addCleanup(self.cli, "shutdown")
+        self.cli("process-access", "enable")
+        self.cli("mode", "ask")
+        params = StdioServerParameters(command=sys.executable, args=[str(self.source.with_name("server.py"))], env=self.env)
+        program = """
+import os, sys, time
+assert os.isatty(0) and os.isatty(1) and os.isatty(2)
+size = os.get_terminal_size()
+print(f'CONPTY READY {size.lines}x{size.columns}', flush=True)
+deadline = time.monotonic() + 10
+while os.get_terminal_size() != (101, 42):
+    assert time.monotonic() < deadline, os.get_terminal_size()
+    time.sleep(0.025)
+line = sys.stdin.readline().rstrip()
+print(f'CONPTY RESULT {line}', flush=True)
+sys.exit(23)
+"""
+        key, event = str(uuid4()), str(uuid4())
+        payload = base64.b64encode(b"vincula interactive\r").decode("ascii")
+        async with Client(params, read_timeout_seconds=20) as client:
+            support = await self.call(client, "get_terminal_support")
+            self.assertTrue(support["interactive"])
+            request = {"job_id": key, "argv": [sys.executable, "-c", program], "rows": 21, "columns": 90,
+                       "expected_state_id": support["destination_state_id"]}
+            pending = await self.call(client, "open_terminal", **request)
+            self.assertEqual(pending["state"], "pending")
+            refused = await client.call_tool("send_terminal_input", dict(node_id=self.node, job_id=key, event_id=event,
+                                                                       data_base64=payload))
+            self.assertTrue(refused.is_error)
+            self.cli("approve", key, "--sha256", pending["manifest"]["sha256"])
+            first = await self.wait_windows_terminal_output(client, key, b"CONPTY READY 21x90")
+
+        async with Client(params, read_timeout_seconds=20) as resumed:
+            self.assertEqual((await self.call(resumed, "open_terminal", **request))["manifest"], pending["manifest"])
+            await self.call(resumed, "resize_terminal", job_id=key, event_id=str(uuid4()), rows=42, columns=101)
+            accepted = await self.call(resumed, "send_terminal_input", job_id=key, event_id=event, data_base64=payload)
+            duplicate = await self.call(resumed, "send_terminal_input", job_id=key, event_id=event, data_base64=payload)
+            self.assertEqual(accepted["sequence"], duplicate["sequence"])
+            finished = await self.terminal(resumed, key, "completed")
+            page = await self.call(resumed, "read_terminal", job_id=key, offset=first["next_offset"])
+            self.assertIn(b"CONPTY RESULT vincula interactive", base64.b64decode(page["data_base64"]))
+            self.assertEqual(finished["exit_code"], 23)
+            self.assertEqual(finished["outcome"]["program_exit_code"], 23)
+            self.assertEqual(finished["outcome"]["reason"], "exit")
+            status = await self.call(resumed, "send_terminal_input", job_id=key, event_id=event, data_base64=payload)
+            self.assertEqual(status["state"], "applied")
+
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows ConPTY.")
+    async def test_windows_terminal_full_stop_cleans_up_descendant(self):
+        import re
+        import win32api
+        import win32con
+        import win32event
+
+        self.addCleanup(self.cli, "shutdown")
+        self.cli("process-access", "enable")
+        self.cli("mode", "full")
+        params = StdioServerParameters(command=sys.executable, args=[str(self.source.with_name("server.py"))], env=self.env)
+        program = """
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)'])
+print(f'CONPTY CHILD [{child.pid}]', flush=True)
+time.sleep(90)
+"""
+        async with Client(params, read_timeout_seconds=20) as client:
+            support = await self.call(client, "get_terminal_support")
+            key = str(uuid4())
+            launched = await self.call(client, "open_terminal", job_id=key, argv=[sys.executable, "-c", program],
+                                       rows=24, columns=80, expected_state_id=support["destination_state_id"])
+            self.assertIn(launched["state"], {"queued", "running"})
+            marker = re.compile(rb"CONPTY CHILD \[(\d+)\]")
+            page = await self.wait_windows_terminal_output(client, key, marker)
+            pid = int(marker.search(base64.b64decode(page["data_base64"])).group(1))
+            child = win32api.OpenProcess(win32con.SYNCHRONIZE, False, pid)
+            try:
+                self.assertEqual(win32event.WaitForSingleObject(child, 0), win32event.WAIT_TIMEOUT)
+                await self.call(client, "stop_job", job_id=key)
+                stopped = await self.terminal(client, key, "cancelled")
+                self.assertEqual(stopped["outcome"]["reason"], "stop")
+                self.assertEqual(win32event.WaitForSingleObject(child, 0), win32event.WAIT_OBJECT_0)
+            finally:
+                child.Close()
+
+    async def wait_windows_terminal_output(self, client, key, marker):
+        deadline = time.monotonic() + 12
+        while True:
+            page = await self.call(client, "read_terminal", job_id=key)
+            data = base64.b64decode(page["data_base64"])
+            found = marker in data if isinstance(marker, bytes) else marker.search(data)
+            if found:
+                return page
+            if page["state"] not in {"queued", "running"} or time.monotonic() >= deadline:
+                self.fail(str(await self.call(client, "read_process", job_id=key)))
+            await asyncio.sleep(0.05)
+
+    @unittest.skipUnless(sys.platform == "linux", "Requires a Linux PTY.")
     async def test_terminal_ask_attach_resize_and_retry_inputs(self):
         self.addCleanup(self.cli, "shutdown")
         self.cli("process-access", "enable")
@@ -214,7 +311,7 @@ sys.exit(23)
             self.assertEqual((await self.call(resumed, "send_terminal_input", job_id=key, event_id=event,
                                               data_base64=payload))["state"], "applied")
 
-    @unittest.skipUnless(sys.platform == "linux", "The native PTY backend is Linux.")
+    @unittest.skipUnless(sys.platform == "linux", "Requires a Linux PTY.")
     async def test_terminal_full_stop_and_revoke_input(self):
         self.addCleanup(self.cli, "shutdown")
         self.cli("process-access", "enable")

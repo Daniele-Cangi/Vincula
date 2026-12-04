@@ -64,18 +64,29 @@ def has_terminal_schema(db):
 
 
 def terminal_ready(db):
-    if sys.platform != "linux" or not has_terminal_schema(db):
+    if sys.platform not in {"linux", "win32"} or not has_terminal_schema(db):
         return False
     worker = resource_policy.worker_status(db)
     row = db.execute("SELECT generation FROM terminal_worker WHERE id=1").fetchone()
     return bool(worker and row and worker["fresh"] and not worker["stopped"] and worker["generation"] == row[0])
 
 
+def terminal_backend_available():
+    if sys.platform == "linux":
+        return os.path.exists("/dev/ptmx")
+    if not WINDOWS:
+        return False
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32")
+    return all(hasattr(kernel, name) for name in ("CreatePseudoConsole", "ResizePseudoConsole", "ClosePseudoConsole"))
+
+
 def terminal_worker_started(db, generation):
     if has_terminal_schema(db):
         db.execute("DELETE FROM terminal_worker WHERE id=1")
         db.execute("UPDATE terminal_controls SET payload=NULL,state='discarded' WHERE state='pending'")
-        if sys.platform == "linux" and os.path.exists("/dev/ptmx"):
+        if terminal_backend_available():
             db.execute("INSERT INTO terminal_worker VALUES(1,?)", (generation,))
 
 
@@ -374,7 +385,8 @@ def launch_spec(db, job_id, base_env):
         overrides = {key.casefold() for key in manifest["resolved"]["env"]}
         spec["env"] = {key: value for key, value in spec["env"].items() if key.casefold() not in overrides}
     spec["env"].update(manifest["resolved"]["env"])
-    if manifest["protocol_version"] == TERMINAL_PROTOCOL_VERSION and "TERM" not in manifest["resolved"]["env"]:
+    if (sys.platform == "linux" and manifest["protocol_version"] == TERMINAL_PROTOCOL_VERSION
+            and "TERM" not in manifest["resolved"]["env"]):
         spec["env"]["TERM"] = "xterm-256color"
     return spec
 
