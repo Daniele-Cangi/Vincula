@@ -1891,7 +1891,10 @@ def claim_jobs(generation, limit, *, scan=None):
                 admission = resource_policy.admission(db, row["id"], generation)
                 if not admission["admitted"]:
                     assessment = resource_policy.evaluate(resource_policy.status(db), admission["requirements"])
-                    if not assessment["eligible"]:
+                    # A stale heartbeat or sample does not establish that the node
+                    # cannot run the request. Leave the original job queued.
+                    if not assessment["eligible"] and assessment["reason"] not in {
+                            "worker_unavailable", "observation_unavailable"}:
                         raise ValueError("Declared resources cannot run on this node: " + assessment["reason"])
                     continue
                 if not resource_policy.try_claim(db, row["id"], generation):

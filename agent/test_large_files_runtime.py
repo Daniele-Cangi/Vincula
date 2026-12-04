@@ -364,6 +364,30 @@ class LargeFilesRuntimeTests(unittest.TestCase):
         with jobs.transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM programs").fetchone()[0], 0)
 
+    def test_queued_file_attempt_survives_expired_observation(self):
+        generation = str(uuid4())
+        with jobs.transaction() as db:
+            jobs.resource_policy.worker_start(db, generation, platform="windows" if jobs.WINDOWS else "linux")
+            jobs.resource_policy.heartbeat(db, generation, observation={
+                "observed_at": time.time() - 60, "cpu_millis": 1000, "cpu_percent": None,
+                "memory_total_bytes": 1024 ** 3, "memory_available_bytes": 1024 ** 3, "gpus": []})
+            jobs.transfer_state.worker_seen(db, generation)
+        endpoint = self.request_export(size=1024 * 1024 + 19)
+        self.assertTrue(self.rpc("reserve", endpoint)[0]["reservation"]["reserved"])
+        self.rpc("queue", endpoint)
+        job_id = self.status(endpoint)["job"]["id"]
+        with jobs.transaction() as db:
+            observed = jobs.resource_policy.status(db)["worker"]
+            self.assertTrue(observed["fresh"])
+            self.assertFalse(observed["observation_fresh"])
+        self.assertEqual(jobs.claim_jobs(generation, 1), ([], []))
+        self.assertEqual(self.status(endpoint)["job"]["state"], "queued")
+        with jobs.transaction() as db:
+            self.assertEqual(jobs.resource_policy.status(db)["claims"], [])
+        self.start_worker()
+        self.assertEqual(self.complete_attempt(endpoint, "prepare"), job_id)
+        self.assertEqual(self.rpc("cleanup", endpoint)[0]["state"], "cleaned")
+
     def test_ask_real_worker_requires_exact_intent_and_content_approvals(self):
         self.start_worker()
         export, target, size, digest = self.request_pair(access="ask", size=8 * 1024 * 1024 + 37)
