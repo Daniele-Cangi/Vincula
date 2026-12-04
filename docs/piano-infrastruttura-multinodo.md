@@ -64,7 +64,7 @@ Discovery e Mobile. [Collaudo sui tre PC](collaudo-core27-mcp40-20261202.md),
 | --- | --- |
 | 1. Associazione Professional | Gli installer Linux e [Windows](professional-discovery.md#predisposizione-openssh-su-windows) collegano il file di chiavi gestito preservando le configurazioni esistenti compatibili. Un ticket collega D9 allo scambio autenticato di chiave e invito Core. Un ricevente già installato conserva UUID, registro, database e worker. Nel collaudo Linux una sessione MCP già aperta vede il quarto nodo ed esegue un lavoro Full. **Aggiungi nodo** [genera e importa il ticket su Windows e Ubuntu](professional-discovery.md#aggiungi-un-nodo-da-desktop). La [revoca Professional](professional-discovery.md#revoca-dallorigine-core) blocca le nuove richieste, ritira la chiave dal ricevente e ritenta la consegna dal server MCP. Restano il rollout, l’attivazione dei listener già avviati e il recupero dopo riavvio o cambio IP. |
 | 2. Operatività senza login | Completare il servizio di sistema Ubuntu, il worker e l’identità di servizio Windows. Qualificare ricezione e partenze delle connessioni dopo boot e sblocco del disco, senza login grafico. Kali è già stato collaudato come destinatario. |
-| 3. Terminali nativi | Il PTY Linux è attivo sul worker Ubuntu. Kali ha ripreso via SSH una sessione aperta su Ubuntu e ha letto il risultato dallo stesso UUID. Supporta Ask e Full, input e output progressivi, ridimensionamento e stop. Restano l’attivazione del worker aggiornato su Kali e il backend ConPTY. [API e collaudo](native-process-mcp.md#linux-native-terminals). |
+| 3. Terminali nativi | Il PTY è attivo su Ubuntu. Kali ha ripreso via SSH una sessione aperta su Ubuntu. ConPTY supera i test nativi Windows su Python 3.10 e 3.14. Entrambi usano gli stessi strumenti MCP, la policy Ask o Full, lo stesso UUID alla riconnessione e lo stop con pulizia dei discendenti. Restano l’attivazione del worker aggiornato su Kali e il collaudo di ConPTY sul Lenovo. [API e collaudo](native-process-mcp.md#native-terminals). |
 | 4. Trasferimenti e aggiornamenti | Portare blocchi binari e staging sul canale Core, qualificare la copia autonoma end to end e chiudere per piattaforma aggiornamento, ripresa e rollback. |
 | 5. Calcolo distribuito | Usare località dei dati e costo di trasferimento nella scelta dei nodi. Misurare il vantaggio rispetto alla CPU locale in parallelo su carichi rappresentativi. |
 | 6. Desktop e rilascio | Verificare la stabilità prolungata del gruppo Windows–Ubuntu–Kali e i consensi Wayland. Collaudare su un quarto PC reale appena disponibile e completare la distribuzione firmata prevista dal pacchetto Mobile. |
@@ -115,6 +115,15 @@ Codex su Ubuntu ha risposto a `get_terminal_support` e
 `read_terminal` in una sessione Codex indipendente. Su Kali
 l’applicazione al servizio di sistema
 richiede ancora la configurazione e i permessi indicati dal precontrollo.
+
+ConPTY usa il supervisore Windows esistente per il ciclo di vita del lavoro.
+Il [collaudo Windows](https://github.com/Daniele-Cangi/Vincula/actions/runs/47354130158)
+ha verificato su Python 3.10 e 3.14 la vera console, l’assenza di
+una finestra visibile, lo stderr nello stesso flusso del terminale,
+la ripresa via MCP, il ridimensionamento, l’input e il codice di uscita 23.
+In Full, lo stop ha terminato anche il processo figlio. I test sono stati
+eseguiti su runner Windows temporanei. Sul Lenovo resta da attivare e
+qualificare il worker aggiornato.
 
 ## Stato al 29 novembre 2026
 
