@@ -102,6 +102,10 @@ def release_entries(repository, commit):
     return entries
 
 
+def manifest_bytes(commit, files):
+    return json.dumps({'source_commit': commit, 'files': files}, indent=2).encode()
+
+
 def build(repository, revision, destination):
     repository = Path(repository).resolve(strict=True)
     commit = git(repository, 'resolve', revision).decode().strip()
@@ -121,8 +125,7 @@ def build(repository, revision, destination):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
             files[name] = {'sha256': sha256(raw).hexdigest(), 'bytes': len(raw)}
-        manifest = {'source_commit': commit, 'files': files}
-        raw = json.dumps(manifest, indent=2).encode()
+        raw = manifest_bytes(commit, files)
         (stage / '_release-manifest.json').write_bytes(raw)
         # Reuse the cross-platform atomic directory publication primitive.
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'agent'))

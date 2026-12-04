@@ -97,6 +97,14 @@ def emit(state, **fields):
     print(json.dumps({"state": state, **fields}, ensure_ascii=True), flush=True)
 
 
+def core_release(package):
+    """The Professional ZIP embeds the platform-independent Core release."""
+    release = package / "core" if (package / "vincula.py").is_file() else package
+    professional.require((release / professional.MANIFEST_NAME).is_file(),
+                         "Apri Vincula da un pacchetto Core verificato per creare il ticket.")
+    return release
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -113,9 +121,7 @@ def main(argv=None):
         registry = nodes.snapshot(catalog)["registry"]
         professional.require(registry is not None, "Configura il catalogo Core locale prima di aggiungere un nodo.")
         origin = professional.identity(registry["local"])
-        release = Path(__file__).resolve().parents[1]
-        professional.require((release / professional.MANIFEST_NAME).is_file(),
-                             "Apri Vincula da un pacchetto Core verificato per creare il ticket.")
+        release = core_release(Path(__file__).resolve().parents[1])
         pin = professional.manifest_digest(release)
         discovery = discovery_client()
         networks = selectable_networks(discovery)
