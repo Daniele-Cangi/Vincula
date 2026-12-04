@@ -324,6 +324,26 @@ finestra ha selezionato quello stesso UUID nel layout; il catalogo è
 passato da tre a quattro schermi dopo **Salva layout**. La prova
 ha usato un display GTK isolato e si è fermata al salvataggio.
 
+Il [collaudo Deskflow su quattro schermi X11](../tools/check_desktop_x11_group.py)
+usa Xvfb, xauth, xev, xset, xdpyinfo, xdotool, xclip e un motore Linux
+già approvato. Crea quattro display e certificati temporanei. I tre
+client gestiti verificano il principale di prova. Il test misura
+passaggio del puntatore, tastiera, click, rotella e appunti fra
+principale, quarto schermo e un altro client. Si può ripetere con
+un periodo di osservazione fra due sequenze di input:
+
+```sh
+python3 -I -B tools/check_desktop_x11_group.py \
+  --artifact /percorso/al/motore-approvato \
+  --manifest-sha256 SHA256_DEL_MANIFEST --hold-seconds 660
+```
+
+Il principale di laboratorio usa il motore X11 con TLS. Il gruppo
+gestito del prodotto usa Windows come principale. La prova su
+quattro display integra quella del layout GTK. Il collaudo con un
+quarto PC fisico, il principale Windows e il consenso Wayland
+richiede le rispettive sessioni grafiche.
+
 Dopo l’associazione, seleziona il computer nel catalogo e apri
 **Verifica nodo**. Il campo **Desktop** indica se il componente è da
 installare, se la verifica richiede un aggiornamento di Core o se il
