@@ -18,7 +18,7 @@ on:
         type: boolean
         default: false
       windows_receiver_only:
-        description: Run native Windows Core SSH launcher and authorization upgrade tests
+        description: Run native Windows Core SSH launcher and approved file transfer tests
         type: boolean
         default: false
 
@@ -70,9 +70,12 @@ jobs:
           python -B tools/check_task_activation.py --background
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B tools/check_task_activation.py --migration
-      - name: Test native Windows Core SSH launcher
+      - name: Test native Windows Core SSH launcher and ordinary file transfers
         if: inputs.windows_receiver_only
-        run: python -m unittest discover -s agent -p "test_windows_receiver.py" -v
+        run: |
+          python -m unittest discover -s agent -p "test_windows_receiver.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s agent -p "test_file_access.py" -v
       - name: Test runtime, permissions, registry and files
         if: ${{ !inputs.windows_terminal_only && !inputs.windows_background_only && !inputs.windows_receiver_only }}
         run: python -m unittest discover -s agent -p "test_*.py" -v

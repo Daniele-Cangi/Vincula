@@ -185,7 +185,8 @@ class LargeFilesRuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.rpc("reserve", export)
             export = self.approve(export)
-        self.assertTrue(self.rpc("reserve", export)[0]["reservation"]["reserved"])
+        reservation = self.rpc("reserve", export)[0]["reservation"]
+        self.assertTrue(reservation["reserved"], reservation)
         self.rpc("queue", export)
         self.complete_attempt(export, "prepare")
         export = self.status(export)
@@ -194,7 +195,8 @@ class LargeFilesRuntimeTests(unittest.TestCase):
         target = self.rpc("request", spec=dict(base, role="import", source_sha256=export["request_sha256"]))[0]
         if access == "ask":
             target = self.approve(target)
-        self.assertTrue(self.rpc("reserve", target)[0]["reservation"]["reserved"])
+        reservation = self.rpc("reserve", target)[0]["reservation"]
+        self.assertTrue(reservation["reserved"], reservation)
         if bind_destination:
             target = self.rpc("bind", target, header=export["header"])[0]
             if access == "ask":

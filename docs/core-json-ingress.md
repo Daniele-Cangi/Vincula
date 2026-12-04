@@ -123,6 +123,13 @@ checksum is verified before publication, and an existing destination file
 is protected against overwrite. A paired SSH key exchanges bounded blocks
 using those request IDs. SFTP remains available at legacy endpoints.
 
+On Kali, two isolated Core profiles used a real OpenSSH listener on loopback
+with a pinned host key and a managed controller key. The 4,194,311-byte
+upload waited for import approval and the 4,194,314-byte download waited
+for export approval. Both published files matched the source SHA-256.
+A repeated MCP request returned the original receipt in both directions.
+The installed OpenSSH service and its forwarding policy stayed in place.
+
 After a Windows Core upgrade, activation refreshes recognized managed
 launchers once the worker is available. The refresh preserves every
 controller key and its binding. The streaming launcher removes the
