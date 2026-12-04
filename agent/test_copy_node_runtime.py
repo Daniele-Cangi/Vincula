@@ -61,23 +61,25 @@ module["work"].__globals__["prepare_io_launch"] = paused_prepare
 module["work"]()
 """
 
-COPY_BLOCK_BARRIER = """
+COPY_ACK_BARRIERS = """
 import os
 from pathlib import Path
 
 original_call = Flow.call
 
-def hold_after_block_write(self, side, action, operation, **fields):
+def hold_after_rpc(self, side, action, operation, **fields):
     result = original_call(self, side, action, operation, **fields)
-    if side == "destination" and action == "large-files" and operation == "block-write" and fields["index"] == 0:
-        gate = Path(os.environ["VINCULA_QA_GATE"]).with_name("copy-block-hold")
+    stage = {("destination", "block-write"): "block", ("destination", "queue"): "queue",
+             ("source", "cleanup"): "cleanup"}.get((side, operation))
+    if action == "large-files" and stage and (stage != "block" or fields["index"] == 0):
+        gate = Path(os.environ["VINCULA_QA_GATE"]).with_name("copy-" + stage + "-hold")
         if gate.exists():
             gate.with_suffix(".entered").touch()
             while gate.exists():
                 time.sleep(.025)
     return result
 
-Flow.call = hold_after_block_write
+Flow.call = hold_after_rpc
 """
 
 
@@ -376,18 +378,22 @@ class CopyNodeRuntimeTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM large_copy_controllers WHERE phase='enrolling'").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
 
-    def start_small_copy_with_authority_barrier(self, stage):
+    def start_small_copy_with_authority_barrier(self, stage, *, colocated_source=False):
         source = self.homes["source"] / "data/source.bin"
         self.size = jobs.large_transfer_plans.BLOCK_SIZE + 257
         os.truncate(source, self.size)
         self.digest = sha256(source.read_bytes()).hexdigest()
+        if colocated_source:
+            shutil.copyfile(source, self.homes["authority"] / "data/source.bin")
+            self.ids["source"] = self.ids["authority"]
+            self.states["source"] = self.states["authority"]
         original = next(child for side, child in self.workers if side == "authority")
         (self.roots["authority"] / "worker.stop").touch()
         self.assertEqual(original.wait(timeout=15), 0)
         self.workers.remove(("authority", original))
-        if stage == "block":
+        if stage in {"block", "queue", "cleanup"}:
             with (self.roots["authority"] / "copy_flow.py").open("a", encoding="utf-8") as helper:
-                helper.write(COPY_BLOCK_BARRIER)
+                helper.write(COPY_ACK_BARRIERS)
         authority = self.start_worker("authority", barriers=True)
         self.wait(self.ready)
         self.prepare()
@@ -404,11 +410,18 @@ class CopyNodeRuntimeTests(unittest.TestCase):
         return authority, gate, copying, ticket
 
     def restart_crashed_authority(self, authority, gate):
+        def generation():
+            with jobs.transaction() as db:
+                return jobs.resource_policy.status(db)["worker"]["generation"]
+
+        previous = generation()
         authority.kill()
         self.assertEqual(authority.wait(timeout=10), -signal.SIGKILL)
         self.workers.remove(("authority", authority))
+        successor = self.start_worker("authority")
+        self.wait(lambda: generation() != previous)
         gate.unlink()
-        self.start_worker("authority")
+        return successor
 
     def test_worker_crash_recovers_the_original_completed_copy_from_persisted_evidence(self):
         authority, gate, copying, ticket = self.start_small_copy_with_authority_barrier("finish")
@@ -479,12 +492,50 @@ class CopyNodeRuntimeTests(unittest.TestCase):
             self.assertEqual(saved["ticket"], ticket)
             self.assertEqual(saved["checkpoint"], {"sequence": len(original), "calls_sha256": original_digest})
 
+    def test_worker_crashes_recover_the_original_commit_and_acknowledged_cleanup(self):
+        authority, queue_gate, copying, ticket = self.start_small_copy_with_authority_barrier(
+            "queue", colocated_source=True)
+        state = jobs.copy_io_state
+        with jobs.transaction() as db:
+            original = state.calls(db, copying)
+            self.assertEqual(original[-1]["descriptor"]["request"]["operation"], "queue")
+            job_id = original[-1]["results"][0]["result"]["result"]["job_id"]
+        cleanup_gate = self.home / "copy-cleanup-hold"
+        cleanup_gate.touch()
+        successor = self.restart_crashed_authority(authority, queue_gate)
+        self.wait(cleanup_gate.with_suffix(".entered").exists)
+        with jobs.transaction() as db:
+            first_recovery = state.calls(db, copying)
+            self.assertEqual(first_recovery[:len(original)], original)
+            self.assertEqual(first_recovery[-1]["descriptor"]["request"]["operation"], "cleanup")
+            self.assertEqual(first_recovery[-1]["descriptor"]["peer_node_id"], self.ids["source"])
+        self.restart_crashed_authority(successor, cleanup_gate)
+        self.assertEqual(self.wait(lambda: self.finished(copying))["outcome"], "completed")
+        target = self.homes["destination"] / "data/received.bin"
+        self.assertEqual(sha256(target.read_bytes()).hexdigest(), self.digest)
+        with jobs.transaction() as db:
+            final = state.calls(db, copying)
+            self.assertEqual(final[:len(first_recovery)], first_recovery)
+            self.assertEqual(sum(call["descriptor"]["request"]["operation"] == "queue" for call in final), 1)
+            self.assertEqual([call["descriptor"]["peer_node_id"] for call in final
+                              if call["descriptor"]["request"]["operation"] == "cleanup"],
+                             [self.ids["source"], self.ids["destination"]])
+            archives = [json.loads(raw) for raw, in db.execute(
+                "SELECT document FROM copy_io_abandoned_reservations WHERE run_id=?", (copying,))]
+            self.assertEqual(len(archives), 2)
+            self.assertIn(ticket, [item["ticket"] for item in archives])
+            self.assertEqual({item["checkpoint"]["commit_job_id"] for item in archives}, {job_id})
+        with closing(sqlite3.connect(self.roots["destination"] / "jobs.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT job_id FROM large_file_jobs WHERE kind='commit'").fetchall(), [(job_id,)])
+
     def cleanup(self):
         try:
             (self.home / "copy-hold").unlink(missing_ok=True)
             (self.home / "copy-finish-hold").unlink(missing_ok=True)
             (self.home / "copy-launch-hold").unlink(missing_ok=True)
             (self.home / "copy-block-hold").unlink(missing_ok=True)
+            (self.home / "copy-queue-hold").unlink(missing_ok=True)
+            (self.home / "copy-cleanup-hold").unlink(missing_ok=True)
             for root in self.roots.values():
                 if root.exists():
                     (root / "worker.stop").touch()

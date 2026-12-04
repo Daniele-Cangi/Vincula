@@ -108,13 +108,21 @@ continua di risposte autenticate, senza tentativi di pubblicazione.
 Il worker mantiene lo stesso UUID e prosegue con nuovi identificativi
 per le chiamate. Ricontrolla i riferimenti dei blocchi sul sorgente,
 riusa i blocchi già verificati o scritti e lascia al commit la verifica
-dell'intero file. Le chiamate con esito incerto e i tentativi di
-pubblicazione già osservati richiedono riconciliazione.
+dell'intero file.
+
+Dopo l'accodamento, il worker recupera il job di commit dal suo UUID.
+Il ricevente lo include nella risposta alla coda. Con i riceventi
+precedenti si usa la prima risposta di stato già registrata dopo
+l'accodamento. Il successore attende il risultato del job originale e
+la ricevuta di pubblicazione, poi completa la pulizia degli endpoint.
+Le ricevute di pulizia già registrate vengono confrontate con lo stato
+corrente e riutilizzate. Le richieste con esito incerto richiedono
+riconciliazione.
 
 ## Limiti della prima versione
 
-Restano da implementare il recupero dei run con chiamate incerte o in
-pubblicazione, l'elezione di una nuova autorità, il rate limiter, le
+Restano da implementare il recupero dei run con chiamate incerte,
+l'elezione di una nuova autorità, il rate limiter, le
 garanzie di banda e i limiti OS rigidi di CPU/RAM. Le prenotazioni remote
 dei run incerti restano in attesa di riconciliazione.
 La migrazione fra origini fisiche e il rollout sui PC reali richiedono un
@@ -178,6 +186,11 @@ Un terzo collaudo invia `SIGKILL` all'autorità appena registrata la
 scrittura del primo blocco di un file di due blocchi. Il successore
 conserva il prefisso del registro, scrive solo il blocco restante e
 accoda una sola pubblicazione. Il file risultante ha lo SHA-256 atteso.
+
+Il collaudo della pubblicazione invia `SIGKILL` all'autorità due volte,
+prima dopo la risposta all'accodamento e poi dopo la ricevuta di
+pulizia del sorgente. Il trasferimento termina con un unico job di
+commit, una pulizia per endpoint e lo SHA-256 atteso.
 
 La suite completa precedente agli ultimi due fix del pool passa 841 test,
 con 21 esclusioni di piattaforma; la ricevuta distingue questa baseline dalla

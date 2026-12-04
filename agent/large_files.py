@@ -186,7 +186,7 @@ def queue(runtime, key, epoch, expected_state, binding=(None, None)):
         active = db.execute("SELECT j.id FROM large_file_jobs f JOIN jobs j ON j.id=f.job_id "
                             "WHERE f.endpoint_id=? AND j.state IN ('pending','queued','running','stopping')", (key,)).fetchone()
         if active:
-            return state.status(db, key)
+            return dict(state.status(db, key), job_id=active[0])
         job_id = str(uuid4())
         state.begin_attempt(db, key, epoch, job_id, kind)
         db.execute("INSERT INTO large_file_jobs VALUES(?,?,?,?)", (job_id, key, epoch, kind))
@@ -194,7 +194,7 @@ def queue(runtime, key, epoch, expected_state, binding=(None, None)):
         db.execute("INSERT INTO jobs(id,program,argv,state,created) VALUES(?,?,?,'queued',?)",
                    (job_id, PROGRAM, "null", runtime.time.time()))
         resource_policy.set_request(db, job_id, {"cpu_millis": 250, "memory_bytes": 16 * 1024 * 1024, "gpus": []})
-        return state.status(db, key)
+        return dict(state.status(db, key), job_id=job_id)
 
 
 def arguments(runtime, db, job_id):

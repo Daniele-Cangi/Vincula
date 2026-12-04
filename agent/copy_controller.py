@@ -191,7 +191,7 @@ def _authenticated_result(db, row, result):
     manifest, context = controller["definition"]["manifest"], row["definition"]["runtime_context"]["endpoints"]
     latest_status, latest_binding, cleanup, bind_acks, queued = {}, {}, {}, {}, []
     publication, offset, checked, copied, copied_bytes = None, 0, set(), set(), 0
-    first_after_queue = None
+    first_after_queue, queue_ack_job = None, None
     while True:
         page = state.calls(db, row["run_id"], offset)
         if not page:
@@ -223,6 +223,9 @@ def _authenticated_result(db, row, result):
             elif action == "large-files" and operation == "queue":
                 if side != "destination":
                     raise ValueError("This flow cannot enqueue source preparation.")
+                queue_ack_job = actual.get("job_id") if isinstance(actual, dict) else None
+                if queue_ack_job is not None:
+                    plans.identity(queue_ack_job)
                 queued.append(offset)
             elif action == "large-files" and operation in {"verify-block", "block-write"}:
                 reference = descriptor["body"]["block"]
@@ -302,8 +305,11 @@ def _authenticated_result(db, row, result):
     if (result["endpoints"]["destination"]["status"]["spec"]["source_sha256"] != result["header"]["request_sha256"]
             or result["endpoints"]["source"]["status"]["request_sha256"] != result["header"]["request_sha256"]):
         raise ValueError("The exact endpoint request/content commitments disagree.")
-    if queued and (not isinstance(first_after_queue, dict) or first_after_queue.get("id") != result["endpoints"]["destination"]["status"]["job"]["id"]):
-        raise ValueError("The original commit job identity changed after queue.")
+    if queued:
+        destination_job = result["endpoints"]["destination"]["status"]["job"]["id"]
+        if (not isinstance(first_after_queue, dict) or first_after_queue.get("id") != destination_job
+                or queue_ack_job not in {None, destination_job}):
+            raise ValueError("The original commit job identity changed after queue.")
     return result
 
 
@@ -396,7 +402,7 @@ def run_local(root, run_id, state_id, context_sha256):
         ticket = state.launch_ticket(json.loads(record[0]))
         if ticket["claim"]["authority_state_id"] != state_id or ticket["claim"]["context_sha256"] != context_sha256:
             raise ValueError("The private helper launch scope differs.")
-        state.guard_run(db, ticket)
+        state.guard_launch(db, ticket)
     registry, pins = load_profile(runtime)
     context_value = row["definition"]["runtime_context"]
     if pins != {key: context_value[key] for key in pins}:

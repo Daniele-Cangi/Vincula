@@ -141,7 +141,7 @@ class Runtime:
             record.controller_lock = manager.__enter__()
             entered = True
             with self.runtime.transaction() as db:
-                self.ledger.guard_run(db, ticket)
+                self.ledger.guard_launch(db, ticket)
             prepared = self.runtime.prepare_io_launch(claim)  # No SQLite lock across fsync.
             if prepared != ticket:
                 raise ValueError("The durable launch ticket differs from its SQL reservation.")

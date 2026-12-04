@@ -172,7 +172,7 @@ class CopyIOStateTests(unittest.TestCase):
             "binding_revision": endpoint["binding"]["revision"]})
         io.begin_call(self.db, ticket, 1, descriptor, self.now)
         successor = self.replacement_worker()
-        with self.assertRaisesRegex(ValueError, "requires acknowledged calls before publication"):
+        with self.assertRaisesRegex(ValueError, "requires acknowledged calls"):
             io.recover_reservation(self.db, ticket, successor, self.now, cleanup=self.receipt(ticket))
         status = io.status(self.db, key)
         self.assertTrue(status["local_slot_held"])
@@ -181,11 +181,37 @@ class CopyIOStateTests(unittest.TestCase):
     def test_checkpoint_recovery_rejects_an_observed_destination_commit(self):
         key, _, context, ticket = self.start(copy=True)
         handle = io.begin_call(self.db, ticket, 1, self.descriptor(key, context, side="destination"), self.now)
-        io.record_call_result(self.db, handle, result_kind="ack", result={"job": {"id": str(uuid4())}}, now=self.now)
+        io.record_call_result(self.db, handle, result_kind="ack", result={
+            "id": context["endpoints"]["destination"]["endpoint_id"], "job": {"id": str(uuid4())}}, now=self.now)
         successor = self.replacement_worker()
         with self.assertRaisesRegex(ValueError, "destination with a commit attempt"):
             io.recover_reservation(self.db, ticket, successor, self.now, cleanup=self.receipt(ticket))
         self.assertTrue(io.status(self.db, key)["local_slot_held"])
+
+    def test_legacy_queue_reply_needs_the_first_original_job_observation(self):
+        key, _, context, ticket = self.start(copy=True)
+        endpoint = context["endpoints"]["destination"]
+        initial = self.descriptor(key, context, side="destination")
+        status = {"id": endpoint["endpoint_id"], "epoch": endpoint["epoch"]}
+        baseline = io.begin_call(self.db, ticket, 1, initial, self.now)
+        io.record_call_result(self.db, baseline, result_kind="ack", result=dict(status, job=None), now=self.now)
+        queue = self.descriptor(key, context, sequence=2, side="destination", operation="queue", cls="data",
+                                queue={"kind": "commit", "previous_job_id": None}, extra={
+                                    "epoch": endpoint["epoch"], "binding_token": endpoint["binding"]["token"],
+                                    "binding_revision": endpoint["binding"]["revision"]})
+        acknowledged = io.begin_call(self.db, ticket, 2, queue, self.now)
+        io.record_call_result(self.db, acknowledged, result_kind="ack", result=status, now=self.now)
+        row = io.details(self.db, key)
+        with self.assertRaisesRegex(ValueError, "cannot identify the original commit job"):
+            io._copy_checkpoint(self.db, row)
+        observation = self.descriptor(key, context, sequence=3, side="destination")
+        confirmed = io.begin_call(self.db, ticket, 3, observation, self.now)
+        job_id = str(uuid4())
+        io.record_call_result(self.db, confirmed, result_kind="ack",
+                              result=dict(status, job={"id": job_id, "kind": "commit"}), now=self.now)
+        self.assertTrue(io.recover_reservation(self.db, ticket, self.replacement_worker(), self.now,
+                                               cleanup=self.receipt(ticket)))
+        self.assertEqual(io.resumed_copy(self.db, io.details(self.db, key)).commit_job_id, job_id)
 
     def test_cpu_claim_and_remote_quota_never_released_by_io(self):
         cpu=str(uuid4());requirements=dict(cpu_millis=1,memory_bytes=0,gpus=[])
