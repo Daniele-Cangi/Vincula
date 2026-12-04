@@ -135,6 +135,23 @@ class CoreFrameTests(unittest.TestCase):
 
 
 class CoreRuntimeTests(unittest.TestCase):
+    def test_native_reads_use_the_committed_snapshot_during_a_worker_write(self):
+        with TemporaryDirectory(prefix="vincula-process-reader-") as directory:
+            root = Path(directory).resolve() / "jobs"
+            with patch.multiple(jobs, ROOT=root, DATABASE=root / "jobs.sqlite3"):
+                jobs.initialize()
+                with jobs.transaction() as writer:
+                    jobs.direct_execution.set_enabled(writer, True)
+                    writer.execute("INSERT INTO worker_environment (id,path,pathext) VALUES (1,?,?)",
+                                   (str(Path(sys.executable).parent), ".EXE;.COM;.BAT;.CMD"))
+                key = str(uuid4())
+                original = jobs.dispatch_process("execute", 1, key, argv=[sys.executable, "-V"], cwd=str(root))
+                with jobs.transaction() as writer:
+                    jobs.direct_execution.set_enabled(writer, False)
+                    self.assertTrue(jobs.dispatch_process("info", 1)["enabled"])
+                    self.assertEqual(jobs.dispatch_process("read", 1, key), original)
+                self.assertFalse(jobs.dispatch_process("info", 1)["enabled"])
+
     def test_cli_returns_without_eof_and_never_initializes_a_missing_runtime(self):
         with TemporaryDirectory(prefix='vincula-core-missing-') as name, TemporaryFile() as output:
             home = Path(name).resolve()

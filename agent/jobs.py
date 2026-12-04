@@ -541,7 +541,7 @@ def dispatch(action, **payload):
 def dispatch_process(operation, protocol_version, job_id=None, **payload):
     if type(protocol_version) is not int or protocol_version not in getattr(direct_execution, "SUPPORTED_PROTOCOLS", (1,)):
         raise ValueError("Unsupported direct process protocol version.")
-    read_only = protocol_version == direct_execution.TERMINAL_PROTOCOL_VERSION and operation in {"info", "terminal-read"}
+    read_only = operation in {"info", "read", "terminal-read"}
     with transaction(read_only=read_only) as db:
         if operation == "info" and not payload and job_id is None:
             return dict(direct_execution.support(db, protocol_version=protocol_version), mode=mode(db))
