@@ -242,3 +242,27 @@ già aperte hanno visto il quarto nodo e hanno avviato e letto da due
 origini lo stesso lavoro Full `618fadac-0ff8-407f-ad27-cb6b498fdb2a`,
 con uscita 7. Il manifest del pacchetto era
 `207ec08f47a34e78185bcaa10df1ccf4c83d7717922d25263ced4d8976d0fe36`.
+
+### Collaudo dopo l’avvio senza login
+
+Una copia isolata della VM già predisposta con il pacchetto `f985af0`
+è stata spenta e avviata a freddo. Il proprietario aveva registrato
+una chiave di collaudo vincolata al comando Core. Il journal del boot
+mostra il worker attivo a 6,754 secondi e la prima autenticazione
+SSH a 9,617 secondi, con quella chiave. Prima dell’autenticazione il
+journal di logind non registra sessioni utente. La VM era priva di
+display manager.
+
+Il client MCP esterno ha ottenuto la stessa identità Core e una
+nuova generazione del worker. Ha eseguito un lavoro nativo Full
+`01dbefb4-8d24-4af9-b9b7-d025159f7956` con uscita 7. Una seconda
+sessione MCP ha letto lo stesso risultato e quello del lavoro
+`618fadac-0ff8-407f-ad27-cb6b498fdb2a` salvato prima del riavvio.
+La prova PTY ha inviato input dopo la riconnessione allo stesso
+terminale `058da953-a69a-493c-8c74-c5ce8dd9493a` e ha letto
+l’output a partire dall’offset conservato, con uscita 7.
+
+Il primo avvio di prova aveva già eseguito il programma tramite
+il worker ma il programma di verifica si era fermato con uscita 1
+su un’opzione CLI di `loginctl` assente in Ubuntu 24.04. La prova
+riportata sopra usa un secondo avvio e il controllo del journal.
