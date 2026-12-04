@@ -176,6 +176,16 @@ class LargeFilesRuntimeTests(unittest.TestCase):
                 jobs.transfer_state.decide(db, endpoint["id"], True, "f" * 64)
             return jobs.transfer_state.decide(db, endpoint["id"], True, value["approval_sha256"])
 
+    def reserve_when_ready(self, endpoint):
+        def attempt():
+            reservation = self.rpc("reserve", endpoint)[0]["reservation"]
+            if reservation["reason"] == "file_worker_unavailable":
+                return None
+            self.assertTrue(reservation["reserved"], reservation)
+            return reservation
+
+        return self.wait(attempt)
+
     def fixture_source(self, size=64 * 1024 * 1024 + 257):
         path = self.source / "source.bin"
         block = bytes(range(256)) * (jobs.transfer_wire.BLOCK_BYTES // 256)
@@ -201,8 +211,7 @@ class LargeFilesRuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.rpc("reserve", export)
             export = self.approve(export)
-        reservation = self.rpc("reserve", export)[0]["reservation"]
-        self.assertTrue(reservation["reserved"], reservation)
+        self.reserve_when_ready(export)
         self.rpc("queue", export)
         self.complete_attempt(export, "prepare")
         export = self.status(export)
@@ -211,8 +220,7 @@ class LargeFilesRuntimeTests(unittest.TestCase):
         target = self.rpc("request", spec=dict(base, role="import", source_sha256=export["request_sha256"]))[0]
         if access == "ask":
             target = self.approve(target)
-        reservation = self.rpc("reserve", target)[0]["reservation"]
-        self.assertTrue(reservation["reserved"], reservation)
+        self.reserve_when_ready(target)
         if bind_destination:
             target = self.rpc("bind", target, header=export["header"])[0]
             if access == "ask":

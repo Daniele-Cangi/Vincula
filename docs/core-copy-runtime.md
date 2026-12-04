@@ -189,6 +189,18 @@ trasferimento alla riconciliazione, inclusi i due avvii del worker di
 prova. La misura riguarda una sola esecuzione. Dopo il recupero, una nuova
 sessione MCP ha riletto lo stesso run, gli stessi endpoint e la ricevuta.
 
+Con `1d500cf` il primo arresto è avvenuto quando il job era già
+presente su Kali ma la risposta alla coda era ancora assente dal
+registro su Ubuntu. La ripresa ha osservato tramite OpenSSH il job
+`3ce3d041-7e2b-5e1d-ad80-670e756a74af` e ha associato quella prova
+alla chiamata originale. Dopo la seconda caduta, successiva alla
+pulizia del sorgente, il run `4aaad02c-b720-4624-9cf9-f8342f9561a7`
+si è concluso in **54,435 secondi** dalla preparazione del trasferimento.
+Il database su Kali contiene un solo commit e nessuna prenotazione
+attiva per la prova. I **4.194.325 byte** pubblicati hanno lo stesso
+SHA-256 del collaudo precedente. Una nuova sessione MCP ha confermato
+il run e la ricevuta finale.
+
 ## Qualificazione locale
 
 La [ricevuta del collaudo](collaudi/2026-11-28-core-copy-local.json) registra i
