@@ -278,7 +278,8 @@ python.exe -I -B agent/windows_worker_migration.py --manifest-sha256 SHA256_DEL_
 Il passaggio chiude l’ammissione quando il nodo è libero, attende il
 ritiro del worker e sostituisce la modalità di accesso e il trigger
 nello stesso task. Conserva comando, account, autorizzazioni del task,
-helper e database. La credenziale Windows viene inserita prima del
+helper, database e catalogo desktop, incluse le rotte legacy dei peer.
+La credenziale Windows viene inserita prima del
 drenaggio. `--logon s4u` seleziona il profilo senza password con i
 limiti di accesso di Windows.
 

@@ -108,7 +108,12 @@ def migration_source(manager):
 def task_record(manager, source, pin, catalog, logon):
     artifact = professional.verify_runtime_artifact(source, pin)
     binding = core_upgrade._binding(catalog)
-    info = jobs._core_node_info(catalog)
+    # This operation changes a local task. The bound desktop catalog can
+    # contain legacy peer routes that an SSH service catalog would reject.
+    with jobs.transaction(read_only=True) as db:
+        state_id, mode = jobs.resource_policy.state_id(db), jobs.mode(db)
+        worker = jobs.resource_policy.worker_status(db)
+        require(worker and worker["generation"] == manager.generation, "The original Windows worker generation changed.")
     task = manager._task()
     require(manager.logon_type == "interactive", "Select the existing interactive Windows Core worker.")
     security, owner = storage._windows_account()
@@ -127,9 +132,9 @@ def task_record(manager, source, pin, catalog, logon):
     payload = professional._manifest_bytes(source)
     require(sha256(payload).hexdigest() == pin, "The approved Core manifest changed.")
     manifest = json.loads(payload)
-    return {"unit": manager.unit, "catalog": str(catalog), "owner": owner, "state_id": info["state_id"],
+    return {"unit": manager.unit, "catalog": str(catalog), "owner": owner, "state_id": state_id,
             "binding": binding, "source_commit": manifest["source_commit"], "artifact_sha256": artifact["artifact_sha256"],
-            "sddl": task.GetSecurityDescriptor(7), "argv": manager.argv, "mode": info["mode"],
+            "sddl": task.GetSecurityDescriptor(7), "argv": manager.argv, "mode": mode,
             "original_generation": manager.generation, "original_invocation": manager.original["invocation"],
             "helpers": core_upgrade._installed_helpers(manager.root),
             "original": original, "boot": {"xml": definition.XmlText, "logon": logon}}

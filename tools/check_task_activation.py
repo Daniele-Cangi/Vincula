@@ -283,6 +283,11 @@ def check_fresh_provision(scheduler, folder, home):
 def check_boot_migration(scheduler, folder, home, *, initially_stopped=False, interruption=None):
     profile = storage._directory(home / "profile", private=True, create=True)
     root, source, pin, catalog, state_id = prepare(profile, False)
+    document = json.loads(catalog.read_bytes())
+    document["nodes"].append({"id": str(uuid4()), "label": "Legacy Linux peer",
+                              "family": "linux", "legacy_route": "ubuntu"})
+    catalog_before = json.dumps(document).encode()
+    catalog.write_bytes(catalog_before)
     database = root / "jobs.sqlite3"
     name = "Vincula Core QA " + uuid4().hex
     task = register(scheduler, folder, name, root, core_task_scheduler.INTERACTIVE_LOGON)
@@ -350,7 +355,9 @@ def check_boot_migration(scheduler, folder, home, *, initially_stopped=False, in
             else:
                 assert result["generation"] != old_generation and result["manager_invocation"] != original_invocation
             assert result["state_id"] == state_id
-            assert result["admission_reopened"] and jobs._core_node_info(catalog)["mode"] == "ask"
+            with jobs.transaction(read_only=True) as db:
+                assert result["admission_reopened"] and jobs.mode(db) == "ask"
+            assert catalog.read_bytes() == catalog_before
             return {"result": result["status"], "state_preserved": True,
                     "initially_stopped": initially_stopped, "interrupted_task_update": interruption}
     except Exception:
