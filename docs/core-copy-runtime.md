@@ -158,6 +158,28 @@ lo stesso run dopo la pubblicazione. Lo SHA-256 a destinazione era
 `dba5186838c4fc4dfd974a5ea16fbd85229bfc155390ebf03985ba44b6806ddd`;
 prenotazioni, slot I/O e guardian risultavano rilasciati.
 
+### Ripresa della pubblicazione su Wi-Fi
+
+Il candidato `c28325e` ha pubblicato **4.194.325 byte** in due blocchi
+da Ubuntu a Kali via OpenSSH. Ubuntu ospitava l'autorità e il sorgente.
+I due PC hanno usato cartelle, chiavi SSH e worker dedicati al collaudo.
+Il helper di prova su Ubuntu attendeva nelle due finestre di interruzione.
+
+Dopo la chiusura del client MCP, il worker di prova su Ubuntu è stato
+terminato una volta dopo la risposta all'accodamento del commit e una
+seconda volta dopo la ricevuta di pulizia del sorgente. Entrambi i
+successori hanno ripreso il run
+`c4d8e402-7d47-4c5e-aacf-ea9337743af7`. Il database su Kali contiene un
+solo job di commit, `33b457d0-90d0-48e6-b495-d4db787a5d7e`. Il registro
+dell'autorità contiene una pulizia per endpoint. Entrambe le prenotazioni
+e lo slot I/O sono stati liberati. Il file su Kali ha SHA-256
+`dba5186838c4fc4dfd974a5ea16fbd85229bfc155390ebf03985ba44b6806ddd`.
+
+La prova ha richiesto **52,789 secondi** dalla preparazione del
+trasferimento alla riconciliazione, inclusi i due avvii del worker di
+prova. La misura riguarda una sola esecuzione. Dopo il recupero, una nuova
+sessione MCP ha riletto lo stesso run, gli stessi endpoint e la ricevuta.
+
 ## Qualificazione locale
 
 La [ricevuta del collaudo](collaudi/2026-11-28-core-copy-local.json) registra i
