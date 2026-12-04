@@ -15,6 +15,9 @@ from uuid import uuid4
 
 
 CORE = Path(__file__).resolve().parents[1] / "agent" / "professional.py"
+sys.path.insert(0, str(CORE.parent))
+from node_registry import DiscoveryLink
+from node_ssh import DiscoveryAuthorizationError, require_discovery_authorization
 
 
 def run(argv, *, secret=None, expected=0):
@@ -81,7 +84,15 @@ def trial(python, root):
             use = [*core, "runtime-authorize", *inputs, "--grant", str(grant_file), "--operation", str(uuid4())]
             receipt = run(use)
             assert receipt["status"] == "authorized" and run(use) == receipt
+            binding = DiscoveryLink(paired["controller_id"], node_id, python, controller)
+            require_discovery_authorization(binding)
             run([*discovery, "revoke", "--state-dir", str(controller), "--node-id", node_id])
+            try:
+                require_discovery_authorization(binding)
+            except DiscoveryAuthorizationError as error:
+                assert "revoked in Discovery" in str(error)
+            else:
+                raise AssertionError("The previous Core route is still authorized after revocation.")
             revoked = run(sync)
             assert revoked["nodes"][0]["authorization"] == "revoked" and revoked["nodes"][0]["endpoint"] is None
             assert [event["type"] for event in revoked["changes"]] == ["provisioning_consumed", "revoked"]
@@ -94,7 +105,8 @@ def trial(python, root):
             server.wait(timeout=10)
     return {"association_seconds": round(elapsed, 2), "endpoint_changed_same_uuid": True,
             "mirror_event_duplicates": 0, "same_provisioning_receipt": True,
-            "revoked_provisioning_denied": True, "fixture_catalog_unchanged": True}
+            "revoked_provisioning_denied": True, "revoked_core_route_denied": True,
+            "fixture_catalog_unchanged": True}
 
 
 def main():

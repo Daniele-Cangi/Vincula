@@ -103,7 +103,8 @@ python tools/check_professional_discovery.py --discovery-python PERCORSO_PYTHON
 
 La prova avvia un controller effimero su loopback, associa un nodo
 mediante DNS-SD, aggiorna il suo indirizzo mantenendo lo UUID, ripete
-un consumo di provisioning e propaga la revoca al mirror. Usa un
+un consumo di provisioning e verifica che la revoca sia visibile nel mirror
+e impedisca di usare la stessa rotta Core. Usa un
 manifesto sintetico, un catalogo sentinella e file di stato
 temporanei. Il test copre l'autorizzazione del runtime. L'installazione
 del servizio, la scansione del QR con Mobile e la prova su rete fisica
