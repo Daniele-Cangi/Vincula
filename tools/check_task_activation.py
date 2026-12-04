@@ -38,11 +38,11 @@ def register(scheduler, folder, name, root, logon):
     return folder.RegisterTaskDefinition(name, definition, 2, owner, None, logon)  # Create only.
 
 
-def settle(task, root, timeout):
+def settle(scheduler, task, root, timeout):
     deadline = monotonic() + timeout
     lock = root / "worker.lock"
     while monotonic() < deadline:
-        if not task.GetInstances(0).Count:
+        if not core_task_scheduler.task_instances(scheduler, task):
             try:
                 # The fixture directory is about to be removed. This detects a
                 # Python child that still holds a lock after the task engine exits.
@@ -55,13 +55,13 @@ def settle(task, root, timeout):
     return False
 
 
-def retire(task, folder, name, root):
+def retire(scheduler, task, folder, name, root):
     try:
-        if task.GetInstances(0).Count:
+        if core_task_scheduler.task_instances(scheduler, task):
             (root / "worker.stop").touch()
-        if not settle(task, root, 6):
+        if not settle(scheduler, task, root, 6):
             task.Stop(0)
-            if not settle(task, root, 10):
+            if not settle(scheduler, task, root, 10):
                 raise TimeoutError("The isolated task still holds its private worker lock.")
     finally:
         folder.DeleteTask(name, 0)
@@ -122,7 +122,8 @@ def check(scheduler, folder, home, fail, *, interruption=None, background=False)
                 else:
                     raise AssertionError("The protection failure allowed activation.")
             assert not (root / "worker.stop").exists()
-            assert str(task.GetInstances(0).Item(1).InstanceGuid) == original_invocation
+            instances = core_task_scheduler.task_instances(scheduler, task)
+            assert len(instances) == 1 and str(instances[0].InstanceGuid) == original_invocation
             if interruption is None:
                 result = core_activation.activate(source, pin, catalog, home / "candidates",
                                                   core_task_scheduler.TaskSchedulerWorker(root, name))
@@ -147,7 +148,7 @@ def check(scheduler, folder, home, fail, *, interruption=None, background=False)
                 "admission_reopened": True, "state_preserved": True, "preflight_kept_original_running": True,
                 "interrupted": interruption, "task_logon": preview["task_logon"], **report}
     finally:
-        retire(task, folder, name, root)
+        retire(scheduler, task, folder, name, root)
 
 
 def main():

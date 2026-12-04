@@ -26,6 +26,18 @@ import transfer_storage as storage
 
 
 class WindowsTaskDefinitionTests(unittest.TestCase):
+    def test_hidden_instances_are_filtered_by_full_scheduler_path(self):
+        target = SimpleNamespace(Path=r"\Vincula\worker")
+        other = SimpleNamespace(Path=r"\Other\worker")
+        instances = (other, target)
+        task = SimpleNamespace(Path=r"\vincula\Worker",
+                               Definition=SimpleNamespace(Settings=SimpleNamespace(Hidden=True)))
+        scheduler = SimpleNamespace(GetRunningTasks=lambda _flags:
+                                   SimpleNamespace(Count=len(instances), Item=lambda index: instances[index - 1]))
+        with patch.object(scheduler, "GetRunningTasks", wraps=scheduler.GetRunningTasks) as running:
+            self.assertEqual(core_task_scheduler.task_instances(scheduler, task), [target])
+            running.assert_called_once_with(core_task_scheduler.ENUM_HIDDEN)
+
     def test_owner_logons_preserve_least_privilege_and_task_limits(self):
         manager = core_task_scheduler.TaskSchedulerWorker(Path("fixture"))
         settings = SimpleNamespace(AllowDemandStart=True, RestartCount=0, MultipleInstances=2,

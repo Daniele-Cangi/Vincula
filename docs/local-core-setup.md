@@ -178,9 +178,20 @@ rete e ai file cifrati. [Modalità di accesso per i task](https://learn.microsof
 
 `python -B tools/check_task_activation.py --background` usa task S4U
 temporanei per provare sostituzione, ripristino e l’esecuzione di un
-programma nativo nella sessione 0. La prova usa l’avvio su richiesta.
-L’installazione del task operativo all’avvio e la verifica prima del
-login richiedono un collaudo separato sul nodo reale.
+programma nativo nella sessione 0. Sul Lenovo sono passati entrambi i
+casi. L’attivazione ha mantenuto lo stato persistente e riaperto
+l’ammissione. Il ripristino ha avviato di nuovo il predecessore e
+completato un programma nativo nella stessa sessione 0.
+
+Nel primo tentativo il task nascosto risultava in esecuzione, ma
+`GetInstances` restituiva zero istanze. Il gestore ora enumera anche
+quelle nascoste e filtra esattamente sul percorso registrato. Le verifiche
+del GUID dell’istanza, dei processi e del lock restano parte del passaggio.
+[Enumerazione dei task in esecuzione](https://learn.microsoft.com/windows/win32/taskschd/enumerating-tasks-and-displaying-task-information)
+
+La prova usa l’avvio su richiesta e un profilo isolato. Restano
+l’installazione del task operativo con avvio al boot, la verifica prima
+del login e la prova con accesso registrato tramite password.
 
 ### Riprendere un’attivazione interrotta
 

@@ -26,6 +26,7 @@ WORKER_TASK = "Vincula Agent Worker"
 READY, RUNNING = 3, 4
 PASSWORD_LOGON, S4U_LOGON, INTERACTIVE_LOGON = 1, 2, 3
 LOGON_TYPES = {PASSWORD_LOGON: "password", S4U_LOGON: "s4u", INTERACTIVE_LOGON: "interactive"}
+ENUM_HIDDEN = 1
 WAIT_OBJECT_0, WAIT_TIMEOUT = 0, 258
 
 
@@ -52,6 +53,22 @@ def _arguments(text):
 
 def _norm(path):
     return ntpath.normcase(ntpath.normpath(path))
+
+
+def task_instances(scheduler, task):
+    if not task.Definition.Settings.Hidden:
+        running = task.GetInstances(0)
+        return [running.Item(index) for index in range(1, running.Count + 1)]
+    # GetInstances omits hidden tasks on Windows. Enumerate with the
+    # explicit flag and retain only this task's full scheduler path.
+    running = scheduler.GetRunningTasks(ENUM_HIDDEN)
+    owner_path = _norm(task.Path)
+    matches = []
+    for index in range(1, running.Count + 1):
+        instance = running.Item(index)
+        if _norm(instance.Path) == owner_path:
+            matches.append(instance)
+    return matches
 
 
 def _can_run(sddl):
@@ -229,9 +246,9 @@ class TaskSchedulerWorker:
 
     def _capture(self, invocation=None):
         task = self._task()
-        instances = task.GetInstances(0)
-        require(task.State == RUNNING and instances.Count == 1, "Expected exactly one running task instance.")
-        instance = instances.Item(1)
+        instances = task_instances(self.scheduler, task)
+        require(task.State == RUNNING and len(instances) == 1, "Expected exactly one running task instance.")
+        instance = instances[0]
         guid, engine = str(UUID(instance.InstanceGuid)), int(instance.EnginePID)
         require(invocation is None or guid == invocation, "The task manager started a different instance.")
         rows = self._rows(engine)
@@ -245,9 +262,9 @@ class TaskSchedulerWorker:
 
     def _verify_processes(self, process):
         task = self._task()
-        instances = task.GetInstances(0)
-        require(task.State == RUNNING and instances.Count == 1, "The captured task instance is no longer running.")
-        instance = instances.Item(1)
+        instances = task_instances(self.scheduler, task)
+        require(task.State == RUNNING and len(instances) == 1, "The captured task instance is no longer running.")
+        instance = instances[0]
         require(str(UUID(instance.InstanceGuid)) == process["invocation"] and int(instance.EnginePID) == process["engine"]
                 and not any(_terminated(self.api, handle) for handle in process["handles"])
                 and self._rows(process["engine"]) == process["rows"] and self._lock_held(),
@@ -295,7 +312,7 @@ class TaskSchedulerWorker:
         if not hasattr(self, "folder"):
             self._connect()
         task = self._task()
-        return task.State == READY and task.GetInstances(0).Count == 0
+        return task.State == READY and not task_instances(self.scheduler, task)
 
     def bind_retired(self, intent, *, candidate_failed=False):
         self.definition = intent["definition_sha256"]
@@ -304,7 +321,7 @@ class TaskSchedulerWorker:
         self.generation = intent["original_generation"]
         task = self._task()
         worker = self._worker()
-        require(task.State == READY and task.GetInstances(0).Count == 0
+        require(task.State == READY and not task_instances(self.scheduler, task)
                 and (task.LastTaskResult != 0) == candidate_failed
                 and not self._lock_held() and self.argv == self.original["argv"]
                 and worker and worker["stopped"] and worker["generation"] == self.generation,
@@ -319,11 +336,11 @@ class TaskSchedulerWorker:
         deadline = monotonic() + timeout
         while monotonic() < deadline:
             task = self._task()
-            instances = task.GetInstances(0)
-            require(instances.Count == 0 or (instances.Count == 1 and
-                    str(UUID(instances.Item(1).InstanceGuid)) == self.original["invocation"]),
+            instances = task_instances(self.scheduler, task)
+            require(not instances or (len(instances) == 1 and
+                    str(UUID(instances[0].InstanceGuid)) == self.original["invocation"]),
                     "Another task instance appeared during retirement.")
-            if (task.State == READY and instances.Count == 0 and task.LastTaskResult == 0
+            if (task.State == READY and not instances and task.LastTaskResult == 0
                     and all(_terminated(self.api, handle) for handle in self.original["handles"]) and not self._lock_held()):
                 worker = self._worker()
                 if worker and worker["generation"] == self.generation and worker["stopped"]:
@@ -333,7 +350,7 @@ class TaskSchedulerWorker:
 
     def start(self, timeout=40):
         task = self._task()
-        require(task.State == READY and task.GetInstances(0).Count == 0 and not self._lock_held(),
+        require(task.State == READY and not task_instances(self.scheduler, task) and not self._lock_held(),
                 "A Windows task instance or worker lock is still active.")
         require(_can_run(task.GetSecurityDescriptor(7)), "The caller cannot start the selected Windows task.")
         request = task.Run(None)
@@ -343,17 +360,17 @@ class TaskSchedulerWorker:
         deadline = monotonic() + timeout
         while monotonic() < deadline:
             task = self._task()
-            instances = task.GetInstances(0)
-            require(instances.Count == 0 or (instances.Count == 1
-                    and str(UUID(instances.Item(1).InstanceGuid)) == guid),
+            instances = task_instances(self.scheduler, task)
+            require(not instances or (len(instances) == 1
+                    and str(UUID(instances[0].InstanceGuid)) == guid),
                     "An unexpected Windows task instance appeared during startup.")
-            if instances.Count == 1:
+            if instances:
                 appeared = True
                 worker = self._worker()
                 if worker and worker["generation"] != self.generation and worker["fresh"] and worker["observation_fresh"]:
                     self.selected = self._capture(guid)
                     return {"invocation": guid, "generation": worker["generation"]}
-            if (appeared and task.State == READY and instances.Count == 0 and task.LastTaskResult != 0
+            if (appeared and task.State == READY and not instances and task.LastTaskResult != 0
                     and not self._lock_held()):
                 raise WorkerStartFailed("Task Scheduler reports a terminal candidate start failure.")
             sleep(0.15)
