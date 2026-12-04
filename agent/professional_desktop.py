@@ -154,7 +154,7 @@ def _pair_options(catalog, origin, release, pin, bind, output):
 
 def serve_ticket(initiator):
     import jobs
-    from professional_handoff import MAX_BODY, pair_core
+    from professional_handoff import ActivationPending, MAX_BODY, pair_core
 
     with storage._open(jobs.ROOT / jobs.PAIRING_PROVIDER, private=True) as stream:
         settings = json.loads(stream.read(16385))
@@ -175,7 +175,11 @@ def serve_ticket(initiator):
                     ticket = json.loads(stream.read(MAX_BODY + 1))
                 emit("ticket", origin=origin, ticket=ticket)
 
-        result = pair_core(discovery, options, expected_origin=origin, notify=publish, cancelled=_cancel_on_input())
+        try:
+            result = pair_core(discovery, options, expected_origin=origin, notify=publish, cancelled=_cancel_on_input())
+        except ActivationPending:
+            emit("activation_pending")
+            return
     emit("active", node=professional.identity(result["node_info"]["node_id"]))
 
 
@@ -213,8 +217,7 @@ def main(argv=None):
             from professional_group import collect_group
 
             catalog = nodes.registry_path(desktop=True)
-            run(collect_group(catalog, args.controller, args.ticket_output, emit))
-            return 0
+            return 0 if run(collect_group(catalog, args.controller, args.ticket_output, emit)) else 1
         if args.action == "serve-ticket":
             serve_ticket(args.initiator)
             return 0

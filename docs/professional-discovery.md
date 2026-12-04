@@ -91,6 +91,34 @@ parziale, il risultato riporta quanti controller hanno ricevuto l’offerta.
 Il file di gruppo contiene i codici temporanei degli originali e richiede
 lo stesso trattamento riservato.
 
+### Raccolta dei ticket dalle origini autorizzate
+
+Ogni proprietario può abilitare sul proprio controller la raccolta da
+un UUID Core già associato. Questa configurazione si fa una volta per
+origine, con l’indirizzo locale raggiungibile dal nuovo ricevente.
+
+```sh
+vincula-core professional configure-ticket-provider --initiator UUID_ORIGINE --bind IP_LOCALE
+```
+
+Dall’origine abilitata, la raccolta apre le sessioni sui due controller
+selezionati e crea direttamente il ticket di gruppo.
+
+```sh
+vincula-core professional collect-tickets --controller UUID_A --controller UUID_B --ticket-output gruppo.json
+```
+
+Il pacchetto Windows espone gli stessi comandi attraverso
+`python -I -B agent/professional_desktop.py`. I controller devono avere
+una rotta Core già associata con l’origine e un profilo Discovery
+funzionante. Ogni richiesta verifica lo stato Core, la chiave SSH
+associata e la configurazione del proprietario. Il ricevente conferma
+gli UUID del gruppo una sola volta attraverso **Associa questo PC**.
+Le sessioni restano aperte fino agli esiti e il file temporaneo viene
+rimosso alla chiusura. I codici vengono trasmessi sul canale SSH e nel
+file privato. Gli aggiornamenti di stato riportano solamente conteggio,
+scadenza e identificativi.
+
 Per un nuovo profilo Windows, Core assegna i permessi al SID dell’account.
 Il launcher può quindi usare i dati dell’associazione anche quando
 l’installazione avviene con un token elevato e l’attività gira con

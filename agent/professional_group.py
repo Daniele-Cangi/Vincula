@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from time import monotonic
 
 import jobs
 import node_ssh
@@ -59,16 +60,19 @@ async def _close(process):
 async def _ticket(node_id, process):
     line = await asyncio.wait_for(process.stdout.readline(), 35)
     result = handoff.decode(line)
-    professional.require(result.get("state") == "ticket" and result.get("origin") == node_id,
-                         "Il controller autorizzato non ha restituito un ticket valido.")
+    professional.require(isinstance(result, dict) and result.get("state") == "ticket"
+                         and result.get("origin") == node_id,
+                         f"Il controller {node_id} non ha restituito un ticket valido.")
     return handoff.validate_ticket(result["ticket"])
 
 
 async def _outcome(process):
     try:
         result = handoff.decode(await asyncio.wait_for(process.stdout.readline(), handoff.SESSION_SECONDS + 45))
-        if result.get("state") == "active":
+        if isinstance(result, dict) and result.get("state") == "active":
             return {"status": "active", "node_id": professional.identity(result["node"])}
+        if isinstance(result, dict) and result.get("state") == "activation_pending":
+            return {"status": "activation_pending"}
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         pass
     return {"status": "unconfirmed"}
@@ -84,17 +88,21 @@ async def collect_group(catalog, controllers, output, notify):
     output = Path(output).absolute()
     processes = {}
     identity = None
+    started = monotonic()
     try:
         for node_id in identifiers:
             processes[node_id] = await _start(registry.get(node_id), registry.local_id)
         tickets = await asyncio.gather(*(_ticket(node_id, process) for node_id, process in processes.items()))
+        remaining = max(0, int(handoff.SESSION_SECONDS - (monotonic() - started)))
+        professional.require(remaining > 0, "I ticket sono scaduti durante la raccolta.")
         identity = handoff.publish_group(tickets, output)
-        notify("ticket", controllers=len(tickets), expires_in=handoff.SESSION_SECONDS)
+        notify("ticket", controllers=len(tickets), expires_in=remaining)
         results = await asyncio.gather(*(_outcome(process) for process in processes.values()))
         outcomes = [dict(result, controller_id=node_id) for node_id, result in zip(processes, results)]
         active = {result["node_id"] for result in results if result["status"] == "active"}
         professional.require(len(active) <= 1, "I controller hanno pubblicato nodi Core diversi.")
         notify("group-results", controllers=outcomes)
+        return all(result["status"] == "active" for result in results)
     finally:
         try:
             if identity is not None:
