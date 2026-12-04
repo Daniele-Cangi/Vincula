@@ -160,6 +160,16 @@ indisponibile, il canale di stop ha arrestato il componente e confermato
 lo stato finale. Il collaudo ha usato un componente sintetico e si è
 fermato al controllo della sessione.
 
+Il collaudo Ubuntu del 4 dicembre 2026 ha usato il pacchetto del commit
+`fd8c567`, OpenSSH e il binario Deskflow gestito con manifest verificato.
+Il ricevente aveva un solo UUID nel catalogo Core, il proprio. Ha
+generato l’identità TLS di sessione, configurato il client con l’indirizzo
+sorgente SSH, preparato il gruppo e completato lo stop sul supervisore.
+Il catalogo Core è rimasto identico e il ricevente ha continuato a usare
+quel catalogo anche per il desktop. La prova in loopback copre il
+provisioning e il controllo del client. Lo scambio di input e appunti
+richiede il collaudo con il principale Windows e i client reali.
+
 ### Revoca dall’origine Core
 
 Per una nuova associazione Professional, il Core registra la coppia di UUID
