@@ -3,14 +3,12 @@
 
 """JSON bridge from the desktop application to the local Vincula node runtime."""
 
-from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
-from uuid import UUID
 
 
 CORE_LAUNCHER = Path("/usr/bin/vincula-core")
@@ -121,22 +119,22 @@ def read_public_text(path, limit, *, host_key=False):
 
 
 def professional_ticket(path):
-    """Read the exact ticket for approval and expose only its public identity."""
+    """Keep the approved bytes and get the public identities from Core."""
     try:
         ticket = _read_document(path, 32768)
     except OSError:
         raise CatalogError("Impossibile leggere il file del ticket.") from None
     try:
-        document = json.loads(ticket)
-        controller, host = document["controller_id"], document["host"]
-        if not isinstance(controller, str) or str(UUID(controller)) != controller or not isinstance(host, str):
-            raise ValueError("Invalid controller identity")
-        address = ip_address(host)
-        if str(address) != host or "%" in host or address.is_unspecified or address.is_multicast:
-            raise ValueError("Invalid controller address")
-    except (ValueError, KeyError, TypeError, RecursionError):
-        raise CatalogError("Il ticket non contiene un’identità controller valida.") from None
-    return ticket, controller, host
+        result = subprocess.run([str(CORE_LAUNCHER), "professional", "join-preview"], input=ticket,
+                                capture_output=True, timeout=15, check=True)
+        document = json.loads(result.stdout)
+        controllers = document["controllers"]
+        if document["state"] != "preview" or not controllers:
+            raise ValueError
+        identities = [f'{controller["host"]} · {controller["controller_id"]}' for controller in controllers]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        raise CatalogError("Core non ha potuto verificare le identità nel ticket.") from None
+    return ticket, identities
 
 
 def join_professional(ticket):
@@ -147,14 +145,19 @@ def join_professional(ticket):
         raise CatalogError("Tempo scaduto. Verifica lo stato sul controller prima di riprovare.") from None
     except OSError:
         raise CatalogError("Impossibile avviare Vincula Core. Verifica l’installazione locale.") from None
-    if result.returncode:
-        raise CatalogError("Associazione non confermata. Verifica che il Core Full sia attivo, "
-                           "che Discovery sia installato e che il ticket sia ancora valido.")
     try:
         reply = json.loads(result.stdout)
     except ValueError:
-        raise CatalogError("Il Core non ha restituito un esito valido per l’associazione.") from None
+        reply = {}
+    if isinstance(reply, dict) and reply.get("status") == "group_offer_results":
+        submitted, controllers = reply.get("submitted"), reply.get("controllers")
+        if type(submitted) is int and isinstance(controllers, list) and 0 <= submitted <= len(controllers):
+            return f"{submitted} di {len(controllers)} controller hanno ricevuto i dati."
+    if result.returncode:
+        raise CatalogError("Associazione non confermata. Verifica il worker Full, Discovery e il listener OpenSSH.")
     if not isinstance(reply, dict) or reply.get("ok") is not True or reply.get("status") != "offer_submitted":
         raise CatalogError("Il Core non ha confermato l’invio dei dati al controller.")
-    presence = reply.get("discovery_presence")
-    return presence if presence in ("registered", "starting") else None
+    return {
+        "registered": "Il controller ha ricevuto i dati. Discovery sta pubblicando la presenza.",
+        "starting": "Il controller ha ricevuto i dati. Discovery si sta avviando.",
+    }.get(reply.get("discovery_presence"), "Il controller ha ricevuto i dati. La presenza Discovery resta da verificare.")

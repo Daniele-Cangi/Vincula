@@ -82,6 +82,16 @@ class CoreHandoffTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "rejected"):
                 handoff.request(ticket, "/offer", self.discovery.node, receiver_offer=self.receiver)
 
+    def test_group_ticket_lists_all_valid_controllers_before_association(self):
+        other = DiscoveryFixture()
+        with self.listen() as (first, _), self.listen(other) as (second, _):
+            envelope = {"format": handoff.GROUP_FORMAT, "version": 1, "tickets": [first, second]}
+            self.assertEqual(handoff.join_tickets(envelope), [first, second])
+            with self.assertRaisesRegex(ValueError, "once"):
+                handoff.join_tickets({**envelope, "tickets": [first, first]})
+            with self.assertRaisesRegex(ValueError, "D9 identity"):
+                handoff.join_tickets({**envelope, "tickets": [first, {**second, "d9": first["d9"]}]})
+
     def test_offer_is_acknowledged_only_after_its_activation_record_is_saved(self):
         saved = []
 

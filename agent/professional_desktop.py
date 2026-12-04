@@ -110,6 +110,10 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("options")
     commands.add_parser("join")
+    commands.add_parser("join-preview")
+    bundle = commands.add_parser("pack-tickets")
+    bundle.add_argument("--output", type=Path, required=True)
+    bundle.add_argument("tickets", type=Path, nargs="+")
     revoke = commands.add_parser("revoke")
     revoke.add_argument("--node", required=True)
     pair = commands.add_parser("pair")
@@ -122,6 +126,17 @@ def main(argv=None):
 
         return receive(["join", "--installed"])
     try:
+        if args.action in {"join-preview", "pack-tickets"}:
+            from professional_handoff import MAX_BODY, decode, join_tickets, pack_tickets
+
+            if args.action == "pack-tickets":
+                pack_tickets(args.tickets, args.output)
+                emit("packed", controllers=len(args.tickets))
+            else:
+                tickets = join_tickets(decode(sys.stdin.buffer.read(MAX_BODY + 1)))
+                emit("preview", controllers=[{key: ticket[key] for key in ("controller_id", "host")}
+                                             for ticket in tickets])
+            return 0
         if args.action == "revoke":
             from professional_revocation import revoke_route
 

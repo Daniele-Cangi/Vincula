@@ -873,15 +873,15 @@ internal static class NodeCatalog
         };
     }
 
-    internal static async Task<string> JoinProfessional(string ticket)
+    private static async Task<Dictionary<string, object>> TicketReply(string action, string ticket, int timeout)
     {
-        using (var child = Process.Start(ProfessionalCommand("join")))
+        using (var child = Process.Start(ProfessionalCommand(action)))
         {
             Task<string> stdout = child.StandardOutput.ReadToEndAsync();
             Task<string> stderr = child.StandardError.ReadToEndAsync();
             await child.StandardInput.WriteAsync(ticket);
             child.StandardInput.Close();
-            bool done = await Task.Run(() => child.WaitForExit(240000));
+            bool done = await Task.Run(() => child.WaitForExit(timeout));
             if (!done)
             {
                 child.Kill();
@@ -890,15 +890,46 @@ internal static class NodeCatalog
             }
             await stderr;
             string reply = await stdout;
-            if (child.ExitCode != 0)
-                throw new IOException("Associazione non confermata. Verifica il worker Full, Discovery e il listener OpenSSH.");
-            var result = Map(new JavaScriptSerializer().DeserializeObject(reply));
-            object ok;
-            if (!result.TryGetValue("ok", out ok) || !(ok is bool) || !(bool)ok
-                || Text(result, "status") != "offer_submitted")
-                throw new IOException("Il Core non ha confermato l’invio dei dati al controller.");
-            return Text(result, "discovery_presence");
+            var result = String.IsNullOrWhiteSpace(reply) ? new Dictionary<string, object>()
+                : Map(new JavaScriptSerializer().DeserializeObject(reply));
+            if (child.ExitCode != 0 && Text(result, "status") != "group_offer_results")
+                throw new IOException(action == "join-preview" ? "Core non ha potuto verificare le identità nel ticket."
+                    : "Associazione non confermata. Verifica il worker Full, Discovery e il listener OpenSSH.");
+            return result;
         }
+    }
+
+    internal static async Task<string> PreviewProfessional(string ticket)
+    {
+        var result = await TicketReply("join-preview", ticket, 15000);
+        object controllers;
+        if (Text(result, "state") != "preview" || !result.TryGetValue("controllers", out controllers)
+            || !(controllers is object[]) || ((object[])controllers).Length == 0)
+            throw new IOException("Il ticket non contiene identità controller valide.");
+        return String.Join("\r\n", ((object[])controllers).Select(value => {
+            var controller = Map(value);
+            return Text(controller, "host") + " · " + Text(controller, "controller_id");
+        }));
+    }
+
+    internal static async Task<string> JoinProfessional(string ticket)
+    {
+        var result = await TicketReply("join", ticket, 240000);
+        object controllers, submitted;
+        if (Text(result, "status") == "group_offer_results"
+            && result.TryGetValue("controllers", out controllers) && controllers is object[]
+            && result.TryGetValue("submitted", out submitted) && submitted is int
+            && (int)submitted >= 0 && (int)submitted <= ((object[])controllers).Length)
+            return submitted + " di " + ((object[])controllers).Length + " controller hanno ricevuto i dati.";
+        object ok;
+        if (!result.TryGetValue("ok", out ok) || !(ok is bool) || !(bool)ok
+            || Text(result, "status") != "offer_submitted")
+            throw new IOException("Il Core non ha confermato l’invio dei dati al controller.");
+        string presence = Text(result, "discovery_presence");
+        return "Il controller ha ricevuto i dati. " +
+            (presence == "registered" ? "Discovery sta pubblicando la presenza."
+            : presence == "starting" ? "Discovery si sta avviando."
+            : "La presenza Discovery resta da verificare.");
     }
 
     internal static Dictionary<string, object> Request(Dictionary<string, object> request)
@@ -3205,47 +3236,32 @@ internal sealed class DockWindow : Form
         {
             if (saving)
                 return;
-            string ticket;
+            string fileName;
             using (var dialog = new OpenFileDialog { Title = "Seleziona il ticket del controller",
                 Filter = "Ticket Vincula (*.json)|*.json", CheckFileExists = true })
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK)
                     return;
-                try
-                {
-                    ticket = NodeCatalog.ReadPublicText(dialog.FileName, 32768);
-                    var fields = NodeCatalog.Map(new JavaScriptSerializer().DeserializeObject(ticket));
-                    string controller = NodeCatalog.Text(fields, "controller_id");
-                    string address = NodeCatalog.Text(fields, "host");
-                    Guid id;
-                    System.Net.IPAddress ip;
-                    if (!Guid.TryParseExact(controller, "D", out id) || controller != id.ToString()
-                        || !System.Net.IPAddress.TryParse(address, out ip) || address != ip.ToString() || address.Contains("%"))
-                        throw new IOException("Il ticket non contiene un’identità controller valida.");
-                    string summary = "Controller " + address + "\r\nUUID " + controller
-                        + "\r\n\r\nIl controller potrà eseguire programmi con i permessi di questo account.";
-                    if (MessageBox.Show(this, summary, "Associa con accesso Full", MessageBoxButtons.OKCancel,
-                        MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
-                        return;
-                }
-                catch (Exception error)
-                {
-                    message.Text = error is ArgumentException ? "Il file del ticket non è valido." : error.Message;
-                    return;
-                }
+                fileName = dialog.FileName;
             }
             saving = true;
             form.Enabled = save.Enabled = false;
-            message.Text = "Associazione Professional in corso…";
             try
             {
-                string presence = await NodeCatalog.JoinProfessional(ticket);
-                message.Text = "Il controller ha ricevuto i dati. " +
-                    (presence == "registered" ? "Discovery sta pubblicando la presenza."
-                    : presence == "starting" ? "Discovery si sta avviando."
-                    : "La presenza Discovery resta da verificare.");
+                string ticket = NodeCatalog.ReadPublicText(fileName, 32768);
+                string controllers = await NodeCatalog.PreviewProfessional(ticket);
+                string summary = controllers +
+                    "\r\n\r\nI controller elencati potranno eseguire programmi con i permessi di questo account.";
+                if (MessageBox.Show(this, summary, "Associa con accesso Full", MessageBoxButtons.OKCancel,
+                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
+                    return;
+                message.Text = "Associazione Professional in corso…";
+                message.Text = await NodeCatalog.JoinProfessional(ticket);
             }
-            catch (Exception error) { message.Text = error.Message; }
+            catch (Exception error)
+            {
+                message.Text = error is ArgumentException ? "Il file del ticket non è valido." : error.Message;
+            }
             finally
             {
                 saving = false;

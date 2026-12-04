@@ -261,8 +261,6 @@ def require_installed_worker(installed):
 
 def join(args, catalog, endpoints, host_key, *, use_controller_profile=False):
     """Apply the local owner's Core invitation and offer the prepared receiver."""
-    from ipaddress import ip_address
-    import professional
     import professional_handoff as handoff
 
     installed = installed_receiver(catalog) if args.installed else None
@@ -273,7 +271,38 @@ def join(args, catalog, endpoints, host_key, *, use_controller_profile=False):
         release = Path(args.release_dir).resolve()
         require((release / "agent").resolve() == Path(__file__).resolve().parent,
                 "Run receiver join from the approved Core release.")
-    ticket = handoff.validate_ticket(handoff.decode(sys.stdin.buffer.read(handoff.MAX_BODY + 1)))
+    tickets = handoff.join_tickets(handoff.decode(sys.stdin.buffer.read(handoff.MAX_BODY + 1)))
+    if len(tickets) == 1:
+        return _join_ticket(args, catalog, endpoints, host_key, installed, release, tickets[0],
+                            use_controller_profile=use_controller_profile)
+    require(installed and use_controller_profile and installed.discovery_node_id is None,
+            "Use the installed Full Core worker and its per-controller profiles for a group ticket.")
+    accepted, outcomes = [], []
+    for ticket in tickets:
+        try:
+            _join_ticket(args, catalog, endpoints, host_key, installed, release, ticket,
+                         use_controller_profile=True, accepted=accepted)
+        except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, subprocess.SubprocessError):
+            outcome = {"status": "unconfirmed"}
+        else:
+            outcome = accepted[-1][0]
+        outcome["controller_id"] = ticket["controller_id"]
+        outcomes.append(outcome)
+    # Give all controllers their offers before waiting on any presence launcher.
+    for result, python, state, loopback in accepted:
+        result["discovery_presence"] = handoff.start_presence(python, state, loopback=loopback)
+    complete = len(accepted) == len(tickets)
+    print(json.dumps({"ok": complete, "status": "group_offer_results",
+                      "submitted": len(accepted), "controllers": outcomes}), flush=True)
+    return 0 if complete else 1
+
+
+def _join_ticket(args, catalog, endpoints, host_key, installed, release, ticket, *,
+                 use_controller_profile, accepted=None):
+    from ipaddress import ip_address
+    import professional
+    import professional_handoff as handoff
+
     discovery_python = Path(args.discovery_python).absolute()
     state = Path(args.discovery_state).resolve()
     if installed and use_controller_profile and installed.discovery_node_id is None:
@@ -330,9 +359,13 @@ def join(args, catalog, endpoints, host_key, *, use_controller_profile=False):
         require(refreshed.returncode == 0, "Discovery did not refresh the associated receiver.")
         require(handoff.request(ticket, "/offer", node_id, receiver_offer=receiver) == {"accepted": True},
                 "The controller did not accept the receiver offer.")
+        result = {"ok": True, "status": "offer_submitted", "discovery_node_id": node_id,
+                  "receiver_offer": receiver}
+        if accepted is not None:
+            accepted.append((result, discovery_python, state, loopback))
+            return 0
         presence = handoff.start_presence(discovery_python, state, loopback=loopback) if installed else "not_requested"
-        print(json.dumps({"ok": True, "status": "offer_submitted", "discovery_node_id": node_id,
-                          "discovery_presence": presence, "receiver_offer": receiver}), flush=True)
+        print(json.dumps({**result, "discovery_presence": presence}), flush=True)
         return worker.wait() if worker is not None else 0
     finally:
         try:

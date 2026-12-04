@@ -73,6 +73,24 @@ indipendente. Un percorso indicato esplicitamente con `--discovery-state`
 e un’identità Discovery fissata nell’intento di installazione continuano
 a usare il profilo selezionato.
 
+Per confermare più origini insieme, apri una sessione su ciascun controller
+e riunisci i ticket ancora validi in un file privato.
+
+```sh
+vincula-core professional pack-tickets --output gruppo.json controller-a.json controller-b.json
+```
+
+Il pacchetto Windows espone lo stesso comando tramite
+`python -I -B agent/professional_desktop.py pack-tickets`. Seleziona
+`gruppo.json` da **Associa questo PC** e verifica gli indirizzi e gli UUID
+mostrati prima di confermare una volta l’accesso Full. Da un ricevente
+Linux headless puoi presentare il file già approvato a
+`vincula-core join < gruppo.json`. Core invia un’offerta separata a ogni
+origine, poi avvia la pubblicazione della presenza. In caso di esito
+parziale, il risultato riporta quanti controller hanno ricevuto l’offerta.
+Il file di gruppo contiene i codici temporanei degli originali e richiede
+lo stesso trattamento riservato.
+
 Per un nuovo profilo Windows, Core assegna i permessi al SID dell’account.
 Il launcher può quindi usare i dati dell’associazione anche quando
 l’installazione avviene con un token elevato e l’attività gira con

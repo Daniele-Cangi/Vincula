@@ -538,9 +538,10 @@ class NodeEditor(Gtk.Window):
             message = "Seleziona il ticket consegnato dal controller."
             if selected:
                 try:
-                    ticket, controller, address = node_catalog.professional_ticket(selected)
-                    message = (f"Controller {address}\nUUID {controller}\n"
-                               "Con accesso Full, il controller può eseguire programmi con i permessi di questo account.")
+                    ticket, controllers = node_catalog.professional_ticket(selected)
+                    message = ("\n".join(controllers) + "\n\n"
+                               "Con accesso Full, i controller elencati possono eseguire programmi "
+                               "con i permessi di questo account.")
                 except node_catalog.CatalogError as error:
                     message = str(error)
             details.set_text(message)
@@ -562,11 +563,7 @@ class NodeEditor(Gtk.Window):
 
         def work():
             try:
-                presence = node_catalog.join_professional(approved)
-                message = {
-                    "registered": "Il controller ha ricevuto i dati. Discovery sta pubblicando la presenza.",
-                    "starting": "Il controller ha ricevuto i dati. Discovery si sta avviando.",
-                }.get(presence, "Il controller ha ricevuto i dati. La presenza Discovery resta da verificare.")
+                message = node_catalog.join_professional(approved)
             except node_catalog.CatalogError as error:
                 message = str(error)
             GLib.idle_add(finish, message)

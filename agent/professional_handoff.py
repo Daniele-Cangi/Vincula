@@ -40,6 +40,8 @@ from professional import require
 VERSION = 1
 MAX_BODY = 32768
 SESSION_SECONDS = 180
+GROUP_FORMAT = "vincula-core-group-ticket"
+MAX_GROUP_CONTROLLERS = 16
 
 
 class PairingCancelled(Exception):
@@ -93,6 +95,46 @@ def validate_ticket(value):
         raise ValueError("The Core handoff certificate has no IP identity.") from None
     require(addresses.get_values_for_type(x509.IPAddress) == [address], "The certificate belongs to another IP.")
     return dict(value)
+
+
+def join_tickets(value):
+    """Validate all the tickets named by one owner consent before setup."""
+    if not isinstance(value, dict) or value.get("format") != GROUP_FORMAT:
+        return [validate_ticket(value)]
+    fields(value, {"format", "version", "tickets"})
+    require(type(value["version"]) is int and value["version"] == VERSION, "Unsupported Core group ticket version.")
+    tickets = value["tickets"]
+    require(type(tickets) is list and 2 <= len(tickets) <= MAX_GROUP_CONTROLLERS,
+            "Select at least two distinct Core controllers and at most sixteen.")
+    verified = [validate_ticket(ticket) for ticket in tickets]
+    require(len({ticket["controller_id"] for ticket in verified}) == len(verified)
+            and len({ticket["session_id"] for ticket in verified}) == len(verified),
+            "A Core group ticket must list each controller and pairing session once.")
+    return verified
+
+
+def pack_tickets(paths, destination):
+    """Publish a bounded owner-private bundle of already issued tickets."""
+    require(2 <= len(paths) <= MAX_GROUP_CONTROLLERS, "Select at least two Core tickets and at most sixteen.")
+    documents = []
+    for path in paths:
+        with transfer_storage._open(path, private=True) as stream:
+            documents.append(decode(stream.read(MAX_BODY + 1)))
+    group = {"format": GROUP_FORMAT, "version": VERSION, "tickets": documents}
+    join_tickets(group)
+    raw = json.dumps(group, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    require(len(raw) <= MAX_BODY, "The Core group ticket exceeds its bound.")
+    destination = Path(destination).absolute()
+    transfer_storage._directory(destination.parent)
+    stage = destination.with_name(".group-ticket-" + uuid4().hex)
+    try:
+        with transfer_storage._open(stage, create=True, write=True, private=True) as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        transfer_storage.publish_new(stage, destination)
+    finally:
+        stage.unlink(missing_ok=True)
 
 
 def tls_context(address, folder):
