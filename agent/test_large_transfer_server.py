@@ -5,6 +5,7 @@ import asyncio
 from collections import OrderedDict
 from copy import deepcopy
 from hashlib import sha256
+import sys
 from threading import RLock
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -200,6 +201,58 @@ class LargeTransferServerTests(unittest.TestCase):
         self.network.ask_bind = True
         self.assertEqual(self.advance(8).state, "awaiting_approval")
         self.assertEqual(self.network.operations("block-read"), [])
+
+    def test_execution_preparation_checks_large_input_binding_digest_and_publication(self):
+        destination = self.manifest["request"]["destination"]
+        node = destination["node_id"]
+        submission = server.ExecutionSubmission(plan_id=uuid4(), authority_node_id=self.network.authority,
+            expected_destination_states={node: self.network.destination_state}, tasks=[{"candidates": [{
+                "node_id": node, "process": {"argv": [sys.executable, "-c", "pass"],
+                "resources": {"cpu_millis": 1, "memory_bytes": 1}}}]}])
+        item = server.LargeExecutionInput(transfer_id=self.network.transfer_id,
+            authority_node_id=self.network.authority, destination=destination,
+            expected_sha256=self.network.header["sha256"])
+
+        def prepare(input_file):
+            return asyncio.run(server.prepare_execution_inputs(submission, large_files=[input_file]))
+
+        with patch.object(server, "check_execution_input_destinations", new_callable=AsyncMock) as preflight:
+            wrongly_addressed = item.model_copy(update={"destination": item.destination.model_copy(
+                update={"path": "different.bin"})})
+            with self.assertRaisesRegex(server.ToolError, "destination or its persistent state"):
+                prepare(wrongly_addressed)
+            preflight.assert_not_called()
+            self.assertEqual(self.network.calls, [])
+            with self.assertRaisesRegex(server.ToolError, "requested SHA-256"):
+                prepare(item.model_copy(update={"expected_sha256": "0" * 64}))
+            self.assertEqual(self.network.operations("reserve"), [])
+            self.assertEqual(self.network.operations("bind"), [])
+            self.assertEqual(self.network.operations("block-write"), [])
+
+            self.network.destination.update(state="content_pending", approval_stage="content")
+            waiting = prepare(item)
+            self.assertIsNone(waiting.submission)
+            self.assertEqual(waiting.large_transfers[0].state, "awaiting_approval")
+            self.assertEqual(self.network.operations("block-write"), [])
+            self.network.destination.update(state="receiving", approval_stage=None)
+            incoming = prepare(item)
+            self.assertIsNone(incoming.submission)
+            self.assertEqual(incoming.large_transfers[0].blocks_checked_this_call, 1)
+            self.assertEqual(incoming.large_transfers[0].bytes_copied_this_call, plans.BLOCK_SIZE)
+
+            self.network.destination.update(state="stopped")
+            stopped = prepare(item)
+            self.assertIsNone(stopped.submission)
+            self.assertEqual(stopped.large_transfers[0].state, "stopped")
+            self.assertEqual(len(self.network.operations("block-write")), 1)
+
+            self.network.destination.update(state="published", receipt={
+                **self.network.header, "import_id": self.network.destination["id"], "published": True})
+            self.network.offline.add("source")
+            recovered = prepare(item)
+            self.assertEqual(recovered.large_transfers[0].state, "completed")
+            self.assertEqual(recovered.submission, submission)
+            self.assertEqual(len(self.network.operations("block-write")), 1)
 
     def test_final_block_queues_publication_once_and_reports_none_receipt_as_in_progress(self):
         self.network.valid.update(range(len(self.network.blocks)))

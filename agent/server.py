@@ -1479,8 +1479,34 @@ class ExecutionInput(BaseModel):
     expected_sha256: FileDigest
 
 
+class LargeExecutionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    transfer_id: UUID
+    authority_node_id: NodeId
+    destination: FileEndpoint
+    expected_sha256: FileDigest
+
+
+class LargeTransferReport(BaseModel):
+    transfer_id: UUID
+    authority_node_id: NodeId
+    manifest_sha256: str
+    manifest: dict[str, JsonValue]
+    state: str
+    source: dict[str, JsonValue] | None = None
+    destination: dict[str, JsonValue] | None = None
+    errors: dict[str, str] = Field(default_factory=dict)
+    bytes_copied_this_call: int = 0
+    blocks_checked_this_call: int = 0
+    coordinator_next_block: int | None = None
+    publication_may_exist: bool = False
+    stop_semantics: str = ("Endpoint epoch fencing; in-flight network delivery is not certified stopped. "
+                           "Publication authorized before Stop may complete; an absent receipt does not prove an absent final file.")
+
+
 class ExecutionInputPreparation(BaseModel):
     transfers: list[TransferReceipt]
+    large_transfers: list[LargeTransferReport] = Field(default_factory=list)
     submission: ExecutionSubmission | None
 
 
@@ -1492,12 +1518,17 @@ async def check_execution_input_destinations(expected):
 
 @mcp.tool()
 async def prepare_execution_inputs(submission: ExecutionSubmission,
-        files: Annotated[list[ExecutionInput], Field(min_length=1, max_length=4)]) -> ExecutionInputPreparation:
-    """Prepare ordinary files for the exact candidates selected in preview_execution_plan.
-    Pass its submission and ordered files with their expected SHA-256. Reuse both unchanged for retries.
+        files: Annotated[list[ExecutionInput], Field(max_length=4)] | None = None,
+        large_files: Annotated[list[LargeExecutionInput], Field(max_length=4)] | None = None) -> ExecutionInputPreparation:
+    """Prepare files for the exact candidates selected in preview_execution_plan.
+    Pass its submission and up to four files total with their expected SHA-256. Reuse these unchanged on retry.
+    For large files, reference handles from start_large_transfer. Each call checks up to one block per handle.
     Ask may leave transfers pending owner approval. Submit the returned submission once it is present.
-    Approved copies can remain if another transfer waits or fails. This operation never launches jobs.
+    Approved copies can remain if another transfer waits or fails. This operation never submits the execution plan.
     """
+    files, large_files = files or [], large_files or []
+    if not 1 <= len(files) + len(large_files) <= 4:
+        raise ToolError("Provide between one and four input files in total.")
     authority = registered_node(submission.authority_node_id).node_id
     request = canonical_execution_request({"tasks": [task.model_dump() for task in submission.tasks]})
     choices = [task["candidates"] for task in request["tasks"]]
@@ -1505,26 +1536,44 @@ async def prepare_execution_inputs(submission: ExecutionSubmission,
     if any(len(candidates) != 1 for candidates in choices) or expected.keys() != {
             candidates[0]["node_id"] for candidates in choices}:
         raise ToolError("Use the exact candidates and destination states from the execution preview.")
-    inputs, destinations = [], set()
-    for item in files:
-        source = registered_node(item.source.node_id)
-        destination = registered_node(item.destination.node_id)
-        key = (destination.node_id, item.destination.root, item.destination.path)
-        if destination.node_id not in expected or destination.node_id == source.node_id or key in destinations:
-            raise ToolError("Each input needs a distinct destination file on a selected peer.")
+    destinations = set()
+
+    def checked_destination(endpoint):
+        destination = registered_node(endpoint.node_id).node_id
+        key = (destination, endpoint.root, endpoint.path)
+        if destination not in expected or key in destinations:
+            raise ToolError("Each input needs a distinct destination file on a selected node.")
         destinations.add(key)
-        inputs.append((item.source.model_copy(update={"node_id": source.node_id}),
-                       item.destination.model_copy(update={"node_id": destination.node_id}), item.expected_sha256))
+        return endpoint.model_copy(update={"node_id": destination})
+
+    inputs = []
+    for item in files:
+        source = registered_node(item.source.node_id).node_id
+        destination = checked_destination(item.destination)
+        if destination.node_id == source:
+            raise ToolError("Choose different source and destination nodes for a file copy.")
+        inputs.append((item.source.model_copy(update={"node_id": source}), destination, item.expected_sha256))
+    large_inputs = []
+    for item in large_files:
+        destination = checked_destination(item.destination)
+        manifest = await known_large(item.transfer_id, item.authority_node_id)
+        if (manifest["request"]["destination"] != destination.model_dump()
+                or manifest["plan"]["destination_state_id"] != str(expected[destination.node_id])):
+            raise ToolError("The large-file destination or its persistent state differs from the execution preview.")
+        large_inputs.append((manifest, item.expected_sha256))
 
     await check_execution_input_destinations(expected)
     receipts = []
     for index, (source, destination, digest) in enumerate(inputs):
         transfer_id = uuid5(submission.plan_id, f"execution-input:{authority}:{index}")
         receipts.append(await asyncio.to_thread(transfer_with_lock, transfer_id, source, destination, digest))
-    if any(receipt.destination is None or receipt.destination.state != "completed" for receipt in receipts):
-        return ExecutionInputPreparation(transfers=receipts, submission=None)
-    await check_execution_input_destinations(expected)
-    return ExecutionInputPreparation(transfers=receipts, submission=submission)
+    large_receipts = [await _advance_large(manifest, 1, expected_sha256=digest) for manifest, digest in large_inputs]
+    ready = (all(receipt.destination is not None and receipt.destination.state == "completed" for receipt in receipts)
+             and all(receipt.state == "completed" for receipt in large_receipts))
+    if ready:
+        await check_execution_input_destinations(expected)
+    return ExecutionInputPreparation(transfers=receipts, large_transfers=large_receipts,
+                                     submission=submission if ready else None)
 
 
 class CapabilityParameter(BaseModel):
@@ -1660,23 +1709,6 @@ async def get_capability_run(run_id: UUID) -> CapabilityReport:
 
 class LargeFileEndpoint(FileEndpoint):
     model_config = ConfigDict(extra="forbid")
-
-
-class LargeTransferReport(BaseModel):
-    transfer_id: UUID
-    authority_node_id: NodeId
-    manifest_sha256: str
-    manifest: dict[str, JsonValue]
-    state: str
-    source: dict[str, JsonValue] | None = None
-    destination: dict[str, JsonValue] | None = None
-    errors: dict[str, str] = Field(default_factory=dict)
-    bytes_copied_this_call: int = 0
-    blocks_checked_this_call: int = 0
-    coordinator_next_block: int | None = None
-    publication_may_exist: bool = False
-    stop_semantics: str = ("Endpoint epoch fencing; in-flight network delivery is not certified stopped. "
-                           "Publication authorized before Stop may complete; an absent receipt does not prove an absent final file.")
 
 
 # A cursor is only a performance hint for this MCP process, never evidence of
@@ -1966,10 +1998,18 @@ async def start_large_transfer(transfer_id: UUID, authority_node_id: NodeId, sou
         raise ToolError(str(error)) from None
 
 
-async def _advance_large(manifest, maximum):
+def check_large_input_digest(report, expected_sha256):
+    if expected_sha256 is not None and any(
+        endpoint and endpoint.get("header") and endpoint["header"]["sha256"] != expected_sha256
+        for endpoint in (report.source, report.destination)
+    ):
+        raise ToolError("Large-file content does not match the requested SHA-256.")
+
+
+async def _advance_large(manifest, maximum, *, expected_sha256=None):
     progress = {"copied": 0, "checked": 0, "cursor_key": None}
     try:
-        return await _advance_large_impl(manifest, maximum, progress)
+        report = await _advance_large_impl(manifest, maximum, progress, expected_sha256)
     except ToolError as error:
         # An owned publication can finish between our snapshot and a guarded
         # operation. Reconcile only this exact terminal refusal and only from
@@ -1982,11 +2022,13 @@ async def _advance_large(manifest, maximum):
         report.blocks_checked_this_call = progress["checked"]
         if progress["cursor_key"] is not None:
             report.coordinator_next_block = _large_cursors.get(progress["cursor_key"], 0)
-        return report
+    check_large_input_digest(report, expected_sha256)
+    return report
 
 
-async def _advance_large_impl(manifest, maximum, progress_state):
+async def _advance_large_impl(manifest, maximum, progress_state, expected_sha256):
     report = await large_report(manifest)
+    check_large_input_digest(report, expected_sha256)
     if report.state in {"completed", "publishing", "unavailable", "stopping", "stopped", "awaiting_approval"}:
         return report
     source, destination = report.source, report.destination

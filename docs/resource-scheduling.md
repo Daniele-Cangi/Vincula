@@ -180,18 +180,24 @@ ogni nodo scelto all’identità del suo stato persistente. Dopo aver
 preparato gli input e i programmi su quei nodi, passa tutta `submission`
 a `submit_execution_plan`.
 
-Per preparare le copie ordinarie in un solo passaggio usa
-`prepare_execution_inputs` con `submission` e fino a quattro file
-ordinati. Ogni file indica `source`, `destination` e `expected_sha256`.
-Gli estremi usano `node_id`, l’alias della cartella autorizzata `root`
-e il `path` relativo. Le destinazioni devono appartenere al piano.
-Vincula riusa gli identificativi delle copie al retry e restituisce
-`submission` quando tutte le destinazioni hanno pubblicato i file
-previsti. Ripeti la stessa richiesta se Ask lascia una copia in attesa.
-Le copie già approvate possono completarsi anche quando un altro file
-è ancora in attesa. `submit_execution_plan` rimane il passo di avvio.
-Per file oltre 64 MiB usa il [trasferimento per dataset grandi](large-file-transfers.md)
-prima di inviare il piano.
+Usa `prepare_execution_inputs` con `submission` e fino a quattro file
+in totale. Per le copie ordinarie, `files` contiene `source`,
+`destination` e `expected_sha256`. Gli estremi usano `node_id`,
+l’alias della cartella autorizzata `root` e il `path` relativo.
+Per i [dataset grandi](large-file-transfers.md), crea prima il
+trasferimento con `start_large_transfer` e passa in `large_files`
+il suo `transfer_id`, `authority_node_id`, `destination` e
+`expected_sha256`. Ogni chiamata può verificare un blocco da 4 MiB
+per trasferimento grande e copiarlo se manca. I checkpoint e le
+prenotazioni del trasferimento restano utilizzabili da un’altra origine.
+
+Le destinazioni devono appartenere al piano. Vincula riusa gli
+identificativi delle copie al retry e restituisce `submission` quando
+tutte le destinazioni hanno pubblicato i file previsti. Ripeti la stessa
+richiesta se la preparazione è ancora in corso o Ask attende un consenso.
+Un trasferimento grande fermato richiede un `resume_large_transfer`
+esplicito. Le copie già approvate possono completarsi anche mentre un
+altro file è in attesa. `submit_execution_plan` rimane il passo di avvio.
 
 L’anteprima fa soltanto letture delle risorse. L’invio ricontrolla le
 risorse e, quando riceve `expected_destination_states`, verifica il
@@ -265,6 +271,15 @@ Su questi stessi due PC è stata verificata anche la preparazione con
 da Ubuntu a Kali, confermato il digest previsto e restituito l’invio
 pronto. Il processo su Kali ha letto quella copia e ha restituito
 il digest e il codice zero. Il profilo Full era già configurato.
+
+Su due worker Linux isolati collegati via OpenSSH è stato preparato
+un input di 67.108.883 byte. Una nuova sessione MCP ha recuperato
+il checkpoint di 8 MiB e ha respinto una richiesta con SHA-256 diverso.
+Dopo Stop, la richiesta di preparazione ha lasciato ferma la copia fino
+a `resume_large_transfer`. Il totale dei byte inviati è coinciso con
+la lunghezza del file. Solo dopo la pubblicazione, il processo sul
+destinatario ha calcolato lo SHA-256 atteso ed è uscito con codice zero.
+La pulizia ha liberato le prenotazioni di entrambi gli endpoint.
 
 ## Autorità, ripetizione e cambio di origine
 
