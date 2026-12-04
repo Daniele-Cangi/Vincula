@@ -209,6 +209,22 @@ attiva per la prova. I **4.194.325 byte** pubblicati hanno lo stesso
 SHA-256 del collaudo precedente. Una nuova sessione MCP ha confermato
 il run e la ricevuta finale.
 
+### Ripresa di un blocco senza risposta su Wi-Fi
+
+Con `9253003`, Kali aveva già salvato i primi **4.194.304 byte** del
+trasferimento, mentre nel registro di Ubuntu mancava la risposta
+alla scrittura. Il worker successivo ha verificato il blocco via
+OpenSSH e trasmesso soltanto i 21 byte del secondo blocco. Il
+registro del run `049e9d1e-4c42-47f8-b095-781b8fc17cc3` contiene una
+sola richiesta di scrittura per indice e un solo commit.
+
+Il file di **4.194.325 byte** pubblicato su Kali ha lo SHA-256 atteso.
+Sono passati **52,378 secondi** dalla preparazione alla riconciliazione,
+inclusi l'avvio dei due worker successori e la ripresa dopo la pulizia
+del sorgente. Le prenotazioni sono state liberate e una nuova
+sessione MCP ha riletto il run originale. La prova in cui il blocco
+era assente è stata verificata con worker Linux isolati.
+
 ## Qualificazione locale
 
 La [ricevuta del collaudo](collaudi/2026-11-28-core-copy-local.json) registra i
