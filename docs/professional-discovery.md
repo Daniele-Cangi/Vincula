@@ -44,10 +44,6 @@ Full. Il ricevente richiede il worker Full già avviato, il catalogo privato
 del suo account e i file del rilascio Core approvato. OpenSSH deve includere
 `Vincula-Jobs/core-authorized-keys` fra i file di chiavi autorizzate
 effettivi per il solo proprietario, conservando quelli già configurati.
-Su Windows questa configurazione appartiene ancora alla predisposizione
-amministrativa del listener. Con il profilo predefinito Windows, verifica
-anche la regola per gli account amministratori prima di aggiungere il
-percorso gestito. [Configurazione OpenSSH per Windows](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration#authorizedkeysfile)
 
 L’app Windows usa il catalogo selezionato e conserva nella configurazione
 privata una sola identità SSH Ed25519 per UUID locale. La crea al primo
@@ -61,6 +57,24 @@ Chiudere la finestra durante l’attesa rende inutilizzabile il ticket locale.
 Se il ricevente ha già inviato i dati, il controller porta a termine la
 verifica e mostra l’esito. I due profili Ask e Full restano selezionabili
 nei flussi generici di configurazione.
+
+### Predisposizione OpenSSH su Windows
+
+Da una PowerShell amministrativa, usa il pacchetto Core verificato in una
+directory controllata dagli amministratori, con Python installato per il
+sistema e `pywin32` disponibile. Il nome è l’account locale del worker.
+
+```powershell
+python.exe -I -B .\agent\windows_openssh_install.py plan --owner nomeutente
+python.exe -I -B .\agent\windows_openssh_install.py install --owner nomeutente
+```
+
+`plan` è facoltativo e verifica il risultato con il parser di Win32
+OpenSSH. `install` ripete i controlli, aggiunge il file gestito per
+quell’utente e conserva il backup e i permessi della configurazione.
+Gestisce anche la regola per gli amministratori quando l’estensione è
+compatibile con le regole esistenti. Il servizio OpenSSH di Windows legge
+il file aggiornato al successivo avvio. [Configurazione OpenSSH per Windows](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration#authorizedkeysfile)
 
 ## Collaudo isolato
 
@@ -86,3 +100,11 @@ accettato sia la chiave preesistente del collaudo sia quella Core. La chiave
 Core ha inoltrato il frame a un processo di prova e ha rifiutato un comando
 fuori protocollo. Il collaudo tra lo ZIP desktop e Debian usa un worker Core
 reale sul ricevente Linux isolato.
+
+`python -m unittest discover -s agent -p test_windows_openssh_install.py`
+usa sul Lenovo il parser OpenSSH nativo e copie temporanee della
+configurazione per verificare backup, ACL, ripetibilità e recupero dopo
+una modifica concorrente. Un listener temporaneo ha mantenuto accessibile
+la chiave precedente mentre l’installer aggiornava il file su disco. Dopo
+il riavvio del solo listener di prova, la chiave nuova ha eseguito il
+comando vincolato e la chiave precedente ha mantenuto il suo accesso.
