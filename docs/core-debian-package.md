@@ -53,7 +53,8 @@ modo `0755`, gli altri file `0644`. Non sono presenti cache Python, unità
 systemd o script `preinst`, `postinst`, `prerm` e `postrm`. Costruzione ed
 estrazione non avviano processi Core o modificano configurazioni OS.
 Il pacchetto dichiara `python3 (>= 3.10)` e `systemd`; il builder non installa
-queste dipendenze. Raccomanda `python3-venv` per il ruolo controller opzionale.
+queste dipendenze. Raccomanda `python3-venv` per il ruolo controller opzionale
+e `python3-cryptography` per l’associazione con ticket Core.
 
 ## Uso dopo l'installazione autorizzata del pacchetto
 
@@ -98,6 +99,29 @@ della configurazione precedente. La nuova configurazione viene letta al
 successivo avvio o ricaricamento del listener. L’associazione verifica poi
 la connessione reale. [Regole `Match` di OpenSSH](https://man.openbsd.org/sshd_config#Match)
 
+### Associa il ricevente Professional
+
+Quando il worker Full è già attivo, OpenSSH ha caricato la configurazione
+gestita e Discovery è installato, il proprietario usa il ticket temporaneo
+ricevuto dal controller. Il ticket conferma l’associazione con accesso Full
+per quell’origine, entro i permessi OS dell’account del worker.
+
+```bash
+vincula-core join < /percorso/privato/ticket.json
+```
+
+Il comando opera come proprietario e conserva UUID, registro, database e
+worker in uso. Verifica che il controller abbia approvato lo stesso pacchetto
+e aggiunge soltanto la sua chiave pubblica al file gestito da Vincula. Usa
+l’indirizzo locale della connessione autenticata al controller e la chiave
+host pubblica Ed25519 di OpenSSH. Per listener personalizzati accetta
+`--ssh-port` e `--host-key`. Con una configurazione Discovery personalizzata
+accetta `--discovery-python` e `--discovery-state`.
+
+`offer_submitted` indica che il ricevente ha consegnato i dati al controller.
+Il nodo compare nel catalogo MCP dell’origine dopo l’esito `active` del
+controller, che verifica identità, Full e raggiungibilità via SSH.
+
 Il wrapper non esegue `sudo` o `pkexec` e non produce popup. Il pin incorporato
 deve coincidere con quello dell'intento originale del proprietario. Dopo un
 aggiornamento del pacchetto il pin può cambiare: questa composizione non è un
@@ -119,8 +143,9 @@ La fase `install` può collegare il file gestito OpenSSH all’account.
 L’associazione gestisce le chiavi e verifica le rotte. Il firewall resta
 di competenza dell’installazione di rete. Il ruolo controller opzionale usa
 `vincula-core prepare-sdk` e il comando stabile `vincula-core mcp-serve`: vedere
-[SDK del controller](controller-sdk.md). Il bootstrap autenticato dei trasporti
-resta un passo successivo.
+[SDK del controller](controller-sdk.md). Il comando `join` copre le installazioni
+Linux Full. La scelta del ticket dalla finestra «Aggiungi nodo» e il
+ricevente Professional su Windows restano da integrare.
 
 Gli esiti di preparazione/installazione del ricevente conservano `ready: false`, `ssh_ready: false`,
 `execution_verified: false` e `headless_verified: false` fino ai rispettivi

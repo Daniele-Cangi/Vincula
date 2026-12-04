@@ -5,6 +5,7 @@
 
 import argparse
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -163,28 +164,96 @@ def public_key_line(path):
     return value
 
 
+@dataclass(frozen=True)
+class InstalledReceiver:
+    catalog: Path
+    release: Path
+    pin: str
+    state_id: str
+    discovery_node_id: str | None
+
+
+def installed_receiver():
+    """Observe the original owner preparation without changing its mode or worker."""
+    import pwd
+    import linux_install as install
+    import professional
+
+    account = pwd.getpwuid(os.getuid())
+    home = Path.home()
+    root = home / ".local/share/vincula-jobs"
+    directory = root.with_name("vincula-install")
+    catalog = local_setup._target(home / ".config/vincula/nodes.json")
+    intent = install.private_read(directory / install.INTENT, account)
+    request = intent["request"]
+    require(root == jobs.ROOT and intent.get("format") == install.FORMAT and intent.get("version") == 1
+            and request["uid"] == account.pw_uid and request["owner"] == account.pw_name
+            and request["home"] == str(home) and request["profile"] == "full",
+            "Join requires the existing owner's Full Core installation.")
+    pin = request["artifact_sha256"]
+    require(isinstance(pin, str) and professional.DIGEST.fullmatch(pin),
+            "The original Core installation pin is invalid.")
+    release = directory / ("release-" + pin)
+    source = Path(__file__).resolve().parents[1]
+    if source != release:
+        professional.verify_runtime_artifact(source, pin)
+    prepared = install.observe_prepared(install.private_read(directory / install.PREPARED_NAME, account),
+                                        root, catalog, release, request, account)
+    discovery_node_id = request["discovery_node_id"]
+    if discovery_node_id is not None:
+        canonical_id(discovery_node_id)
+    return InstalledReceiver(catalog, release, pin, prepared["state_id"], discovery_node_id)
+
+
+def require_installed_worker(installed):
+    info = jobs._core_node_info(installed.catalog)
+    require(info["state_id"] == installed.state_id and info["mode"] == "full"
+            and info["native_execution_enabled"], "The installed Full Core identity or policy changed.")
+    require(info["worker"] and info["worker"]["fresh"], "Start the installed Core worker before joining.")
+    return info
+
+
 def join(args, catalog, endpoints, host_key):
     """Apply the local owner's Core invitation and offer the prepared receiver."""
     from ipaddress import ip_address
     import professional
     import professional_handoff as handoff
 
-    release = Path(args.release_dir).resolve()
-    require((release / "agent").resolve() == Path(__file__).resolve().parent,
-            "Run receiver join from the approved Core release.")
+    installed = installed_receiver() if args.installed else None
+    if installed:
+        catalog, release = installed.catalog, installed.release
+        require_installed_worker(installed)
+    else:
+        release = Path(args.release_dir).resolve()
+        require((release / "agent").resolve() == Path(__file__).resolve().parent,
+                "Run receiver join from the approved Core release.")
     ticket = handoff.validate_ticket(handoff.decode(sys.stdin.buffer.read(handoff.MAX_BODY + 1)))
     discovery_python = Path(args.discovery_python).absolute()
     state = Path(args.discovery_state).resolve()
+    if endpoints is None:
+        import pwd
+
+        with handoff.pinned_connection(ticket) as connection:
+            address = ip_address(connection.sock.getsockname()[0])
+        endpoints = node_enrollment._endpoints([{"host": str(address), "port": args.ssh_port or 22,
+            "network": "Vincula Core", "user": pwd.getpwuid(os.getuid()).pw_name}])
     node_id = handoff.join_discovery(ticket, discovery_python, state,
                                      loopback=ip_address(ticket["host"]).is_loopback)
+    require(installed is None or installed.discovery_node_id in (None, node_id),
+            "Discovery returned a different identity than the one recorded during installation.")
     controller = handoff.request(ticket, "/controller", node_id)
     handoff.fields(controller, {"origin_id", "public_key", "profile", "release", "artifact_sha256"})
     require(controller["profile"] == "full", "The Professional Core invitation must select Full.")
-    professional.verify_runtime_artifact(release, controller["artifact_sha256"])
-    result = prepare("full", catalog, controller["origin_id"], controller["public_key"])
-    receiver = {"state_id": result["state_id"],
+    if installed:
+        require(controller["artifact_sha256"] == installed.pin, "The controller approved a different Core package.")
+        require_installed_worker(installed)
+        update_key(catalog, controller["origin_id"], controller["public_key"], installed.state_id)
+        state_id = installed.state_id
+    else:
+        professional.verify_runtime_artifact(release, controller["artifact_sha256"])
+        state_id = prepare("full", catalog, controller["origin_id"], controller["public_key"])["state_id"]
+    receiver = {"state_id": state_id,
                 "invitation": node_enrollment.create_invitation(catalog, endpoints, host_key)}
-    info = jobs._core_node_info(catalog)
     worker = None
 
     def exit_on_terminate(_signum, _frame):
@@ -192,7 +261,8 @@ def join(args, catalog, endpoints, host_key):
 
     original_handler = signal.signal(signal.SIGTERM, exit_on_terminate)
     try:
-        if not info["worker"] or not info["worker"]["fresh"]:
+        info = require_installed_worker(installed) if installed else jobs._core_node_info(catalog)
+        if not (info["worker"] and info["worker"]["fresh"]):
             worker = subprocess.Popen([sys.executable, "-I", "-B", str(jobs.ROOT / "jobs.py"), "worker"],
                                       stdin=subprocess.DEVNULL, stdout=sys.stderr)
             deadline = monotonic() + 15
@@ -238,22 +308,41 @@ def main(argv=None):
     parser.add_argument("--discovery-python", type=Path)
     parser.add_argument("--discovery-state", type=Path)
     parser.add_argument("--release-dir", type=Path)
+    parser.add_argument("--installed", action="store_true", help="Reuse an already installed Full Core worker.")
+    parser.add_argument("--ssh-port", type=int, help="Override the default port for the installed listener.")
     args = parser.parse_args(argv)
     try:
         owner_only()
-        catalog = local_setup._target(args.catalog if args.catalog is not None else nodes.registry_path())
-        require(bool(args.host_key) == bool(args.endpoint) and (not args.host_key or args.action != "revoke"),
-                "Supply the SSH host key and endpoint together when preparing an invitation.")
+        require(not args.installed or (args.action == "join" and not args.catalog and not args.release_dir),
+                "Installed join uses the original Linux installation's catalog and release.")
+        require(args.ssh_port is None or (args.installed and not args.endpoint and 1 <= args.ssh_port <= 65535),
+                "Select a valid SSH port for the automatically selected installed endpoint.")
+        catalog = None if args.installed else local_setup._target(args.catalog or nodes.registry_path())
+        endpoints = None
+        if args.installed:
+            import discovery_bridge
+
+            default_state = discovery_bridge._state_directory()
+            args.discovery_state = args.discovery_state or default_state
+            if args.discovery_python is None:
+                installation = discovery_bridge._installation(default_state)
+                require(installation and installation.module, "Install the local Vincula Discovery Python runtime first.")
+                args.discovery_python = installation.executable
+            args.host_key = args.host_key or Path("/etc/ssh/ssh_host_ed25519_key.pub")
+        else:
+            require(bool(args.host_key) == bool(args.endpoint) and (not args.host_key or args.action != "revoke"),
+                    "Supply the SSH host key and endpoint together when preparing an invitation.")
         if args.host_key:
             import pwd
 
             host_key = public_key_line(args.host_key)
             account = pwd.getpwuid(os.getuid()).pw_name
-            endpoints = node_enrollment._endpoints([
-                {"host": host, "port": int(port), "network": network, "user": account}
-                for host, port, network in args.endpoint])
+            if args.endpoint:
+                endpoints = node_enrollment._endpoints([
+                    {"host": host, "port": int(port), "network": network, "user": account}
+                    for host, port, network in args.endpoint])
         if args.action == "join":
-            require(args.host_key and args.discovery_python and args.discovery_state and args.release_dir
+            require(args.host_key and args.discovery_python and args.discovery_state and (args.release_dir or args.installed)
                     and not any((args.controller, args.public_key, args.profile, args.state_id)),
                     "Join reads the owner-approved Core ticket through stdin and uses the installed listener.")
             return join(args, catalog, endpoints, host_key)
@@ -275,7 +364,7 @@ def main(argv=None):
         if args.action == "serve":
             os.execv(sys.executable, [sys.executable, "-I", "-B", str(jobs.ROOT / "jobs.py"), "worker"])
         return 0
-    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
+    except (ValueError, KeyError, TypeError, OSError, ImportError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         return 1
 

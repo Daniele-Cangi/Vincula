@@ -156,7 +156,7 @@ class CoreDebTests(unittest.TestCase):
             self.assertEqual([entry.name for entry in archive.getmembers() if entry.isfile()], ['./control'])
             control = archive.extractfile('./control').read().decode()
             self.assertIn('Depends: python3 (>= 3.10), systemd\n', control)
-            self.assertIn('Recommends: python3-venv\n', control)
+            self.assertIn('Recommends: python3-venv, python3-cryptography\n', control)
             self.assertIn('Architecture: all\n', control)
 
     def test_extracted_entrypoint_help_is_isolated_and_has_no_setup_effects(self):
@@ -271,11 +271,26 @@ class CoreDebBoundaryTests(unittest.TestCase):
         self.assertEqual(fake.main.call_args_list[1].args[0], ['mcp-serve', '--release-dir',
             '/usr/lib/vincula-core/source', '--manifest-sha256', 'a' * 64])
 
+    def test_join_wrapper_delegates_to_the_installed_owner_path(self):
+        namespace = self.wrapper()
+        fake = SimpleNamespace(main=Mock(return_value=0))
+        namespace['_verified_source'] = lambda: Path('/usr/lib/vincula-core/source')
+        with patch.object(os, 'geteuid', return_value=1000), patch.object(sys, 'path', list(sys.path)), \
+                patch.dict(sys.modules, {'receiver_bootstrap': fake}):
+            self.assertEqual(namespace['main'](['join']), 0)
+            self.assertEqual(namespace['main'](['join', '--ssh-port', '2222']), 0)
+            for argv in (['join', '--profile', 'full'], ['join', '--catalog', '/other/nodes.json'],
+                         ['prepare', '--profile', 'full', '--ssh-port', '2222']):
+                with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    namespace['main'](argv)
+        self.assertEqual([call.args[0] for call in fake.main.call_args_list],
+                         [['join', '--installed'], ['join', '--installed', '--ssh-port=2222']])
+
     def test_root_prepare_and_ambiguous_install_are_rejected_before_import(self):
         namespace = self.wrapper()
         check = Mock(side_effect=AssertionError('No package imports before owner choice'))
         namespace['_verified_source'] = check
-        for argv in (['prepare', '--profile', 'full'], ['install', '--profile', 'ask'],
+        for argv in (['prepare', '--profile', 'full'], ['join'], ['install', '--profile', 'ask'],
                      ['install', '--profile', 'full', '--owner', 'receiver', '--python', '/tmp/foreign'],
                      ['mcp-serve', '--link-openssh']):
             with self.subTest(argv=argv), patch.object(os, 'geteuid', return_value=0), redirect_stderr(io.StringIO()):

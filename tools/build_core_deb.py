@@ -67,7 +67,7 @@ def _verified_source():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Prepare a Linux Core receiver or optional owner-local MCP controller.')
-    parser.add_argument('action', choices=('prepare', 'install', 'prepare-sdk', 'mcp-serve'))
+    parser.add_argument('action', choices=('prepare', 'install', 'join', 'prepare-sdk', 'mcp-serve'))
     parser.add_argument('--catalog', type=Path)
     parser.add_argument('--profile', choices=('ask', 'full'))
     parser.add_argument('--owner')
@@ -75,9 +75,19 @@ def main(argv=None):
     parser.add_argument('--worker-path')
     parser.add_argument('--discovery-node-id')
     parser.add_argument('--link-openssh', action='store_true')
+    parser.add_argument('--discovery-python', type=Path)
+    parser.add_argument('--discovery-state', type=Path)
+    parser.add_argument('--host-key', type=Path)
+    parser.add_argument('--ssh-port', type=int)
     args = parser.parse_args(argv)
-    if args.action in ('prepare', 'prepare-sdk') and os.geteuid() == 0:
-        parser.error('Run preparation as the selected owner, without sudo.')
+    join_options = ('discovery_python', 'discovery_state', 'host_key', 'ssh_port')
+    if args.action in ('prepare', 'prepare-sdk', 'join') and os.geteuid() == 0:
+        parser.error('Run this action as the selected owner, without sudo.')
+    if args.action != 'join' and any(getattr(args, name) is not None for name in join_options):
+        parser.error('Discovery and SSH listener options are for join only.')
+    if args.action == 'join' and any(value is not None for value in (args.owner, args.profile,
+            args.catalog, args.python, args.worker_path, args.discovery_node_id)):
+        parser.error('Join uses the original owner installation and reads the Full association ticket from stdin.')
     if args.action == 'install' and (not args.owner or args.python is not None
             or args.worker_path is not None or args.discovery_node_id is not None):
         parser.error('Install requires --owner and --profile; prepare options cannot change the original intent.')
@@ -95,6 +105,14 @@ def main(argv=None):
     try:
         source = _verified_source()
         sys.path.insert(0, str(source / 'agent'))
+        if args.action == 'join':
+            import receiver_bootstrap
+            forwarded = ['join', '--installed']
+            for name in join_options:
+                value = getattr(args, name)
+                if value is not None:
+                    forwarded += ['--' + name.replace('_', '-') + '=' + str(value)]
+            return receiver_bootstrap.main(forwarded)
         if args.action in ('prepare-sdk', 'mcp-serve'):
             import controller_sdk
             forwarded = [args.action, '--release-dir', str(source), '--manifest-sha256', PIN]
@@ -210,7 +228,8 @@ def build(repository, revision, destination, *, version, name='vincula-core'):
         control.parent.mkdir()
         control.write_text(f'Package: {name}\nVersion: {version}\nArchitecture: all\n'
                            'Maintainer: Vincula contributors <noreply@github.com>\n'
-                           'Depends: python3 (>= 3.10), systemd\nRecommends: python3-venv\nSection: admin\nPriority: optional\n'
+                           'Depends: python3 (>= 3.10), systemd\nRecommends: python3-venv, python3-cryptography\n'
+                           'Section: admin\nPriority: optional\n'
                            'Description: Vincula Core receiver preparation and local service installer\n', encoding='utf-8')
         stage.chmod(0o755)
         for path in stage.rglob('*'):
