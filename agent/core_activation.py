@@ -4,6 +4,7 @@
 """Apply a rehearsed Core release through the existing native worker manager."""
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core_maintenance
 import core_publication
+import core_release_selector
 import core_service
 import core_systemd
 import core_task_scheduler
@@ -34,32 +36,41 @@ def _capability(pins):
                                                          for name, digest in pins.items()}})
 
 
-def plan(source, pin, catalog, manager, *, probe=False):
+def plan(source, pin, catalog, manager, *, probe=False, render_selector=False):
     manifest = release_manifest(source, pin)
     observed = core_upgrade._binding(catalog)
     with manager:
         can_start = manager.authorize()
         protection = core_publication.probe_protection(manager.root, manifest) if probe else None
         installed = manager.uses_installed_helpers()
-        authorized = can_start and installed and (protection is None or not protection["blocked"])
+        selector_ready = getattr(manager, "baseline", None) is not None
+        authorized = can_start and (installed or selector_ready) and (protection is None or not protection["blocked"])
+        preview = {"selector_unit_preview": manager.selector_unit_preview(source, manifest)} if render_selector else {}
         return {**observed, "source_commit": manifest["source_commit"], "artifact_sha256": pin,
                 "unit": manager.unit, "scope": manager.scope, "generation": manager.generation,
                 "entrypoint": manager.original["argv"][-2],
+                "release_selector_ready": selector_ready,
                 "uses_installed_helpers": installed, "manager_start_authorized": can_start,
-                "activation_authorized": authorized, "activated": False, "helper_protection": protection}
+                "activation_authorized": authorized, "activated": False, "helper_protection": protection, **preview}
 
 
 def activate(source, pin, catalog, directory, manager):
     require(manager.authorize(), "Starting the selected Core worker requires local authorization.")
     staged = core_upgrade.prepare(source, pin, catalog, directory)
     require(not staged["rehearsal"]["added_schema"], "This activation requires an unchanged schema.")
-    if not staged["changed_helpers"]:
-        return {"activated": False, "status": "already_current", "source_commit": staged["source_commit"]}
     release = Path(staged["staged_release"])
     operation = str(uuid4())
-    directory = storage._directory(directory / ("activation-" + operation), private=True, create=True)
-    with manager, core_maintenance.AdmissionFence(manager.root, directory, operation) as fence:
+    with manager, ExitStack() as custody:
         manager.require_installed_helpers()
+        baseline = getattr(manager, "baseline", None)
+        candidate = {"directory": str(release), "manifest_sha256": pin}
+        prior = manager.release_choice if baseline is not None else None
+        if not staged["changed_helpers"] and (baseline is None or prior == candidate):
+            return {"activated": False, "status": "already_current", "source_commit": staged["source_commit"]}
+        if baseline is not None:
+            core_release_selector.entrypoint(manager.root, baseline, candidate)
+        directory = storage._directory(directory / ("activation-" + operation), private=True, create=True)
+        fence = custody.enter_context(core_maintenance.AdmissionFence(manager.root, directory, operation))
         require(staged["rehearsal"]["worker_generation"] == manager.generation,
                 "The Core worker changed after the rehearsal.")
         protection = core_publication.probe_protection(manager.root, release_manifest(release, pin))
@@ -71,6 +82,7 @@ def activate(source, pin, catalog, directory, manager):
             "operation_id": operation, "unit": manager.unit, "scope": manager.scope,
             "definition_sha256": manager.definition, "original_invocation": manager.original["invocation"],
             "original_generation": manager.generation,
+            "release_selector": {"previous": prior, "candidate": candidate} if baseline is not None else None,
             "source_commit": staged["source_commit"], "artifact_sha256": pin})
         fence.acquire(manager.generation)
         change = core_publication.HelperPublication(fence, release, staged)
@@ -86,11 +98,17 @@ def activate(source, pin, catalog, directory, manager):
         else:
             restored = False
         if not restored:
+            if baseline is not None:
+                with fence.hold_for_publication():
+                    core_release_selector.switch(manager.root, prior, candidate)
             publish_record(directory / "candidate-start-requested.json", {"unit": manager.unit})
             try:
                 running = manager.start()
             except core_systemd.WorkerStartFailed:
                 publish_record(directory / "candidate-start-failed.json", {"terminal": True})
+                if baseline is not None:
+                    with fence.hold_for_publication():
+                        core_release_selector.switch(manager.root, candidate, prior)
                 change.restore()
                 restored = True
         if restored:
@@ -102,7 +120,12 @@ def activate(source, pin, catalog, directory, manager):
         require(core_upgrade._installed_helpers(manager.root) == expected, "The selected helper set changed before reopening.")
         manager.verify_selected(running)
         publish_record(directory / "worker-selected.json", running)
-        ready = fence.release(running["generation"], expected_capability=_capability(expected))
+        capability = _capability(expected)
+        if restored and baseline is not None:
+            original = next(row for row in fence.record["attestations"]["copy_io_workers"]["rows"]
+                            if row[0] == manager.generation)
+            capability = core_service.validate_io_capability(original[-2])
+        ready = fence.release(running["generation"], expected_capability=capability)
         result = {**ready, "activated": not restored, "status": "restored_previous" if restored else "activated",
                   "source_commit": staged["source_commit"], "manager_invocation": running["invocation"]}
         publish_record(directory / "activation-result.json", result)
@@ -117,7 +140,10 @@ def main(argv=None):
     parser.add_argument("--catalog", type=Path)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--probe-protection", action="store_true")
+    parser.add_argument("--render-selector", action="store_true")
     args = parser.parse_args(argv)
+    if args.render_selector and (args.apply or args.scope == "task"):
+        parser.error("--render-selector is a systemd planning option.")
     errors = (OSError, ValueError, KeyError, TypeError, ImportError, sqlite3.Error, subprocess.SubprocessError)
     if jobs.WINDOWS:
         try:
@@ -140,7 +166,8 @@ def main(argv=None):
         if args.apply:
             result = activate(source, args.manifest_sha256, catalog, directory, manager)
         else:
-            result = plan(source, args.manifest_sha256, catalog, manager, probe=args.probe_protection)
+            result = plan(source, args.manifest_sha256, catalog, manager, probe=args.probe_protection,
+                          render_selector=args.render_selector)
     except errors as error:
         print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=True), file=sys.stderr)
         return 1

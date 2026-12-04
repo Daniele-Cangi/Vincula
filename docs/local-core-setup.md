@@ -113,9 +113,7 @@ python -I -B agent/core_activation.py --scope user --release-dir PERCORSO_CORE -
 
 `--scope user` usa il servizio utente. `--scope system` usa il servizio
 di sistema e verifica l’autorizzazione Polkit del proprietario prima del
-passaggio. Il piano riporta il percorso di avvio effettivo. Per un’unità
-che punta a una directory di rilascio versionata, anche quel percorso va
-aggiornato prima di usare questa procedura sul runtime. Con `--apply`,
+passaggio. Il piano riporta il percorso di avvio effettivo. Con `--apply`,
 il comando attende l’uscita ordinata, pubblica
 gli helper e avvia dalla stessa unità. Se systemd conferma che il
 candidato è terminato con un errore, il comando verifica e ripristina
@@ -124,6 +122,25 @@ chiusa e le ricevute per la riconciliazione.
 
 `python -B tools/check_systemd_activation.py` collauda successo e
 ripristino con unità utente transitorie e database isolati.
+
+Per le unità che puntano direttamente a un rilascio versionato,
+`--render-selector` produce l’anteprima di un override con il solo
+`ExecStart`. Impiega il selettore del rilascio verificato e conserva la
+versione in esecuzione come riferimento iniziale. Si fornisce il percorso
+stabile del candidato già preparato.
+
+```text
+python -I -B agent/core_activation.py --scope system --release-dir PERCORSO_CORE --manifest-sha256 SHA256_DEL_MANIFEST_CORE --render-selector
+```
+
+Il collegamento iniziale all’unità di sistema richiede i normali diritti
+amministrativi systemd. Il selettore gira con l’account del worker. Da quel
+momento il riferimento al rilascio è un file privato accanto al database.
+L’attivazione lo sostituisce dopo il drenaggio, verifica il manifest al
+nuovo avvio e ripristina il riferimento precedente se il candidato fallisce.
+I successivi aggiornamenti usano la stessa configurazione systemd. Il
+rilascio indicato nell’override deve restare disponibile come riferimento
+iniziale e sorgente del selettore.
 
 Su Windows, `--scope task` usa il task interattivo esistente
 `Vincula Agent Worker`. Collega il worker alla singola istanza di

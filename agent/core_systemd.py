@@ -5,6 +5,7 @@
 
 from contextlib import ExitStack, closing
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ import subprocess
 from time import monotonic, sleep
 
 import core_service
+import core_release_selector
 from linux_install import require
 import resource_policy
 import transfer_storage as storage
@@ -55,6 +57,42 @@ class SystemdWorker:
 
     def _definition(self):
         return sha256(self._systemctl("cat", self.unit).stdout).hexdigest()
+
+    def _launch_command(self):
+        prefix = ["/usr/bin/busctl", "--" + self.scope, "--json=short"]
+        service = "org.freedesktop.systemd1"
+        manager = "/org/freedesktop/systemd1"
+
+        def property_data(*arguments):
+            output = subprocess.run([*prefix, *arguments], stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=10, check=True).stdout
+            return json.loads(output)["data"]
+
+        unit, = property_data("call", service, manager, service + ".Manager", "GetUnit", "s", self.unit)
+        commands = property_data("get-property", service, unit, service + ".Service", "ExecStart")
+        require(len(commands) == 1 and not commands[0][2], "The Core worker needs one direct systemd startup command.")
+        return commands[0][1]
+
+    def _baseline(self, command):
+        if len(command) != 6 or Path(command[3]).name != "core_release_selector.py":
+            return None
+        interpreter, isolated, no_cache, script, option, baseline = command
+        require([interpreter, isolated, no_cache, option] == [self.original["argv"][0], "-I", "-B", "--baseline-job"],
+                "The installed systemd release selector has an unexpected command.")
+        expected = Path(core_release_selector.__file__).read_bytes()
+        launcher = Path(script)
+        require(launcher.is_absolute() and launcher.resolve(strict=True) == launcher,
+                "The installed Core release selector must use a canonical path.")
+        with storage._open(launcher) as stream:
+            require(stream.read(len(expected) + 1) == expected, "The installed Core release selector differs.")
+        return Path(baseline)
+
+    def _expected_argv(self):
+        if self.baseline is None:
+            return self.original["argv"]
+        selected, _ = core_release_selector.selection(self.root)
+        job = core_release_selector.entrypoint(self.root, self.baseline, selected)
+        return [self.original["argv"][0], "-I", "-B", str(job), "worker"]
 
     def _check_definition(self):
         require(self._definition() == self.definition, "The worker's systemd unit definition changed.")
@@ -119,6 +157,12 @@ class SystemdWorker:
         try:
             self.definition = self._definition()
             self.original = self._capture(self._show())
+            command = self._launch_command()
+            self.baseline = self._baseline(command)
+            require(self.original["argv"] == self._expected_argv()
+                    and (self.baseline is not None or command == self.original["argv"]),
+                    "The running worker does not match the loaded systemd entrypoint.")
+            self.release_choice = core_release_selector.selection(self.root)[0] if self.baseline is not None else None
             worker = self._worker()
             require(worker is not None, "A live Core worker is required.")
             self.generation = worker["generation"]
@@ -134,13 +178,29 @@ class SystemdWorker:
     def uses_installed_helpers(self):
         return Path(self.original["argv"][-2]) == self.root / "jobs.py"
 
+    def selector_unit_preview(self, source, manifest):
+        require(self.baseline is None and not self.uses_installed_helpers()
+                and self.original["argv"][1:-2] == ["-I", "-B"],
+                "The preview requires the direct versioned Core worker invoked with -I -B.")
+        name = "agent/core_release_selector.py"
+        require(name in manifest["files"], "The pinned release lacks the systemd release selector.")
+        launcher = source / name
+        expected = Path(core_release_selector.__file__).read_bytes()
+        with storage._open(launcher) as stream:
+            require(stream.read(len(expected) + 1) == expected, "The previewed Core release selector differs.")
+        command = [*self.original["argv"][:-2], str(launcher), "--baseline-job", self.original["argv"][-2]]
+        return "[Service]\nExecStart=\nExecStart=" + " ".join(core_service.word(arg, True) for arg in command) + "\n"
+
     def require_installed_helpers(self):
-        require(self.uses_installed_helpers(),
-                "The systemd unit uses a separate release entrypoint. Switch that entrypoint as part of activation.")
+        require(self.uses_installed_helpers() or self.baseline is not None,
+                "Configure the systemd release selector for this direct versioned entrypoint before activation.")
 
     def drain(self, timeout=30):
         self.require_installed_helpers()
         self._verify_running(self.original, self.generation)
+        if self.baseline is not None:
+            require(core_release_selector.selection(self.root)[0] == self.release_choice,
+                    "The running worker's Core release reference changed before retirement.")
         with storage._open(self.root / "worker.stop", create=True, private=True, write=True) as marker:
             os.fsync(marker.fileno())
         storage._sync_directory(self.root)
@@ -164,6 +224,7 @@ class SystemdWorker:
 
     def start(self, timeout=40):
         self.require_installed_helpers()
+        expected = self._expected_argv()
         self._check_definition()
         before = self._show()
         require(self._idle_unit(before) and not self._lock_owners(),
@@ -183,7 +244,7 @@ class SystemdWorker:
                     and worker and worker["generation"] != self.generation
                     and worker["fresh"] and worker["observation_fresh"]):
                 selected = self._capture(status)
-                require(selected["argv"] == self.original["argv"], "The successor interpreter or entrypoint changed.")
+                require(selected["argv"] == expected, "The successor interpreter or entrypoint changed.")
                 self._verify_running(selected, worker["generation"])
                 self.selected = selected
                 return {"pid": selected["pid"], "invocation": invocation, "generation": worker["generation"]}
@@ -196,4 +257,5 @@ class SystemdWorker:
     def verify_selected(self, receipt):
         require({name: self.selected[name] for name in ("pid", "invocation")} ==
                 {name: receipt[name] for name in ("pid", "invocation")}, "The original start receipt changed.")
+        require(self.selected["argv"] == self._expected_argv(), "The selected systemd release reference changed.")
         self._verify_running(self.selected, receipt["generation"])

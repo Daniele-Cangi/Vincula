@@ -20,6 +20,7 @@ AGENT = Path(__file__).resolve().parents[1] / "agent"
 sys.path.insert(0, str(AGENT))
 import core_activation
 import core_maintenance
+import core_release_selector
 import core_systemd
 import jobs
 import linux_install
@@ -44,7 +45,7 @@ def prepare(home, fail):
     package = source / "agent"
     package.mkdir(parents=True)
     files = {}
-    for name in sorted(linux_install.REQUIRED):
+    for name in sorted(linux_install.REQUIRED | {"core_release_selector.py"}):
         baseline = (AGENT / name).read_bytes()
         if jobs.WINDOWS and name == "jobs.py":
             baseline = f"import os\nos.environ['LOCALAPPDATA'] = {str(home)!r}\n".encode() + baseline
@@ -88,13 +89,59 @@ def wait_worker(database):
     raise TimeoutError("The isolated worker did not report readiness.")
 
 
-def check(home, fail):
+def versioned_baseline(home, root, *, previously_selected):
+    baseline = storage._directory(home / "old release 100%" / "agent", create=True, private=True)
+    entries = {}
+    for name in sorted(linux_install.REQUIRED):
+        data = (AGENT / name).read_bytes()
+        write(baseline / name, data)
+        entries["agent/" + name] = {"sha256": sha256(data).hexdigest(), "bytes": len(data)}
+    manifest = json.dumps({"source_commit": "b" * 40, "files": entries}).encode()
+    write(baseline.parent / "_release-manifest.json", manifest)
+    previous = {"directory": str(baseline.parent), "manifest_sha256": sha256(manifest).hexdigest()}
+    if previously_selected:
+        core_release_selector.switch(root, None, previous)
+    return baseline / "jobs.py", previous if previously_selected else None
+
+
+def check_legacy_preview(home):
+    root, source, pin, catalog, _state = prepare(home, False)
+    baseline, _ = versioned_baseline(home, root, previously_selected=False)
+    unit = f"vincula-preview-qa-{uuid4().hex}.service"
+    try:
+        command("/usr/bin/systemd-run", "--unit=" + unit, "--property=Type=exec",
+                "--setenv=HOME=" + str(home), sys.executable, "-I", "-B", str(baseline), "worker")
+        generation = wait_worker(root / "jobs.sqlite3")
+        with patch.multiple(jobs, ROOT=root, DATABASE=root / "jobs.sqlite3"):
+            result = core_activation.plan(source, pin, catalog, core_systemd.SystemdWorker(root, "user", unit),
+                                          render_selector=True)
+        assert result["generation"] == generation and not result["activation_authorized"], result
+        assert str(baseline).replace("%", "%%") in result["selector_unit_preview"]
+        path = home / unit
+        path.write_text(result["selector_unit_preview"], encoding="utf-8")
+        subprocess.run(["/usr/bin/systemd-analyze", "--user", "--man=no", "--generators=no", "verify", str(path)],
+                       capture_output=True, timeout=15, check=True)
+        assert not (root / "worker.stop").exists()
+        return {"requested": "prepare_selector", "native_unit_valid": True, "worker_left_running": True}
+    finally:
+        command("/usr/bin/systemctl", "--no-ask-password", "stop", unit, check=False)
+
+
+def check(home, fail, *, versioned=False, previously_selected=False):
     root, source, pin, catalog, state = prepare(home, fail)
     nonce = uuid4().hex
     unit, anchor = f"vincula-worker-qa-{nonce}.service", f"vincula-anchor-qa-{nonce}.service"
+    command_line = [sys.executable, "-I", "-B", str(root / "jobs.py"), "worker"]
+    restart = ["--property=Restart=no"]
+    previous = None
+    if versioned:
+        baseline, previous = versioned_baseline(home, root, previously_selected=previously_selected)
+        command_line[-2:] = [str(AGENT / "core_release_selector.py"), "--baseline-job", str(baseline)]
+        restart = ["--property=Restart=on-failure", "--property=RestartSec=200ms",
+                   "--property=StartLimitBurst=3", "--property=StartLimitIntervalSec=15s"]
     try:
-        command("/usr/bin/systemd-run", "--unit=" + unit, "--property=Type=exec", "--property=Restart=no",
-                "--setenv=HOME=" + str(home), sys.executable, "-I", "-B", str(root / "jobs.py"), "worker")
+        command("/usr/bin/systemd-run", "--unit=" + unit, "--property=Type=exec", *restart,
+                "--setenv=HOME=" + str(home), *command_line)
         # An active dependent retains the transient definition across a clean
         # exit. Cleanup targets only the two UUID-named fixtures.
         command("/usr/bin/systemd-run", "--unit=" + anchor, "--property=Wants=" + unit,
@@ -102,13 +149,22 @@ def check(home, fail):
         generation = wait_worker(root / "jobs.sqlite3")
         manager = core_systemd.SystemdWorker(root, "user", unit)
         with patch.multiple(jobs, ROOT=root, DATABASE=root / "jobs.sqlite3"):
+            preview = core_activation.plan(source, pin, catalog, core_systemd.SystemdWorker(root, "user", unit))
+            assert preview["activation_authorized"] and preview["release_selector_ready"] == versioned, preview
             result = core_activation.activate(source, pin, catalog, home / "candidates", manager)
         assert result["generation"] != generation and result["state_id"] == state and result["admission_reopened"]
         assert result["status"] == ("restored_previous" if fail else "activated"), result
         expected = (AGENT / "jobs.py") if fail else source / "agent/jobs.py"
         assert (root / "jobs.py").read_bytes() == expected.read_bytes()
+        if versioned:
+            selected, _ = core_release_selector.selection(root)
+            assert selected == (previous if fail else {
+                "directory": str(home / "candidates" / ("release-" + pin)), "manifest_sha256": pin})
+            selected_job = core_release_selector.entrypoint(root, baseline, selected)
+            assert str(selected_job) == manager.selected["argv"][-2]
         return {"requested": "fallback" if fail else "candidate", "result": result["status"],
-                "admission_reopened": True, "state_preserved": True}
+                "admission_reopened": True, "state_preserved": True, "versioned": versioned,
+                "previously_selected": previously_selected}
     finally:
         command("/usr/bin/systemctl", "--no-ask-password", "stop", anchor, unit, check=False)
         command("/usr/bin/systemctl", "--no-ask-password", "reset-failed", anchor, unit, check=False)
@@ -118,9 +174,14 @@ def main():
     if sys.platform != "linux" or not hasattr(os, "pidfd_open"):
         raise SystemExit("Run on Linux with a systemd user manager and pidfd support.")
     reports = []
-    for fail in (False, True):
+    cases = [(False, False, False), (True, False, False), (False, True, False),
+             (True, True, False), (True, True, True)]
+    for fail, versioned, previously_selected in cases:
         with TemporaryDirectory(prefix="vincula-systemd-qa-") as directory:
-            reports.append(check(Path(directory).resolve(), fail))
+            reports.append(check(Path(directory).resolve(), fail, versioned=versioned,
+                                 previously_selected=previously_selected))
+    with TemporaryDirectory(prefix="vincula-systemd-preview-") as directory:
+        reports.append(check_legacy_preview(Path(directory).resolve()))
     print(json.dumps(reports, sort_keys=True))
 
 
