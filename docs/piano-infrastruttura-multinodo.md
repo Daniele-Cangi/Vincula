@@ -128,8 +128,9 @@ qualificare il worker aggiornato.
 Per le rotte Professional già associate, Core recupera l’indirizzo
 dopo la verifica SSH dello stesso nodo e dello stesso database. Una
 sessione MCP già aperta ha recuperato il lavoro originale dopo lo
-spostamento di un ricevente isolato. Restano l’avvio persistente della
-presenza Discovery dall’installazione e la verifica su reti fisiche.
+spostamento di un ricevente isolato. Il ricevente installato ora usa il
+launcher Discovery dell’utente dopo l’associazione. Restano la verifica
+su reti fisiche e la qualifica dell’avvio senza login.
 [Collaudo del cambio di indirizzo](professional-discovery.md#ripristino-della-connessione-dopo-un-cambio-di-indirizzo)
 
 ## Stato al 29 novembre 2026

@@ -873,7 +873,7 @@ internal static class NodeCatalog
         };
     }
 
-    internal static async Task JoinProfessional(string ticket)
+    internal static async Task<string> JoinProfessional(string ticket)
     {
         using (var child = Process.Start(ProfessionalCommand("join")))
         {
@@ -881,7 +881,7 @@ internal static class NodeCatalog
             Task<string> stderr = child.StandardError.ReadToEndAsync();
             await child.StandardInput.WriteAsync(ticket);
             child.StandardInput.Close();
-            bool done = await Task.Run(() => child.WaitForExit(185000));
+            bool done = await Task.Run(() => child.WaitForExit(240000));
             if (!done)
             {
                 child.Kill();
@@ -897,6 +897,7 @@ internal static class NodeCatalog
             if (!result.TryGetValue("ok", out ok) || !(ok is bool) || !(bool)ok
                 || Text(result, "status") != "offer_submitted")
                 throw new IOException("Il Core non ha confermato l’invio dei dati al controller.");
+            return Text(result, "discovery_presence");
         }
     }
 
@@ -3228,8 +3229,11 @@ internal sealed class DockWindow : Form
             message.Text = "Associazione Professional in corso…";
             try
             {
-                await NodeCatalog.JoinProfessional(ticket);
-                message.Text = "Il controller ha ricevuto i dati. Attendi che il nodo risulti attivo.";
+                string presence = await NodeCatalog.JoinProfessional(ticket);
+                message.Text = "Il controller ha ricevuto i dati. " +
+                    (presence == "registered" ? "Discovery sta pubblicando la presenza."
+                    : presence == "starting" ? "Discovery si sta avviando."
+                    : "La presenza Discovery resta da verificare.");
             }
             catch (Exception error) { message.Text = error.Message; }
             finally

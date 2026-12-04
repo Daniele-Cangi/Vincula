@@ -216,13 +216,13 @@ def join(args, catalog, endpoints, host_key):
     ticket = handoff.validate_ticket(handoff.decode(sys.stdin.buffer.read(handoff.MAX_BODY + 1)))
     discovery_python = Path(args.discovery_python).absolute()
     state = Path(args.discovery_state).resolve()
+    loopback = ip_address(ticket["host"]).is_loopback
     if endpoints is None:
         with handoff.pinned_connection(ticket) as connection:
             address = ip_address(connection.sock.getsockname()[0])
         endpoints = node_enrollment._endpoints([{"host": str(address), "port": args.ssh_port or 22,
             "network": "Vincula Core", "user": account_name()}])
-    node_id = handoff.join_discovery(ticket, discovery_python, state,
-                                     loopback=ip_address(ticket["host"]).is_loopback)
+    node_id = handoff.join_discovery(ticket, discovery_python, state, loopback=loopback)
     require(installed is None or installed.discovery_node_id in (None, node_id),
             "Discovery returned a different identity than the one recorded during installation.")
     controller = handoff.request(ticket, "/controller", node_id)
@@ -260,12 +260,14 @@ def join(args, catalog, endpoints, host_key):
         # Provisioning requires current Discovery presence. Keep the approved
         # node's observation current while the controller qualifies SSH.
         refreshed = subprocess.run([str(discovery_python), "-I", "-B", "-m", "vincula_discovery", "core-profile",
-                                    f"--state-dir={state}"], capture_output=True, timeout=15)
+                                    f"--state-dir={state}"], capture_output=True, timeout=15,
+                                   creationflags=subprocess.CREATE_NO_WINDOW if jobs.WINDOWS else 0)
         require(refreshed.returncode == 0, "Discovery did not refresh the associated receiver.")
         require(handoff.request(ticket, "/offer", node_id, receiver_offer=receiver) == {"accepted": True},
                 "The controller did not accept the receiver offer.")
+        presence = handoff.start_presence(discovery_python, state, loopback=loopback) if installed else "not_requested"
         print(json.dumps({"ok": True, "status": "offer_submitted", "discovery_node_id": node_id,
-                          "receiver_offer": receiver}), flush=True)
+                          "discovery_presence": presence, "receiver_offer": receiver}), flush=True)
         return worker.wait() if worker is not None else 0
     finally:
         try:

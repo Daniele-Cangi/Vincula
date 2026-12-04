@@ -142,7 +142,7 @@ def professional_ticket(path):
 def join_professional(ticket):
     """Present the approved one-time ticket to the packaged local receiver."""
     try:
-        result = subprocess.run([str(CORE_LAUNCHER), "join"], input=ticket, capture_output=True, timeout=185)
+        result = subprocess.run([str(CORE_LAUNCHER), "join"], input=ticket, capture_output=True, timeout=240)
     except subprocess.TimeoutExpired:
         raise CatalogError("Tempo scaduto. Verifica lo stato sul controller prima di riprovare.") from None
     except OSError:
@@ -156,3 +156,5 @@ def join_professional(ticket):
         raise CatalogError("Il Core non ha restituito un esito valido per l’associazione.") from None
     if not isinstance(reply, dict) or reply.get("ok") is not True or reply.get("status") != "offer_submitted":
         raise CatalogError("Il Core non ha confermato l’invio dei dati al controller.")
+    presence = reply.get("discovery_presence")
+    return presence if presence in ("registered", "starting") else None

@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import base64
+from contextlib import ExitStack, redirect_stdout
+from io import BytesIO, StringIO
+import json
 from pathlib import Path
 import ssl
 from tempfile import TemporaryDirectory
@@ -105,3 +108,97 @@ class CoreHandoffTests(unittest.TestCase):
                     handoff.pair_core(self.discovery, args, cancelled=cancelled, notify=notify)
             self.assertFalse(output.exists())
             self.assertEqual(self.discovery.state, "cancelled")
+
+
+    def test_installed_receiver_reports_unavailable_presence_after_accepted_offer(self):
+        import receiver_bootstrap as receiver
+
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(TemporaryDirectory())).resolve()
+            ticket, exchange = stack.enter_context(self.listen())
+            output = stack.enter_context(redirect_stdout(StringIO()))
+            self.discovery.state = "associated"
+            args = SimpleNamespace(installed=True, discovery_python=root / "python", discovery_state=root / "d9")
+            installed = SimpleNamespace(catalog=root / "catalog", release=root, pin="a" * 64,
+                                        state_id=self.receiver["state_id"], discovery_node_id=self.discovery.node)
+
+            def presence(python, state, *, loopback):
+                self.assertEqual(python, args.discovery_python)
+                self.assertEqual(state, args.discovery_state)
+                self.assertTrue(loopback)
+                self.assertEqual(exchange.receiver, {"node_id": self.discovery.node, **self.receiver})
+                return "unavailable"
+
+            stack.enter_context(patch.object(receiver.sys, "stdin",
+                                             SimpleNamespace(buffer=BytesIO(json.dumps(ticket).encode("ascii")))))
+            stack.enter_context(patch.object(receiver, "installed_receiver", return_value=installed))
+            stack.enter_context(patch.object(receiver, "require_installed_worker",
+                                             return_value={"worker": {"fresh": True}}))
+            stack.enter_context(patch.object(receiver, "update_key"))
+            stack.enter_context(patch.object(receiver.node_enrollment, "create_invitation",
+                                             return_value=self.receiver["invitation"]))
+            stack.enter_context(patch.object(receiver.subprocess, "run", return_value=SimpleNamespace(returncode=0)))
+            stack.enter_context(patch.object(handoff, "join_discovery", return_value=self.discovery.node))
+            stack.enter_context(patch.object(handoff, "start_presence", side_effect=presence))
+            self.assertEqual(receiver.join(args, None, self.receiver["invitation"]["endpoints"], self.public), 0)
+            self.assertEqual(json.loads(output.getvalue())["discovery_presence"], "unavailable")
+
+
+class DiscoveryPresenceTests(unittest.TestCase):
+    def setUp(self):
+        private = TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        self.state = Path(private.name).resolve()
+        self.python = self.state / "python.exe"
+        self.python.touch()
+
+    def test_running_presence_is_reused_and_denied_presence_is_not_started(self):
+        with patch.object(handoff.sys, "platform", "linux"), \
+                patch.object(handoff.local_process, "capture",
+                             return_value=b'{"launcher":"active","status":"registered"}') as invoke:
+            self.assertEqual(handoff.start_presence(self.python, self.state), "registered")
+            invoke.assert_called_once()
+            self.assertIn("status", invoke.call_args.args[0])
+
+            invoke.reset_mock()
+            invoke.return_value = b'{"launcher":"inactive","status":"authorization_failed"}'
+            self.assertEqual(handoff.start_presence(self.python, self.state), "authorization_failed")
+            invoke.assert_called_once()
+
+    def test_windows_installs_the_console_free_interpreter_for_the_node(self):
+        pythonw = self.python.with_name("pythonw.exe")
+        pythonw.touch()
+        with patch.object(handoff.sys, "platform", "win32"), \
+                patch.object(handoff.local_process, "capture", side_effect=[
+                    b'{"launcher":"unavailable","status":"associated"}',
+                    b"",
+                    b'{"launcher":"running","status":"registered"}',
+                ]) as invoke:
+            self.assertEqual(handoff.start_presence(self.python, self.state), "registered")
+        status, install, confirmed = (call.args[0] for call in invoke.call_args_list)
+        self.assertEqual(status, confirmed)
+        self.assertEqual(status[0], str(self.python))
+        self.assertEqual(install, [str(pythonw), "-I", "-B", "-m", "vincula_discovery", "service",
+                                   "install", "--role=node", f"--state-dir={self.state}"])
+
+    def test_linux_reobserves_a_timed_out_install_without_replaying_it(self):
+        with patch.object(handoff.sys, "platform", "linux"), \
+                patch.object(handoff.local_process, "capture", side_effect=[
+                    b'{"launcher":"inactive","status":"service_inactive"}',
+                    TimeoutError(),
+                    b'{"launcher":"active","status":"registered"}',
+                ]) as invoke:
+            self.assertEqual(handoff.start_presence(self.python, self.state, loopback=True), "registered")
+        commands = [call.args[0] for call in invoke.call_args_list]
+        self.assertEqual([argv[6] for argv in commands], ["status", "install", "status"])
+        self.assertEqual(commands[1][0], str(self.python))
+        self.assertIn("--loopback", commands[1])
+
+    def test_registered_diagnostics_without_a_running_launcher_cannot_confirm_presence(self):
+        with patch.object(handoff.sys, "platform", "linux"), \
+                patch.object(handoff.local_process, "capture", side_effect=[
+                    b'{"launcher":"inactive","status":"registered"}',
+                    OSError(),
+                    b'{"launcher":"inactive","status":"registered"}',
+                ]):
+            self.assertEqual(handoff.start_presence(self.python, self.state), "unavailable")

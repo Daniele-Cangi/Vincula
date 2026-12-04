@@ -17,9 +17,10 @@ import secrets
 import socket
 import ssl
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread, Timer
-from time import monotonic
+from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 from cryptography import x509
@@ -27,6 +28,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+import local_process
 import node_enrollment
 import node_setup
 import nodes
@@ -274,20 +276,85 @@ def request(ticket, action, node_id, **extra):
             return decode(response.read(MAX_BODY + 1))
 
 
+def prepare_discovery_directory(state):
+    if sys.platform == "win32" and not state.exists():
+        # A scheduler task with a filtered token needs the account's own SID.
+        # Creating the directory from an elevated process can otherwise bind it
+        # to Administrators alone.
+        transfer_storage._directory(state, create=True, private=True)
+
+
 def join_discovery(ticket, python, state, *, loopback=False):
     ticket = validate_ticket(ticket)
     with pinned_connection(ticket):
         pass  # Confirm the handoff transport before using the D9 code.
+    state = Path(state).resolve()
+    prepare_discovery_directory(state)
     command = [str(python), "-I", "-B", "-m", "vincula_discovery", "setup",
-               f"--state-dir={Path(state).resolve()}", "--activation-stdin", "--no-service"]
+               f"--state-dir={state}", "--activation-stdin", "--no-service"]
     if loopback:
         command.append("--loopback")
     result = subprocess.run(command, input=(ticket["d9"] + "\n").encode("ascii"),
-                            capture_output=True, timeout=30)
+                            capture_output=True, timeout=30,
+                            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
     require(result.returncode == 0, "Discovery did not complete the association.")
     joined = decode(result.stdout)
     require(joined.get("status") == "associated", "Discovery did not confirm the receiver.")
     return professional.identity(joined["node_id"])
+
+
+def start_presence(python, state, *, loopback=False):
+    """Keep the approved node present via Discovery's owner-level launcher."""
+    windows = sys.platform == "win32"
+    running = "running" if windows else "active"
+    options = ["--role=node", f"--state-dir={state}"]
+    errors = (OSError, ValueError, local_process.CleanupUnconfirmed)
+
+    def call(executable, operation, *, timeout):
+        argv = [str(executable), "-I", "-B", "-m", "vincula_discovery", "service", operation, *options]
+        if loopback and operation == "install":
+            argv.append("--loopback")
+        return local_process.capture(argv, timeout=timeout, max_output=MAX_BODY)
+
+    def observe():
+        try:
+            data = decode(call(python, "status", timeout=5))
+            if isinstance(data, dict):
+                return data.get("launcher"), data.get("status")
+        except errors:
+            pass
+        return None, None
+
+    launcher, presence = observe()
+    if presence == "authorization_failed":
+        return "authorization_failed"
+    if launcher == running and presence == "registered":
+        return "registered"
+    install_sent = False
+    if launcher != running:
+        # A Windows logon task should run the GUI-subsystem interpreter, without
+        # allocating a console window. The status command still uses Python.exe.
+        executable = python.with_name("pythonw.exe") if windows else python
+        if not executable.is_file():
+            return "unavailable"
+        try:
+            call(executable, "install", timeout=22)
+            install_sent = True
+        except errors:
+            # The platform may have accepted the task before the CLI timed out.
+            # Reconcile the original profile status before reporting the result.
+            pass
+
+    deadline = monotonic() + 8
+    while True:
+        launcher, presence = observe()
+        if presence == "authorization_failed":
+            return "authorization_failed"
+        if launcher == running and presence == "registered":
+            return "registered"
+        if monotonic() >= deadline or (launcher != running and not install_sent):
+            return "starting" if launcher in {running, "activating"} else "unavailable"
+        sleep(.25)
 
 
 def activate(exchange, receiver, catalog, connection, release_directory, *, endpoint_index=0):

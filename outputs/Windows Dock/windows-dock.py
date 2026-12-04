@@ -560,8 +560,11 @@ class NodeEditor(Gtk.Window):
 
         def work():
             try:
-                node_catalog.join_professional(approved)
-                message = "Il controller ha ricevuto i dati. Attendi che il nodo risulti attivo sul controller."
+                presence = node_catalog.join_professional(approved)
+                message = {
+                    "registered": "Il controller ha ricevuto i dati. Discovery sta pubblicando la presenza.",
+                    "starting": "Il controller ha ricevuto i dati. Discovery si sta avviando.",
+                }.get(presence, "Il controller ha ricevuto i dati. La presenza Discovery resta da verificare.")
             except node_catalog.CatalogError as error:
                 message = str(error)
             GLib.idle_add(finish, message)

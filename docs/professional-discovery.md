@@ -54,6 +54,18 @@ proprietario. Un’installazione con percorsi personalizzati può fornire
 Il ricevente usa lo stesso rilascio Core approvato. Le sessioni MCP che
 usano questo catalogo vedono il nodo appena è verificato e pubblicato.
 
+Quando il controller accetta i dati del ricevente installato, Core usa
+il launcher Discovery dello stesso profilo per pubblicare la presenza.
+Su Linux è un’unità systemd utente. Su Windows è un’attività pianificata
+al login, avviata con `pythonw.exe`. Se il launcher sta già pubblicando,
+Core lo riusa. L’interfaccia riporta separatamente l’invio al controller
+e lo stato della presenza.
+
+Per un nuovo profilo Windows, Core assegna i permessi al SID dell’account.
+Il launcher può quindi usare i dati dell’associazione anche quando
+l’installazione avviene con un token elevato e l’attività gira con
+privilegi ordinari.
+
 Chiudere la finestra durante l’attesa rende inutilizzabile il ticket locale.
 Se il ricevente ha già inviato i dati, il controller porta a termine la
 verifica e mostra l’esito. I due profili Ask e Full restano selezionabili
@@ -107,9 +119,10 @@ il nuovo indirizzo con l’account, la porta, l’identità e il pin SSH già
 configurati. La prova chiede soltanto le informazioni del nodo e verifica
 gli UUID del nodo e del suo database Core.
 
-Il nodo deve continuare a pubblicare la propria presenza. L’associazione
-Core crea il profilo Discovery; l’avvio persistente del suo servizio
-resta da integrare nel percorso di installazione Professional.
+Il nodo deve continuare a pubblicare la propria presenza. Il launcher
+di Discovery segue le condizioni di avvio della piattaforma. Su Linux
+l’avvio prima del login va verificato con la configurazione systemd
+dell’account. Su Windows l’attività utente richiede il login.
 
 Prima di salvare il solo host, Core ricontrolla l’associazione Discovery,
 la scadenza dell’osservazione, la voce nel catalogo e il pin locale. Un
@@ -145,6 +158,7 @@ Dalla radice del Core, usando il Python in cui Discovery è installato:
 ```text
 python -m unittest discover -s agent -p test_professional.py
 python tools/check_professional_discovery.py --discovery-python PERCORSO_PYTHON
+python tools/check_professional_discovery.py --native-presence --discovery-python PERCORSO_PYTHON
 ```
 
 La prova avvia un controller effimero su loopback, associa un nodo
@@ -155,6 +169,14 @@ manifesto sintetico, un catalogo sentinella e file di stato
 temporanei. Il test copre l'autorizzazione del runtime. L'installazione
 del servizio, la scansione del QR con Mobile e la prova su rete fisica
 appartengono alle fasi di collaudo successive.
+
+La variante `--native-presence` crea un launcher temporaneo nel gestore
+servizi dell’utente. Verifica una pubblicazione successiva alla prima e
+rimuove il launcher alla fine. Con Discovery 0.13.0 e un controller
+su loopback, la prova ha osservato il rinnovo sia dall’unità systemd
+utente su Ubuntu sia dall’attività pianificata sul Lenovo. Sul Lenovo
+la prova ha usato il profilo nuovo con il SID dell’account e il
+launcher `pythonw.exe`.
 
 Con Discovery 0.13.0 e OpenSSH su loopback, il rilascio `dbf533c`
 ha recuperato il nodo da `127.0.0.1` a `127.0.0.2` in 19,23 secondi
