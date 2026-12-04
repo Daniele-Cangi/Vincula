@@ -98,10 +98,11 @@ class CatalogSelectionTests(unittest.TestCase):
         self.assertEqual((approved, identity, address), (ticket, controller, "192.0.2.1"))
         path.write_text('{"token":"replacement-ticket"}', encoding="ascii")
         command = ["/usr/bin/vincula-core", "join"]
-        response = subprocess.CompletedProcess(command, 0, b'{"ok":true,"status":"offer_submitted"}')
+        response = subprocess.CompletedProcess(command, 0,
+            b'{"ok":true,"status":"offer_submitted","discovery_presence":"registered"}')
         with patch.object(bridge.subprocess, "run", return_value=response) as run:
-            bridge.join_professional(approved)
-        run.assert_called_once_with(command, input=ticket, capture_output=True, timeout=185)
+            self.assertEqual(bridge.join_professional(approved), "registered")
+        run.assert_called_once_with(command, input=ticket, capture_output=True, timeout=240)
         response = subprocess.CompletedProcess(command, 1, b"", ticket)
         with patch.object(bridge.subprocess, "run", return_value=response):
             with self.assertRaises(bridge.CatalogError) as error:
