@@ -81,7 +81,7 @@ class DesktopLayoutTests(unittest.TestCase):
         checks = report["checks"]
         self.assertTrue(any(check["status"] == "present" for check in checks))
         self.assertTrue(all(check["status"] == "unverified" for check in checks if check["code"].startswith("tls_")))
-        self.assertTrue(any(check["code"] == "session_supervisor" and check["status"] == "missing" for check in checks))
+        self.assertTrue(any(check["code"] == "session_supervisor" and check["status"] == "unverified" for check in checks))
 
     def test_legacy_route_placeholder_does_not_claim_ssh_files_present(self):
         peer = self.document["nodes"][1]

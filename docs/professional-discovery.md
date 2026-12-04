@@ -98,6 +98,21 @@ ticket in corso. La prova usa un ricevente Linux temporaneo. Il collaudo
 sulle installazioni fisiche e l’avvio della presenza Windows prima del
 login rimangono da eseguire.
 
+### Verifica del desktop
+
+Dopo l’associazione, seleziona il computer nel catalogo e apri
+**Verifica nodo**. Il campo **Desktop** indica se il componente è da
+installare, se la verifica richiede un aggiornamento di Core o se il
+runtime installato e il suo supervisore rispondono. Il controllo usa la
+rotta Core già associata con l’impronta SSH e lo stato del destinatario
+attesi. Un nodo con un gruppo già attivo può risultare indisponibile
+per questa verifica.
+
+Il controllo legge la configurazione e verifica il supervisore. La
+condivisione di mouse, tastiera e appunti richiede il canale di controllo
+desktop e il consenso della sessione grafica. L’anteprima del layout
+rimanda a **Verifica nodo** per i computer associati tramite Core.
+
 ### Revoca dall’origine Core
 
 Per una nuova associazione Professional, il Core registra la coppia di UUID

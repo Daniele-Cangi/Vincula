@@ -2046,7 +2046,14 @@ internal sealed class DockWindow : Form
                 return profile + "; esecuzione generale " + native;
             }
             if (name == "worker" && state == "unverified") return "Servizio autonomo non verificato";
-            if (name == "desktop" && state == "unchecked") return "Consensi e sessione desktop non verificati";
+            if (name == "desktop")
+            {
+                if (state == "unchecked") return "Consensi e sessione desktop non verificati";
+                if (state == "verified") return "Runtime desktop e supervisore verificati. Il consenso grafico si controlla all’avvio del gruppo.";
+                if (state == "not_installed") return "Componente desktop da installare sul nodo.";
+                if (state == "requires_update") return "Aggiorna Vincula Core sul nodo per la verifica desktop.";
+                if (state == "unavailable") return "Verifica la sessione grafica, il componente desktop e l’eventuale gruppo già attivo.";
+            }
             return "Non verificato";
         }
 

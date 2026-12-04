@@ -451,6 +451,21 @@ def _remote_launcher(family):
     return "py.exe -3 -IBS -" if family == "windows" else "python3 -IBS -"
 
 
+def _paired_desktop(route, node_id, family):
+    try:
+        reply = node_ssh.core_json(route, {"action": "desktop-inspect"}, output_limit=4096)
+        if reply == {"error": "Unknown Core request action."}:
+            return {"state": "requires_update"}
+        info = reply["result"]
+        state = info["desktop"]["state"]
+        if ((info["node_id"], info["os_family"], info["state_id"]) == (node_id, family, route.core_state_id)
+                and state in ("verified", "not_installed", "unavailable")):
+            return {"state": state}
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
+        pass
+    return {"state": "unavailable"}
+
+
 def _probe(selection, path, node_id):
     local = node_id == selection.snapshot["registry"]["local"]
     checks = {"ssh": {"state": "unchecked"}, "identity": {"state": "unchecked"},
@@ -485,6 +500,7 @@ def _probe(selection, path, node_id):
         worker = info.get("worker")
         if isinstance(worker, dict) and worker.get("fresh") is True:
             checks["worker"] = {"state": "observed", "protocol_version": worker.get("protocol_version")}
+        checks["desktop"] = _paired_desktop(selection.route, node_id, selection.entry["family"])
         return checks
     else:
         command = _remote_launcher(selection.entry["family"])

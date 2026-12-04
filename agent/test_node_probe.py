@@ -105,6 +105,28 @@ class NodeProbeTests(unittest.TestCase):
         self.assertLessEqual(len(source), node_probe.MAX_REQUEST_BYTES)
         self.assertNotIn(str(self.path).encode(), source)
 
+    def test_paired_node_check_reports_authenticated_desktop_readiness_and_older_receivers(self):
+        before = nodes.snapshot(self.path)
+        entry = next(row for row in before["registry"]["nodes"] if row["id"] == self.peer_id)
+        state_id = str(uuid4())
+        entry["ssh"]["core_state_id"] = state_id
+        nodes.save(self.path, before["registry"])
+        result = {"node_id": self.peer_id, "os_family": "linux", "state_id": state_id,
+                  "desktop": {"state": "verified"}}
+        core = {"protocol_version": 1, "mode": "full", "native_execution_enabled": True, "worker": None}
+        cases = (({"result": result}, "verified"),
+                 ({"result": {**result, "state_id": str(uuid4())}}, "unavailable"),
+                 ({"error": "Unknown Core request action."}, "requires_update"))
+        with patch.object(node_probe.node_ssh, "core_node_info", return_value=core):
+            for response, expected in cases:
+                with self.subTest(expected=expected), patch.object(node_probe.node_ssh, "core_json",
+                                                                  return_value=response) as invoke:
+                    checks = self.check()["node_check"]["checks"]
+                    self.assertEqual(checks["desktop"], {"state": expected})
+                    self.assertEqual(checks["ssh"], {"state": "authenticated"})
+                    self.assertEqual(invoke.call_args.args[1], {"action": "desktop-inspect"})
+                    self.assertEqual(invoke.call_args.args[0].core_state_id, state_id)
+
     def test_local_probe_reads_real_fixture_without_claiming_ssh_or_worker_readiness(self):
         self.install_fixture()
         before_db = (self.root / "jobs.sqlite3").read_bytes()

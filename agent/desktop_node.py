@@ -44,7 +44,7 @@ def private_read(path, limit=1024 * 1024):
 
 def deployment():
     root = home()
-    security.private_directory(root)
+    security.private_directory(root, create=False)
     value = desktop_ssh.decode(private_read(root / "deployment.json"))
     managed.require(isinstance(value, dict) and set(value) == {
         "protocol", "artifact_root", "artifact_manifest_file", "artifact_manifest_sha256", "port", "enabled"}

@@ -2293,7 +2293,7 @@ CORE_RPC_COMMAND = node_ssh.CORE_RPC_COMMAND
 CORE_RPC_ACTIONS = frozenset({
     "list", "start", "status", "read", "stop", "batch", "resources", "process",
     "plan", "capability", "files", "discover", "shell", "large-files",
-    "copy-runtime", "copy-binding", "copy-metadata", "node-info",
+    "copy-runtime", "copy-binding", "copy-metadata", "node-info", "desktop-inspect",
 })
 
 
@@ -2360,6 +2360,41 @@ def _core_node_info(catalog):
             "state_id": state_id, "mode": access_mode, "native_execution_enabled": native_enabled,
             "worker": {field: worker[field] for field in ("generation", "protocol_version", "fresh")}
             if worker is not None else None}
+
+
+def _core_desktop_inspect(info):
+    """Report one optional desktop deployment using the installed owner helper."""
+    root = ROOT.parent / ("Vincula-Desktop" if WINDOWS else "vincula-desktop")
+    reply = {key: info[key] for key in ("node_id", "state_id", "os_family")}
+    script = root / "desktop_node.py"
+    try:
+        transfer_storage._directory(root, private=True)
+        for path in (script, root / "deployment.json"):
+            with transfer_storage._open(path, private=True):
+                pass
+    except FileNotFoundError:
+        return {**reply, "desktop": {"state": "not_installed"}}
+    except (OSError, ValueError):
+        return {**reply, "desktop": {"state": "unavailable"}}
+    try:
+        transfer_storage._directory(root / "control", private=True)
+        request = json.dumps({"action": "inspect", "node_id": info["node_id"]}).encode("ascii")
+        with TemporaryFile() as output:
+            completed = subprocess.run([sys.executable, "-I", "-B", str(script)], input=request, stdout=output,
+                                       stderr=subprocess.DEVNULL, env=node_ssh.environment(), timeout=8,
+                                       creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+            output.seek(0)
+            raw = output.read(4097)
+        if completed.returncode != 0 or len(raw) > 4096:
+            raise ValueError("Invalid desktop inspector output.")
+        observed = json.loads(raw)
+        result = observed["result"]
+        if (observed.get("ok") is not True or result["node_id"] != info["node_id"]
+                or result["family"] != info["os_family"]):
+            raise ValueError("The desktop inspector returned a different node.")
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
+        return {**reply, "desktop": {"state": "unavailable"}}
+    return {**reply, "desktop": {"state": "verified"}}
 
 
 def _bound_controller(key_binding):
@@ -2443,11 +2478,15 @@ def _dispatch_core_request(source, original_command, catalog, state_id, key_bind
     request = core_rpc_request(source, original_command)
     if key_binding is not None:
         _bound_controller(key_binding)
-    if request["action"] == "node-info":
+    if request["action"] in ("node-info", "desktop-inspect"):
+        desktop = request["action"] == "desktop-inspect"
+        if desktop and (set(request) != {"action", "expected_core_state_id"} or state_id is None
+                        or request["expected_core_state_id"] != state_id):
+            raise ValueError("Desktop inspection requires the original Core state UUID.")
         result = _core_node_info(catalog)
         if state_id is not None and result["state_id"] != state_id:
             raise ValueError("The destination Core state changed. Reauthorize this route locally.")
-        return result
+        return _core_desktop_inspect(result) if desktop else result
     expected = request.pop("expected_core_state_id", None)
     if state_id is not None and expected not in (None, state_id):
         raise ValueError("The destination Core state changed. Reverify the node before retrying.")
@@ -2526,7 +2565,7 @@ def main():
     commands.add_parser("journal-framed-stdin")
     commands.add_parser("process-stdin")
     core = commands.add_parser("core-stdin", help="Fixed-purpose framed Core RPC; no owner CLI operations.")
-    core.add_argument("--catalog", type=Path, help="Destination-local catalog for the node-info action.")
+    core.add_argument("--catalog", type=Path, help="Destination-local catalog for node identity and desktop inspection.")
     core.add_argument("--state-id", type=UUID, help="Bind a forced SSH authorization to this runtime state.")
     core.add_argument("--key-binding", type=UUID, help="Bind the forced SSH command to an owner-managed key.")
     commands.add_parser("large-files-stdin")

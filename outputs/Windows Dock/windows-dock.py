@@ -646,6 +646,10 @@ class NodeCheckEditor(Gtk.Window):
             ("helper", "unverified"): "Compatibilità dell’helper non verificata",
             ("worker", "unverified"): "Servizio autonomo non verificato",
             ("desktop", "unchecked"): "Consensi e sessione desktop non verificati",
+            ("desktop", "verified"): "Runtime desktop e supervisore verificati. Il consenso grafico si controlla all’avvio del gruppo.",
+            ("desktop", "not_installed"): "Componente desktop da installare sul nodo.",
+            ("desktop", "requires_update"): "Aggiorna Vincula Core sul nodo per la verifica desktop.",
+            ("desktop", "unavailable"): "Verifica la sessione grafica, il componente desktop e l’eventuale gruppo già attivo.",
         }
         if name == "ssh" and check.get("reason") == "local_node":
             return "Nodo locale: SSH non necessario"

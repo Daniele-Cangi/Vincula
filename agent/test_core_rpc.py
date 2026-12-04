@@ -61,6 +61,31 @@ class CoreFrameTests(unittest.TestCase):
             endpoint.assert_called_once()
             self.assertIsNone(jobs._EXPECTED_CORE_STATE.get())
 
+    def test_desktop_inspection_checks_key_and_exact_database_state_before_opening_desktop(self):
+        state, key = str(uuid4()), str(uuid4())
+        request = {"action": "desktop-inspect", "expected_core_state_id": state}
+        info = {"node_id": str(uuid4()), "state_id": state}
+        with patch.object(jobs, "_bound_controller") as bound, \
+                patch.object(jobs, "_core_node_info", return_value=info) as identity, \
+                patch.object(jobs, "_core_desktop_inspect", return_value={"desktop": {"state": "verified"}}) as inspect:
+            for candidate, pin in ((request, None), (request, str(uuid4())),
+                                   ({**request, "argv": ["arbitrary"]}, state)):
+                with self.subTest(candidate=candidate, pin=pin):
+                    self.assertIn("error", self.serve(self.frame(candidate), state_id=pin, key_binding=key))
+            inspect.assert_not_called()
+            identity.assert_not_called()
+            bound.side_effect = ValueError("The binding was withdrawn.")
+            self.assertIn("error", self.serve(self.frame(request), state_id=state, key_binding=key))
+            identity.assert_not_called()
+            bound.side_effect = None
+            identity.return_value = {**info, "state_id": str(uuid4())}
+            self.assertIn("error", self.serve(self.frame(request), state_id=state, key_binding=key))
+            inspect.assert_not_called()
+            identity.return_value = info
+            self.assertEqual(self.serve(self.frame(request), state_id=state, key_binding=key),
+                             {"result": {"desktop": {"state": "verified"}}})
+            inspect.assert_called_once_with(info)
+
     def test_owner_actions_and_non_api_commands_never_dispatch(self):
         with patch.object(jobs, 'dispatch', side_effect=AssertionError('No dispatch')):
             for action in ('init', 'worker', 'mode', 'approve', 'register', 'shutdown',
@@ -135,7 +160,7 @@ class CoreFrameTests(unittest.TestCase):
                 self.assertIn('original request ID', self.serve(packet)['error'])
 
     def test_every_existing_json_action_reaches_the_same_dispatcher(self):
-        for action in jobs.CORE_RPC_ACTIONS - {'node-info'}:
+        for action in jobs.CORE_RPC_ACTIONS - {'node-info', 'desktop-inspect'}:
             with self.subTest(action=action), patch.object(jobs, 'dispatch', return_value={}) as dispatch:
                 self.serve(self.frame({'action': action}))
                 dispatch.assert_called_once_with(action=action)
@@ -222,6 +247,30 @@ class CoreRuntimeTests(unittest.TestCase):
                 if process.poll() is None:
                     process.kill()
                 process.communicate(timeout=5)
+
+    def test_desktop_inspection_starts_only_the_private_fixed_helper_and_returns_no_paths(self):
+        with TemporaryDirectory(prefix="vincula-core-desktop-") as directory:
+            base = Path(directory).resolve()
+            name = "Vincula-Desktop" if jobs.WINDOWS else "vincula-desktop"
+            desktop = base / name
+            info = {"node_id": str(uuid4()), "state_id": str(uuid4()),
+                    "os_family": "windows" if jobs.WINDOWS else "linux"}
+            with patch.object(jobs, "ROOT", base / "jobs"):
+                self.assertEqual(jobs._core_desktop_inspect(info)["desktop"], {"state": "not_installed"})
+                self.assertFalse(desktop.exists())
+                jobs.transfer_storage._directory(desktop / "control", private=True, create=True)
+                payload = (
+                    "import json,sys\n"
+                    f"assert json.load(sys.stdin)=={{'action':'inspect','node_id':{info['node_id']!r}}}\n"
+                    f"print(json.dumps({{'ok':True,'result':{{'node_id':{info['node_id']!r},"
+                    f"'family':{info['os_family']!r},'local_path':'private fixture'}}}}))\n"
+                ).encode("ascii")
+                for path, data in ((desktop / "deployment.json", b"{}"), (desktop / "desktop_node.py", payload)):
+                    with jobs.transfer_storage._open(path, create=True, write=True, private=True) as stream:
+                        stream.write(data)
+                self.assertEqual(jobs._core_desktop_inspect(info), {**info, "desktop": {"state": "verified"}})
+                self.assertEqual(jobs._core_desktop_inspect({**info, "node_id": str(uuid4())})["desktop"],
+                                 {"state": "unavailable"})
 
     def test_real_workers_preserve_ask_full_exit_and_original_request(self):
         with TemporaryDirectory(prefix='vincula-core-json-') as name:
