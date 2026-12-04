@@ -696,7 +696,9 @@ class DesktopSupervisorTests(unittest.TestCase):
             self.close_guardian(process)
 
     def test_authorized_working_directory_is_preserved_with_confined_log(self):
-        self.start()
+        # This test checks the working directory and an explicit stop.
+        # Give Windows room for process startup and the intervening log read.
+        self.start(lease=20)
         working = desktop_security.private_directory(self.directory / "approved-work")
         plan = self.plan()
         command = plan["commands"][0]
@@ -706,8 +708,15 @@ class DesktopSupervisorTests(unittest.TestCase):
         log = Path(self.state()["components"][0]["log"])
         self.assertEqual(log, self.directory / plan["session_id"] / "input" / "stdout.log")
         self.assertIn("cwd=" + str(working), log.read_text())
-        self.call("stop")
-        wait_until(lambda: self.state()["state"] == "stopped")
+        requested = self.call("stop")
+        self.assertEqual(requested["reason"], "stopped", requested)
+
+        def stopped():
+            state = self.state()
+            self.assertIn(state["state"], {"stopping", "stopped"}, state)
+            return state["state"] == "stopped"
+
+        wait_until(stopped)
 
     def broaden_windows_acl(self, path):
         """Test-only fixture mutation, using fixed SID identifiers in temporary storage."""
