@@ -113,6 +113,14 @@ condivisione di mouse, tastiera e appunti richiede il canale di controllo
 desktop e il consenso della sessione grafica. L’anteprima del layout
 rimanda a **Verifica nodo** per i computer associati tramite Core.
 
+Il collaudo Ubuntu del 4 dicembre 2026 ha usato il pacchetto del commit
+`6590887`, Discovery e OpenSSH su loopback. Sullo stesso nodo appena
+associato, la verifica ha restituito in sequenza componente assente,
+supervisore indisponibile e runtime verificato dopo l’avvio del supervisore
+reale. L’endpoint del supervisore è rimasto invariato. Il motore era un
+artefatto sintetico con manifest verificato. Il collaudo non ha avviato
+una sessione di condivisione.
+
 ### Revoca dall’origine Core
 
 Per una nuova associazione Professional, il Core registra la coppia di UUID
