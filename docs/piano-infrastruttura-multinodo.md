@@ -122,8 +122,9 @@ ha verificato su Python 3.10 e 3.14 la vera console, l’assenza di
 una finestra visibile, lo stderr nello stesso flusso del terminale,
 la ripresa via MCP, il ridimensionamento, l’input e il codice di uscita 23.
 In Full, lo stop ha terminato anche il processo figlio. I test sono stati
-eseguiti su runner Windows temporanei. Sul Lenovo resta da attivare e
-qualificare il worker aggiornato.
+eseguiti su runner Windows temporanei. Il candidato ha poi superato
+anche il collaudo fisico da due origini sul Lenovo. Resta l’attivazione
+del worker operativo.
 
 Per le rotte Professional già associate, Core recupera l’indirizzo
 dopo la verifica SSH dello stesso nodo e dello stesso database. Una
@@ -170,6 +171,27 @@ Su Windows e Kali la migrazione aggiunge due tabelle e un indice per le
 sessioni terminale. Le prove hanno usato copie e runtime isolati. Al
 termine le tre installazioni operative rispondevano con la generazione
 osservata all’inizio.
+
+Il 4 dicembre 2026 Ubuntu e Kali hanno inoltre usato due server MCP
+stdio con il candidato `a151a70` per raggiungere lo stesso worker ConPTY
+isolato sul Lenovo. Le connessioni hanno usato gli host e le identità SSH
+già verificate, via Ethernet da Ubuntu e via Wi-Fi da Kali. Il comando
+Core dell’SSH esistente è stato indirizzato all’ingresso a frame della
+fixture con uno UUID di stato dedicato. Il collaudo ha usato il profilo Full.
+
+1. Ubuntu ha aperto il terminale a 22 righe e 88 colonne, ha letto 130 byte
+   e ha chiuso il client MCP.
+2. Kali ha ritrovato lo stesso UUID e la stessa richiesta. Ha portato
+   la console a 41 righe e 103 colonne, ha inviato input e ha ritentato
+   lo stesso evento. Il worker ha applicato l’input una sola volta e ha
+   restituito stdout, stderr e il codice di uscita 23.
+3. Un nuovo client Ubuntu ha riletto gli stessi byte dalla posizione 130
+   alla posizione 469 e ha confermato il medesimo esito. Lo SHA-256 del
+   tratto riletto era `56a8e9fdd6182b8a180a9cc6546fda9b59a9afb62b140b4c602b57de94fd08d5`.
+
+Il processo ha verificato che la console fosse invisibile. Il worker di
+prova è terminato con codice 0. I tre worker operativi hanno continuato
+a rispondere con le generazioni iniziali.
 
 - SHA-256 del manifest Core `a151a70` `431496dcfd57bf487c9b507a9df084f4d189d4da820b0c293c978614450cbdc0`
 - SHA-256 del pacchetto Debian `0.1.0~qaa151a70` `554674681d3370afbea578e7fae2a8e6318166744b29d39ee7c91b859ecc50b1`
