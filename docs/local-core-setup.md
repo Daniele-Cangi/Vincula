@@ -86,6 +86,21 @@ La copia viene eliminata al termine. Il report indica i file modificati e
 i lavori osservati nello snapshot. L’attivazione del worker rimane una
 fase separata.
 
+### Collaudo del passaggio fra worker
+
+Il controllo di manutenzione rifiuta l’attivazione se trova lavori in coda,
+claim trattenuti, trasferimenti incompleti o lock di copia in uso. Quando il
+runtime è libero, acquisisce quei lock e chiude le scritture sulle tabelle
+durevoli nella stessa transazione SQLite. Le osservazioni del worker
+continuano durante il passaggio. La riapertura richiede l’identità originale
+del database, la conservazione dei dati e un worker con attestazioni fresche.
+Se si avvia una nuova generazione, verifica anche il ritiro della precedente.
+
+La suite `test_core_maintenance.py` usa worker isolati. Copre l’attesa per
+lavori e trasferimenti, il passaggio al candidato e la ripresa dopo l’avvio
+fallito di un candidato. L’operatore deve ancora collegare questa procedura
+ai gestori di servizio e alla pubblicazione dei file sui PC installati.
+
 ## Dal runtime preparato al nodo utilizzabile
 
 Il passo successivo dell'installatore dovrà comporre il
