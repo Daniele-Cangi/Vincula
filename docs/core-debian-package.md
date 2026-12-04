@@ -127,11 +127,12 @@ accetta `--discovery-python` e `--discovery-state`.
 Il nodo compare nel catalogo MCP dell’origine dopo l’esito `active` del
 controller, che verifica identità, Full e raggiungibilità via SSH.
 
-Il wrapper non esegue `sudo` o `pkexec` e non produce popup. Il pin incorporato
-deve coincidere con quello dell'intento originale del proprietario. Dopo un
-aggiornamento del pacchetto il pin può cambiare: questa composizione non è un
-updater e rifiuta un'installazione preparata con un pin diverso. Non riscrive
-l'intento né sceglie implicitamente un nuovo rilascio per lavori già attivi.
+Il wrapper lavora con i permessi del proprietario. Dopo un aggiornamento,
+`join` usa il pin del pacchetto da cui viene eseguito. Verifica gli helper
+installati e, quando il pin differisce da quello iniziale, richiede una
+ricevuta fresca dello stesso worker per quegli helper. Conserva l’intento
+di installazione, il database e gli UUID originali. Se il nuovo rilascio è
+ancora in preparazione, completa prima l’attivazione del worker.
 
 L'entrypoint usa `/usr/bin/python3 -I`, disabilita la scrittura di bytecode prima
 di importare il Core e aggiunge soltanto la directory OS fissa dei moduli.
@@ -151,8 +152,7 @@ di competenza dell’installazione di rete. Il ruolo controller opzionale usa
 [SDK del controller](controller-sdk.md). Il comando `join` copre le installazioni
 Linux Full e l’app Ubuntu può importare un ticket generato
 [dall’app Windows o Ubuntu](professional-discovery.md#aggiungi-un-nodo-da-desktop).
-La creazione del ticket dall’app Ubuntu e il ricevente Professional su
-Windows restano da integrare.
+Il ricevente Windows usa la procedura Professional della propria app.
 
 Gli esiti di preparazione/installazione del ricevente conservano `ready: false`, `ssh_ready: false`,
 `execution_verified: false` e `headless_verified: false` fino ai rispettivi

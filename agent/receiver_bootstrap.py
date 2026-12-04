@@ -192,6 +192,7 @@ class InstalledReceiver:
     pin: str
     state_id: str
     discovery_node_id: str | None
+    expected_io_capability: dict | None = None
 
 
 def installed_receiver(catalog=None):
@@ -222,19 +223,23 @@ def installed_receiver(catalog=None):
             and request["uid"] == account.pw_uid and request["owner"] == account.pw_name
             and request["home"] == str(home) and request["profile"] == "full",
             "Join requires the existing owner's Full Core installation.")
-    pin = request["artifact_sha256"]
-    require(isinstance(pin, str) and professional.DIGEST.fullmatch(pin),
+    original_pin = request["artifact_sha256"]
+    require(isinstance(original_pin, str) and professional.DIGEST.fullmatch(original_pin),
             "The original Core installation pin is invalid.")
-    release = directory / ("release-" + pin)
-    source = Path(__file__).resolve().parents[1]
-    if source != release:
-        professional.verify_runtime_artifact(source, pin)
-    prepared = install.observe_prepared(install.private_read(directory / install.PREPARED_NAME, account),
-                                        root, catalog, release, request, account)
+    original_release = directory / ("release-" + original_pin)
+    release = Path(__file__).resolve().parents[1]
+    pin = professional.manifest_digest(release)
+    manifest = install.release_manifest(release, pin)
+    if pin == original_pin and release != original_release:
+        install.release_manifest(original_release, original_pin)
+    prepared = install.observe_prepared_identity(install.private_read(directory / install.PREPARED_NAME, account),
+                                                 root, catalog, request["profile"], account)
+    install.verify_prepared_helpers(root, manifest)
     discovery_node_id = request["discovery_node_id"]
     if discovery_node_id is not None:
         canonical_id(discovery_node_id)
-    return InstalledReceiver(catalog, release, pin, prepared["state_id"], discovery_node_id)
+    capability = install.core_service.release_io_capability(manifest) if pin != original_pin else None
+    return InstalledReceiver(catalog, release, pin, prepared["state_id"], discovery_node_id, capability)
 
 
 def require_installed_worker(installed):
@@ -242,6 +247,15 @@ def require_installed_worker(installed):
     require(info["state_id"] == installed.state_id and info["mode"] == "full"
             and info["native_execution_enabled"], "The installed Full Core identity or policy changed.")
     require(info["worker"] and info["worker"]["fresh"], "Start the installed Core worker before joining.")
+    if installed.expected_io_capability is not None:
+        # A staged release can match the files on disk while an older worker
+        # is still alive. Bind a new pairing to the active worker's report.
+        with jobs.transaction(read_only=True) as db:
+            worker = jobs.copy_io_state.worker_info(db)
+        require(worker["fresh"] and worker["state_id"] == installed.state_id
+                and worker["generation"] == info["worker"]["generation"]
+                and worker["capability"] == installed.expected_io_capability,
+                "Activate the verified Core release before joining.")
     return info
 
 

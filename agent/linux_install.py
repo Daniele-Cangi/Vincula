@@ -229,7 +229,7 @@ def identity(path, account, directory=False):
     return {'dev': str(info.st_dev), 'ino': str(info.st_ino)}
 
 
-def observe_prepared(record, root, catalog, release, request, account):
+def observe_prepared_identity(record, root, catalog, profile, account):
     require(type(record) is dict and set(record) == {'core', 'root', 'database'}, 'Invalid original preparation receipt.')
     core = record['core']
     require(type(core) is dict and set(core) == {'node_id', 'state_id', 'operation_id'}, 'Invalid original Core identities.')
@@ -242,14 +242,22 @@ def observe_prepared(record, root, catalog, release, request, account):
         database.execute('PRAGMA query_only=ON')
         database.execute('BEGIN')
         require(database.execute('SELECT state_id FROM resource_identity WHERE id=1').fetchone()[0] == core['state_id']
-                and database.execute('SELECT mode FROM policy').fetchone()[0] == request['profile']
+                and database.execute('SELECT mode FROM policy').fetchone()[0] == profile
                 and database.execute('SELECT enabled FROM direct_execution_policy WHERE id=1').fetchone()[0] == 1,
                 'The original Core identity or owner choices changed.')
-    manifest = release_manifest(release, request['artifact_sha256'])
+    return core
+
+
+def verify_prepared_helpers(root, manifest):
     for name in core_service.HELPERS:
         with STORE._open(root / name) as stream:
             require(sha256(stream.read(1024 * 1024 + 1)).hexdigest() == manifest['files'][AGENT_PREFIX + name]['sha256'],
-                    'An original prepared helper differs.')
+                    'An installed Core helper differs from the verified release.')
+
+
+def observe_prepared(record, root, catalog, release, request, account):
+    core = observe_prepared_identity(record, root, catalog, request['profile'], account)
+    verify_prepared_helpers(root, release_manifest(release, request['artifact_sha256']))
     return core
 
 
