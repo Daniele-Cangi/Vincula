@@ -238,6 +238,15 @@ Il collaudo verifica il percorso di scelta, copia e avvio. Il confronto
 prestazionale con il parallelo locale su Ubuntu, Lenovo e Kali richiede
 ancora una misura con carichi rappresentativi sulla loro rete.
 
+Lo stesso controllo è stato eseguito una volta su Ubuntu e Kali reali
+tramite SSH sulla rete Wi-Fi. Il totale è stato 2,19 s scegliendo Ubuntu,
+dove i file erano già presenti, e 9,05 s imponendo Kali, di cui 4,04 s
+per la copia dei 2 MiB. Entrambi i job hanno restituito il digest qui
+sopra e codice zero. Una nuova sessione MCP su Kali ha recuperato
+entrambi i piani e i risultati originali con `get_execution_plan`,
+usando Ubuntu come autorità. I file temporanei sono stati rimossi
+dopo il collaudo.
+
 ## Autorità, ripetizione e cambio di origine
 
 Conservare **entrambi** `plan_id` e `authority_node_id`. Il secondo è l’autorità

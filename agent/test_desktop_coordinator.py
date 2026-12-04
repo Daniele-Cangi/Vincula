@@ -105,9 +105,9 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.clock = Clock()
         self.network = Network(self.ids, self.clock)
 
-    def controller(self, **options):
+    def controller(self, *, timeout=2, **options):
         return coordinator.DesktopCoordinator(self.registry, self.revisions, self.commands, self.network,
-                                             clock=self.clock, timeout=0.1, **options)
+                                             clock=self.clock, timeout=timeout, **options)
 
     async def until(self, predicate):
         for _ in range(100):
@@ -318,7 +318,7 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.network = Network(self.ids, self.clock)
             entered, release = asyncio.Event(), asyncio.Event()
             self.network.gates[(self.ids[1], "prepare")] = entered, release
-            controller = self.controller()
+            controller = self.controller(timeout=0.1)
             task = asyncio.create_task(controller.start())
             await entered.wait()
             if cancel:
@@ -361,7 +361,7 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_bypasses_status_lock_and_queued_heartbeat_on_that_peer(self):
         node = self.ids[0]
-        controller = self.controller()
+        controller = self.controller(timeout=5)
         await controller.start()
         entered, release = asyncio.Event(), asyncio.Event()
         self.network.gates[(node, "status")] = entered, release
@@ -372,7 +372,10 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
             await self.until(lambda: all(any(peer == other and request["action"] == "heartbeat"
                                             for peer, request in self.network.calls) for other in self.ids[1:]))
             self.assertFalse(any(peer == node and request["action"] == "heartbeat" for peer, request in self.network.calls))
-            self.assertEqual((await controller.stop())["state"], "stopped")
+            # Stop must reach the peer while the status RPC still holds its lock.
+            stopped = await asyncio.wait_for(controller.stop(), timeout=2)
+            self.assertEqual(stopped["state"], "stopped")
+            self.assert_scoped_cleanup(controller)
             self.assertFalse(refreshing.done())
             self.assertFalse(renewing.done())
         finally:
@@ -382,7 +385,7 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_control_budget_includes_waiting_for_one_peer_lock(self):
         node = self.ids[0]
-        controller = self.controller()
+        controller = self.controller(timeout=0.1)
         await controller.start()
         lock = controller._node_locks[node]
         await lock.acquire()
