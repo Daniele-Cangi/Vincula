@@ -324,14 +324,23 @@ def load_result(runtime, ticket):
         return _authenticated_result(db, row, _validated_result(row, packet["result"]))
 
 
-def reconcile_completed(runtime, ticket):
-    """Caller already observed/reaped the original guardian and finished local."""
+def reconcile_completed(runtime, ticket, *, crash_receipt=None):
+    """Reconcile closed flow evidence after original guardian custody has ended."""
+    if crash_receipt is not None:
+        expected = dict(ticket["claim"], kind="copy-io-cleanup", protocol_version=1,
+                        intent_sha256=ticket["intent_sha256"], proof="guardian-tree-quiescent")
+        if state.canonical(crash_receipt) != state.canonical(expected):
+            raise ValueError("Crash recovery requires the exact original guardian cleanup.")
     result = load_result(runtime, ticket)
     if result is None:
         return False
     with runtime.transaction() as db:
         row, _ = state._ticket(db, ticket, held=False)
-        if row["finished"] is None or row["outcome"] != "completed":
+        if crash_receipt is not None:
+            if row["finished"] is not None:
+                return False
+            state.finish_local(db, crash_receipt, "completed")
+        elif row["finished"] is None or row["outcome"] != "completed":
             return False
         _authenticated_result(db, row, result)
         evidence = {"version": 1, "kind": "copy-io-reconciliation", "claim": ticket["claim"],

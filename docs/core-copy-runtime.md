@@ -85,9 +85,16 @@ nel ledger. Il cleanup dell'albero locale e quello degli endpoint sono due
 prove separate. Una risposta persa conserva l'incertezza e il tentativo
 originale: non autorizza un retry di un job o una nuova acquisizione automatica.
 
+Se il worker cade dopo che il helper ha salvato il risultato completo e il
+guardian ha attestato la chiusura dell'albero, il worker successivo riprende
+la riconciliazione sullo stesso UUID. Verifica le ricevute già registrate e
+chiude in una sola transazione lo slot I/O e il run. Il recupero non invia
+chiamate agli endpoint. Con una ricevuta locale e un risultato finale
+assente o incoerente, il run resta `unconfirmed`.
+
 ## Limiti della prima versione
 
-Non sono implementati rilancio automatico dopo crash, elezione di una nuova
+Non sono implementati rilancio automatico di copie interrotte, elezione di una nuova
 autorità, rate limiter, garanzie di banda o limiti OS rigidi di CPU/RAM. Un run
 incerto richiede riconciliazione esplicita; nessun TTL libera risorse incerte.
 La migrazione fra origini fisiche e il rollout sui PC reali richiedono un
@@ -113,7 +120,7 @@ la sorgente hanno SHA-256
 Sono trascorsi **317,757 secondi** dalla preparazione del piano al
 completamento, compresa l’associazione dei binding. È una misura end to
 end di una singola prova. Rimangono da qualificare la copia autonoma verso
-il Lenovo e il comportamento dopo l’arresto del worker durante un run.
+il Lenovo e il recupero su nodi fisici.
 
 Con `03b5224`, Kali ha ricevuto **4.194.325 byte** usando il catalogo del
 solo nodo locale e la chiave SSH dell’associazione. Ha completato il
@@ -132,6 +139,13 @@ mirati con warning trattati come errori. La prova con tre worker effettivi usa
 client/server MCP stdio prima di lasciare avanzare la copia. Hash finale,
 ricevuta di pubblicazione, cleanup dei guardian e slot I/O liberi sono verificati.
 Il trasporto del fixture esegue i ricevitori locali e non prova SSH o la rete.
+
+La prova di ripresa usa tre processi Linux isolati e due blocchi per un
+totale di 4 MiB più 257 byte. Il test invia `SIGKILL` all'autorità dopo
+la pubblicazione e la ricevuta locale, prima della scrittura dello stato
+finale. Il nuovo worker chiude il run originale, conserva il registro
+delle chiamate e libera lo slot I/O. Il file di destinazione mantiene
+lo SHA-256 atteso. Il trasporto locale della prova sostituisce OpenSSH.
 
 La suite completa precedente agli ultimi due fix del pool passa 841 test,
 con 21 esclusioni di piattaforma; la ricevuta distingue questa baseline dalla

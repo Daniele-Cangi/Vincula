@@ -111,9 +111,16 @@ class Runtime:
             if receipt is None:
                 return False
             with self.runtime.transaction() as db:
-                row = self.ledger.details(db, claim["run_id"])
-                outcome = row["outcome"] or "unconfirmed"
-            self._finish(ticket, receipt, outcome)
+                outcome = self.ledger.details(db, claim["run_id"])["outcome"]
+            if outcome is None and receipt["proof"] == "guardian-tree-quiescent":
+                controller = self.runtime.load_adapter("copy_controller")
+                try:
+                    if controller.reconcile_completed(self.runtime, ticket, crash_receipt=receipt):
+                        return True
+                except (ValueError, TypeError, KeyError):
+                    # The local slot can settle even if the flow evidence cannot.
+                    pass
+            self._finish(ticket, receipt, outcome or "unconfirmed")
             return True
 
     def _run(self, record):
