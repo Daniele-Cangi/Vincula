@@ -87,7 +87,19 @@ Timeout is measured after launch acknowledgment, excluding approval and queue wa
 
 An approved or preauthorized process runs with the worker account's operating-system permissions. It receives no additional elevation. This API is not an OS sandbox. File-root grants still scope the structured MCP file methods; arbitrary approved code has the normal filesystem access of its account.
 
-This initial API has no PTY/ConPTY, incremental stdin or streaming logs. `read_process` polls bounded log tails. Launching an application does not provide GUI automation or desktop-session consent. Those capabilities require their own desktop backend and authorization.
+`execute_process` uses input followed by EOF, and `read_process` polls bounded log tails. GUI automation and desktop-session consent use the desktop backend.
+
+## Linux native terminals
+
+Process protocol 3 runs a program on a genuine Linux PTY. It uses the owner's existing native-execution opt-in, Ask or Full policy, worker supervision, and resource admission. `get_terminal_support` reports whether the live worker supports terminals and gives its destination state UUID.
+
+- Use `open_terminal` with an explicit argv, a job UUID, and optionally an initial size, working directory, environment, timeout, and resource requirements. Ask approves the exact interactive session using the regular manifest SHA-256. Full starts the job under the worker's account.
+- Use `send_terminal_input` for base64 bytes and `resize_terminal` for rows and columns. Each call accepts a separate event UUID. Reuse an identical event UUID to check whether the control is pending, applied to the terminal, or discarded. Applied input has reached the PTY buffer. The program can consume it later.
+- Use `read_terminal` to poll the combined terminal stream. Output is base64-encoded terminal bytes, and `next_offset` is a byte offset. Keep the node, job UUID, and offset to resume from a different MCP connection. Use the existing `stop_job` to close the terminal.
+
+The worker holds the resource claim until its guardian completes process-tree cleanup. Closing an MCP client leaves the terminal running until the program exits, the owner stops it, or its timeout expires. A restarted worker discards pending input from the previous generation. New input requires the running job to retain its current destination authorization.
+
+Linux terminals require the protocol 3 worker and the additive terminal tables. The upgrade rehearsal can verify that the tables can be added while preserving existing data. The current activation command requires an unchanged schema, so deployment to a previously installed worker still requires an additive migration. Windows ConPTY remains pending.
 
 ## Verification
 

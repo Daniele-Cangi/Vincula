@@ -485,6 +485,24 @@ class ProcessDetails(JobDetails):
     outcome: ProcessOutcome | None
 
 
+class TerminalSupport(ProcessExecutionInfo):
+    interactive: bool
+    destination_state_id: UUID
+
+
+class TerminalOutput(Job):
+    manifest: dict[str, JsonValue]
+    outcome: ProcessOutcome | None
+    data_base64: str
+    next_offset: int
+
+
+class TerminalControl(BaseModel):
+    event_id: UUID
+    sequence: int
+    state: Literal["pending", "applied", "discarded"]
+
+
 def destination_process(node_id, operation, **fields):
     return destination_request(node_id, {"action": "process", "operation": operation,
                                         "protocol_version": jobs.direct_execution.PROTOCOL_VERSION, **fields})
@@ -645,6 +663,62 @@ async def read_process(node_id: NodeId, job_id: UUID, expected_state_id: UUID | 
     fields = ({"protocol_version": 2, "expected_state_id": str(expected_state_id)}
               if expected_state_id is not None else {})
     return await asyncio.to_thread(destination_process, node_id, "read", job_id=str(job_id), **fields)
+
+
+def destination_terminal(node_id, operation, **fields):
+    return destination_process(node_id, operation, protocol_version=jobs.direct_execution.TERMINAL_PROTOCOL_VERSION, **fields)
+
+
+TerminalDimension = Annotated[int, Field(ge=1, le=32767, strict=True)]
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_terminal_support(node_id: NodeId) -> TerminalSupport:
+    """Check whether the current destination worker supports native terminals."""
+    node = registered_node(node_id)
+    result = await asyncio.to_thread(destination_terminal, node.node_id, "info")
+    return TerminalSupport(node_id=node.node_id, **result)
+
+
+@mcp.tool()
+async def open_terminal(node_id: NodeId, job_id: UUID, argv: list[str], cwd: OptionalLiteralText = None,
+                        env: dict[str, str] | None = None, rows: TerminalDimension = 24, columns: TerminalDimension = 80,
+                        timeout_seconds: Annotated[int, Field(ge=1, le=3600, strict=True)] = 300,
+                        resources: ProcessResources | None = None,
+                        expected_state_id: UUID | None = None) -> ProcessDetails:
+    """Start an interactive program in a native destination terminal. Ask approves the exact interactive session;
+    Full queues it with the worker account's OS permissions. Reuse the job UUID to retry. Use stop_job to close.
+    """
+    return await asyncio.to_thread(destination_terminal, node_id, "execute", job_id=str(job_id), argv=argv,
+                                   cwd=cwd, env=env, terminal={"rows": rows, "columns": columns},
+                                   resources=resources.model_dump() if resources is not None else None,
+                                   timeout_seconds=timeout_seconds,
+                                   expected_state_id=str(expected_state_id) if expected_state_id is not None else None)
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def read_terminal(node_id: NodeId, job_id: UUID,
+                        offset: Annotated[int, Field(ge=0, le=2**63 - 1, strict=True)] = 0,
+                        limit: Annotated[int, Field(ge=1, le=32 * 1024, strict=True)] = 16 * 1024) -> TerminalOutput:
+    """Read terminal bytes, job state and outcome. Resume from next_offset, including from another MCP origin."""
+    return await asyncio.to_thread(destination_terminal, node_id, "terminal-read", job_id=str(job_id),
+                                   offset=offset, limit=limit)
+
+
+@mcp.tool()
+async def send_terminal_input(node_id: NodeId, job_id: UUID, event_id: UUID,
+                              data_base64: Annotated[str, Field(min_length=4, max_length=21848)]) -> TerminalControl:
+    """Queue up to 16 KiB of original terminal input bytes. Reuse the event UUID for an identical retry or status."""
+    return await asyncio.to_thread(destination_terminal, node_id, "terminal-control", job_id=str(job_id),
+                                   event_id=str(event_id), control="input", value=data_base64)
+
+
+@mcp.tool()
+async def resize_terminal(node_id: NodeId, job_id: UUID, event_id: UUID,
+                          rows: TerminalDimension, columns: TerminalDimension) -> TerminalControl:
+    """Queue a native terminal resize. Reuse the event UUID for an identical retry or status."""
+    return await asyncio.to_thread(destination_terminal, node_id, "terminal-control", job_id=str(job_id),
+                                   event_id=str(event_id), control="resize", value={"rows": rows, "columns": columns})
 
 
 class ExecutionInvocation(BaseModel):

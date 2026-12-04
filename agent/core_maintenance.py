@@ -23,7 +23,7 @@ CUSTODY = {
     "copy-io/controllers": "large_copy_controllers",
     "file-transfer-locks": "file_transfers",
 }
-LIVE_TABLES = {*core_service.ATTESTATIONS, "resource_worker", "worker_environment", "resource_worker_stops"}
+LIVE_TABLES = {*core_service.ATTESTATIONS, "resource_worker", "worker_environment", "resource_worker_stops", "terminal_worker"}
 RECORD_LIMIT = 32 * 1024 * 1024
 
 

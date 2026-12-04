@@ -4,6 +4,7 @@
 """Real MCP stdio execution, approvals and stop in a disposable HOME."""
 
 import asyncio
+import base64
 from contextlib import closing
 import json
 import os
@@ -141,6 +142,111 @@ class ProcessMCPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.terminal(client, stopped["id"], "cancelled"))["outcome"]["reason"], "stop")
             catalog = await self.call(client, "list_jobs")
             self.assertEqual(catalog["programs"], [])
+
+    @unittest.skipUnless(sys.platform == "linux", "The native PTY backend is Linux.")
+    async def test_terminal_ask_attach_resize_and_retry_inputs(self):
+        self.addCleanup(self.cli, "shutdown")
+        self.cli("process-access", "enable")
+        params = StdioServerParameters(command=sys.executable, args=[str(self.source.with_name("server.py"))], env=self.env)
+        program = """
+import os, sys, termios
+assert os.isatty(0) and os.isatty(1) and os.isatty(2)
+assert os.tcgetpgrp(0) == os.getpgrp()
+attrs = termios.tcgetattr(0)
+attrs[3] &= ~termios.ECHO
+termios.tcsetattr(0, termios.TCSANOW, attrs)
+rows, columns = os.get_terminal_size(0).lines, os.get_terminal_size(0).columns
+print(f'PTY READY {rows}x{columns}', flush=True)
+line = sys.stdin.readline().rstrip()
+size = os.get_terminal_size(0)
+print(f'PTY RESULT {size.lines}x{size.columns} {line}', flush=True)
+sys.exit(23)
+"""
+        key, event = str(uuid4()), str(uuid4())
+        payload = base64.b64encode("Ω input\n".encode()).decode("ascii")
+        async with Client(params, read_timeout_seconds=20) as client:
+            support = await self.call(client, "get_terminal_support")
+            self.assertTrue(support["interactive"])
+            request = {"job_id": key, "argv": [sys.executable, "-c", program], "rows": 21, "columns": 90,
+                       "expected_state_id": support["destination_state_id"]}
+            pending = await self.call(client, "open_terminal", **request)
+            self.assertEqual(pending["state"], "pending")
+            self.assertEqual(pending["manifest"]["original"]["terminal"], {"rows": 21, "columns": 90})
+            refused = await client.call_tool("send_terminal_input", dict(node_id=self.node, job_id=key, event_id=event,
+                                                                       data_base64=payload))
+            self.assertTrue(refused.is_error)
+            self.cli("approve", key, "--sha256", pending["manifest"]["sha256"])
+            deadline = time.monotonic() + 10
+            while True:
+                first = await self.call(client, "read_terminal", job_id=key)
+                if b"PTY READY 21x90" in base64.b64decode(first["data_base64"]):
+                    break
+                self.assertLess(time.monotonic(), deadline, first)
+                await asyncio.sleep(0.05)
+
+        async with Client(params, read_timeout_seconds=20) as resumed:
+            self.assertEqual((await self.call(resumed, "open_terminal", **request))["manifest"], pending["manifest"])
+            offset = first["next_offset"]
+            await self.call(resumed, "resize_terminal", job_id=key, event_id=str(uuid4()), rows=42, columns=101)
+            accepted = await self.call(resumed, "send_terminal_input", job_id=key, event_id=event, data_base64=payload)
+            duplicate = await self.call(resumed, "send_terminal_input", job_id=key, event_id=event, data_base64=payload)
+            self.assertEqual(accepted["sequence"], duplicate["sequence"])
+            changed = await resumed.call_tool("send_terminal_input", dict(node_id=self.node, job_id=key,
+                                                                          event_id=event, data_base64="YQo="))
+            self.assertTrue(changed.is_error)
+            text = bytearray()
+            deadline = time.monotonic() + 10
+            while True:
+                page = await self.call(resumed, "read_terminal", job_id=key, offset=offset, limit=5)
+                data = base64.b64decode(page["data_base64"])
+                self.assertEqual(page["next_offset"], offset + len(data))
+                text.extend(data)
+                offset = page["next_offset"]
+                if page["state"] == "completed" and not data:
+                    break
+                self.assertLess(time.monotonic(), deadline, page)
+                if not data:
+                    await asyncio.sleep(0.05)
+            self.assertEqual(bytes(text), "PTY RESULT 42x101 Ω input\r\n".encode())
+            self.assertEqual(page["exit_code"], 23)
+            self.assertEqual(page["outcome"]["reason"], "exit")
+            self.assertEqual(page["outcome"]["runtime_protocol_version"], 3)
+            self.assertEqual((await self.call(resumed, "send_terminal_input", job_id=key, event_id=event,
+                                              data_base64=payload))["state"], "applied")
+
+    @unittest.skipUnless(sys.platform == "linux", "The native PTY backend is Linux.")
+    async def test_terminal_full_stop_and_revoke_input(self):
+        self.addCleanup(self.cli, "shutdown")
+        self.cli("process-access", "enable")
+        self.cli("mode", "full")
+        params = StdioServerParameters(command=sys.executable, args=[str(self.source.with_name("server.py"))], env=self.env)
+        async with Client(params, read_timeout_seconds=20) as client:
+            job_id = str(uuid4())
+            deadline = time.monotonic() + 10
+            while True:
+                status = await self.call(client, "get_node_resources")
+                if status["worker"] and status["worker"]["observation_fresh"]:
+                    break
+                self.assertLess(time.monotonic(), deadline, status)
+                await asyncio.sleep(0.05)
+            terminal = await self.call(client, "open_terminal", job_id=job_id, argv=[
+                sys.executable, "-c", "import time; print('FULL READY', flush=True); time.sleep(120)"],
+                resources={"cpu_millis": 100, "memory_bytes": 64 * 1024})
+            self.assertIn(terminal["state"], {"queued", "running"})
+            deadline = time.monotonic() + 10
+            while True:
+                page = await self.call(client, "read_terminal", job_id=job_id)
+                if b"FULL READY" in base64.b64decode(page["data_base64"]):
+                    break
+                self.assertLess(time.monotonic(), deadline, page)
+                await asyncio.sleep(0.05)
+            self.cli("mode", "ask")
+            refused = await client.call_tool("resize_terminal", dict(node_id=self.node, job_id=job_id,
+                                                                     event_id=str(uuid4()), rows=42, columns=101))
+            self.assertTrue(refused.is_error)
+            await self.call(client, "stop_job", job_id=job_id)
+            finished = await self.terminal(client, job_id, "cancelled")
+            self.assertEqual(finished["outcome"]["reason"], "stop")
 
     async def test_resource_plan_real_stdio_parallel_admission_ask_and_scoped_stop(self):
         """Real private worker/MCP, cooperative budgets; no network or OS hard caps."""

@@ -69,7 +69,7 @@ def table_digests(db):
     import hashlib
     tables = {}
     for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
-        if name not in {"policy", "direct_execution_policy", "worker_environment", "resource_worker"}:
+        if name not in {"policy", "direct_execution_policy", "worker_environment", "resource_worker", "terminal_worker"}:
             columns = {"large_file_workers": "generation",
                        "large_copy_worker_attestations": "generation,state_id",
                        "copy_binding_workers": "generation,state_id",

@@ -5,6 +5,7 @@
 
 import argparse
 import base64
+import errno
 from contextlib import ExitStack, closing, contextmanager, suppress
 from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
@@ -17,6 +18,7 @@ import re
 import shutil
 import signal
 import sqlite3
+import struct
 import subprocess
 import sys
 import time
@@ -544,6 +546,16 @@ def dispatch_process(operation, protocol_version, job_id=None, **payload):
         key = str(UUID(job_id))
         if operation == "execute":
             direct_execution.queue(db, mode(db), key, protocol_version=protocol_version, **payload)
+        elif protocol_version == direct_execution.TERMINAL_PROTOCOL_VERSION and operation == "terminal-control":
+            if set(payload) != {"event_id", "control", "value"}:
+                raise ValueError("A terminal control requires its UUID, operation and value.")
+            return direct_execution.queue_terminal_control(db, key, payload["event_id"], payload["control"], payload["value"])
+        elif protocol_version == direct_execution.TERMINAL_PROTOCOL_VERSION and operation == "terminal-read":
+            if set(payload) != {"offset", "limit"}:
+                raise ValueError("Terminal output requires an offset and a page limit.")
+            direct_execution.terminal_manifest(db, key)
+            details = confirmed_process_details(job(db, key), direct_execution.result(db, key))
+            return dict(details, **terminal_output(key, **payload))
         elif operation == "stop" and protocol_version == 2 and set(payload) == {"expected_state_id", "expected_sha256"}:
             expected = payload["expected_state_id"]
             digest = payload["expected_sha256"]
@@ -566,15 +578,34 @@ def dispatch_process(operation, protocol_version, job_id=None, **payload):
                 raise ValueError("The targeted process read differs from its immutable destination state.")
         elif operation != "read" or payload:
             raise ValueError("Unknown direct process operation.")
-        details = read_output(db, key)
-        value = direct_execution.result(db, key)
-        # Legacy workers cannot launch a null-argv marker, but may report their own
-        # helper's exit as completed. Only the protocol-aware outcome is a process result.
-        if value["outcome"] is None and details["state"] in {"completed", "failed", "unconfirmed"}:
-            details.update(state="unconfirmed", exit_code=None)
-        elif value["outcome"] is not None:
-            details["exit_code"] = value["outcome"]["program_exit_code"]
-        return dict(details, **value)
+        return confirmed_process_details(read_output(db, key), direct_execution.result(db, key))
+
+
+def confirmed_process_details(details, value):
+    # Legacy workers may report a failed helper's exit without a native outcome.
+    if value["outcome"] is None and details["state"] in {"completed", "failed", "unconfirmed"}:
+        details.update(state="unconfirmed", exit_code=None)
+    elif value["outcome"] is not None:
+        details["exit_code"] = value["outcome"]["program_exit_code"]
+    return dict(details, **value)
+
+
+def terminal_output(job_id, offset, limit):
+    if (type(offset) is not int or not 0 <= offset <= 2**63 - 1
+            or type(limit) is not int or not 1 <= limit <= direct_execution.TERMINAL_PAGE_BYTES):
+        raise ValueError("Invalid terminal output page.")
+    path = ROOT / f"{job_id}.out"
+    try:
+        with transfer_storage._open(path) as stream:
+            if offset > os.fstat(stream.fileno()).st_size:
+                raise ValueError("The terminal offset is beyond the available output.")
+            stream.seek(offset)
+            output = stream.read(limit)
+    except FileNotFoundError:
+        if offset:
+            raise ValueError("The terminal offset is beyond the available output.") from None
+        output = b""
+    return {"data_base64": base64.b64encode(output).decode("ascii"), "next_offset": offset + len(output)}
 
 
 def set_mode(db, new_mode):
@@ -1012,6 +1043,107 @@ def launch_context(payload):
                             "executable": spec["argv"][0]}
 
 
+def resize_linux_terminal(fd, geometry):
+    import fcntl
+    import termios
+
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", geometry["rows"], geometry["columns"], 0, 0))
+
+
+@contextmanager
+def linux_launch(payload, claim):
+    if not isinstance(payload, dict) or "terminal" not in payload.get("request", {}):
+        with launch_context(payload) as (argv, options):
+            yield subprocess.Popen(argv, start_new_session=True, **options), None
+        return
+    if (set(payload) != {"protocol_version", "request"} or type(payload["protocol_version"]) is not int
+            or payload["protocol_version"] != LAUNCH_PROTOCOL_VERSION
+            or claim is None):
+        raise ValueError("The native terminal requires its original job claim.")
+    import fcntl
+    import pty
+    import termios
+
+    spec = direct_execution.request(**payload["request"], protocol_version=direct_execution.TERMINAL_PROTOCOL_VERSION,
+                                    _check_size=False)
+    if not Path(spec["argv"][0]).is_absolute() or spec["cwd"] is None or spec["env"] is None:
+        raise ValueError("The native terminal requires a resolved process specification.")
+
+    def controlling_terminal():
+        # This runs only inside the single-threaded Linux guardian.
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    master, slave = pty.openpty()
+    try:
+        try:
+            os.set_blocking(master, False)
+            resize_linux_terminal(slave, spec["terminal"])
+            proc = subprocess.Popen(spec["argv"], stdin=slave, stdout=slave, stderr=slave, cwd=spec["cwd"],
+                                    env=spec["env"], executable=spec["argv"][0], preexec_fn=controlling_terminal)
+        finally:
+            os.close(slave)
+        yield proc, master
+    finally:
+        os.close(master)
+
+
+def drain_terminal_output(master):
+    for _ in range(8):
+        try:
+            block = os.read(master, 8192)
+        except BlockingIOError:
+            return "waiting"
+        except OSError as error:
+            if error.errno == errno.EIO:  # Linux reports the closed slave this way.
+                return "closed"
+            raise
+        if not block:
+            return "closed"
+        sys.stdout.buffer.write(block)
+        sys.stdout.buffer.flush()
+    return "more"
+
+
+def apply_terminal_control(master, claim):
+    job_id = claim["job_id"]
+    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        pending = db.execute("SELECT 1 FROM terminal_controls WHERE job_id=? AND state='pending' LIMIT 1",
+                             (job_id,)).fetchone()
+    if pending is None:
+        return
+    with transaction() as db:
+        control = db.execute("SELECT sequence,operation,payload FROM terminal_controls "
+                             "WHERE job_id=? AND state='pending' ORDER BY sequence LIMIT 1", (job_id,)).fetchone()
+        if control is None:
+            return
+        manifest = direct_execution.terminal_manifest(db, job_id)
+        if resource_policy.claim_nonce(db, job_id, claim["generation"]) != claim["cleanup_nonce"]:
+            raise ValueError("Terminal control requires the original worker claim.")
+        if not direct_execution.terminal_authorized(db, job_id, manifest):
+            db.execute("UPDATE terminal_controls SET payload=NULL,state='discarded' WHERE job_id=? AND state='pending'",
+                       (job_id,))
+            return
+        sequence, operation, payload = control
+        try:
+            if operation == "resize":
+                resize_linux_terminal(master, direct_execution.terminal_size(json.loads(payload)))
+            elif operation == "input":
+                written = os.write(master, payload)
+                if written < len(payload):
+                    db.execute("UPDATE terminal_controls SET payload=? WHERE sequence=?", (payload[written:], sequence))
+                    return
+            else:
+                raise ValueError("Invalid queued terminal operation.")
+        except BlockingIOError:
+            return
+        except OSError as error:
+            if error.errno == errno.EIO:
+                return  # The slave closed before the control could be delivered.
+            raise
+        db.execute("UPDATE terminal_controls SET payload=NULL,state='applied' WHERE sequence=?", (sequence,))
+
+
 def supervise_linux(parent_pid, ready_fd, claim=None):
     import ctypes
 
@@ -1034,9 +1166,9 @@ def supervise_linux(parent_pid, ready_fd, claim=None):
     payload = json.load(sys.stdin)
     if interrupted or os.getppid() != parent_pid:
         raise RuntimeError("The worker exited before its program started.")
-    with launch_context(payload) as (argv, options):
+    with ExitStack() as stack:
         try:
-            proc = subprocess.Popen(argv, start_new_session=True, **options)
+            proc, master = stack.enter_context(linux_launch(payload, claim))
         except Exception as error:
             os.write(ready_fd, encode_launch_status({"error": str(error)}))
             write_cleanup(claim)  # Popen failed; no native program was created.
@@ -1046,13 +1178,20 @@ def supervise_linux(parent_pid, ready_fd, claim=None):
                 os.write(ready_fd, b'{"started":true}\n')
             while not interrupted and not exited(proc):
                 reap_linux_children(proc.pid)
+                if master is not None and drain_terminal_output(master) != "closed":
+                    apply_terminal_control(master, claim)
                 time.sleep(0.025)
         finally:
             try:
                 native_exited = exited(proc)
             finally:
                 stop_linux_program(proc)
-                write_cleanup(claim)
+                try:
+                    if master is not None:
+                        while drain_terminal_output(master) == "more":
+                            pass
+                finally:
+                    write_cleanup(claim)
     with suppress(BrokenPipeError):
         result = {"exit_code": proc.returncode}
         if isinstance(payload, dict):
@@ -1658,8 +1797,7 @@ def run_one(row, worker_lock=None, generation=None):
     code = None
     state = "unconfirmed"
     proc = None
-    direct = "program" in row.keys() and row["program"] in {
-        direct_execution.PROGRAM, getattr(direct_execution, "PROGRAM_V2", "@process-v2")}
+    direct = "program" in row.keys() and row["program"] in direct_execution.PROGRAMS.values()
     reason = "unconfirmed"
     cleanup = {"confirmed": True}
     claim = None
@@ -1786,6 +1924,7 @@ def work():
             db.execute("UPDATE jobs SET state='unconfirmed',finished=? WHERE state IN ('running','stopping')",
                        (time.time(),))
             resource_policy.worker_start(db, generation, platform="windows" if WINDOWS else "linux")
+            direct_execution.terminal_worker_started(db, generation)
         # Threads persist for the entire owner lifetime. Linux PDEATHSIG follows
         # the spawning thread, so do not retire it before its guardian's cleanup.
         pool = ThreadPoolExecutor(max_workers=resource_policy.MAX_JOBS, thread_name_prefix="vincula-job")
@@ -1905,7 +2044,7 @@ def claim_jobs(generation, limit, *, scan=None):
                 rows.append(dict(row))
             except (ValueError, TypeError, KeyError) as error:
                 db.execute("UPDATE jobs SET state='failed',finished=? WHERE id=? AND state='queued'", (time.time(), row["id"]))
-                if row["program"] in {direct_execution.PROGRAM, getattr(direct_execution, "PROGRAM_V2", "@process-v2")}:
+                if row["program"] in direct_execution.PROGRAMS.values():
                     direct_execution.record_outcome(db, row["id"], "failed", None, "launch_error", False)
                 large_files.finish_job(db, row["id"], True, "failed", None)
                 failures.append((row["id"], str(error)))

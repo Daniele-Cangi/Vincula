@@ -48,6 +48,8 @@ class PrepareCoreUpgradeTests(unittest.TestCase):
             db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?)",
                 (self.job_id, "fixture", "[]", "running", None, 1, None))
             db.execute("DROP TABLE copy_io_workers")
+            db.execute("DROP TABLE terminal_controls")
+            db.execute("DROP TABLE terminal_worker")
         files = {}
         for name in linux_install.REQUIRED:
             raw = Path(jobs.__file__).with_name(name).read_bytes()
@@ -73,6 +75,8 @@ class PrepareCoreUpgradeTests(unittest.TestCase):
         with closing(sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True)) as db:
             self.assertEqual(db.execute("SELECT id,state FROM jobs").fetchall(), [(self.job_id, "running")])
             self.assertFalse(db.execute("SELECT name FROM sqlite_master WHERE name='copy_io_workers'").fetchall())
+            self.assertFalse(db.execute("SELECT name FROM sqlite_master WHERE name IN "
+                                        "('terminal_worker','terminal_controls','terminal_control_queue')").fetchall())
         self.assertFalse(list(self.directory.glob(".rehearsal-*")))
 
     def test_prepare_reuses_the_candidate_and_leaves_existing_work_untouched(self):
@@ -86,6 +90,9 @@ class PrepareCoreUpgradeTests(unittest.TestCase):
         self.assertEqual(receipt["rehearsal"]["mode"], "full")
         self.assertTrue(receipt["rehearsal"]["native_execution_enabled"])
         self.assertIn(["table", "copy_io_workers"], receipt["rehearsal"]["added_schema"])
+        self.assertIn(["table", "terminal_worker"], receipt["rehearsal"]["added_schema"])
+        self.assertIn(["table", "terminal_controls"], receipt["rehearsal"]["added_schema"])
+        self.assertIn(["index", "terminal_control_queue"], receipt["rehearsal"]["added_schema"])
         self.assertEqual(receipt["rehearsal"]["activity"], {"running": 1})
         self.assertEqual(self.prepare(), receipt)
         self.assertEqual(core_upgrade.prepare(Path(receipt["staged_release"]), self.pin, self.catalog, self.directory),
