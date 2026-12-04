@@ -63,8 +63,8 @@ Un operatore o il gestore dei pacchetti deve prima verificare e installare il
 dell'entrypoint protetto dal sistema operativo; il builder non fornisce firme
 APT né un nuovo canale di distribuzione fidato.
 
-Dall’account che eseguirà il worker, apri un terminale e avvia la
-predisposizione Professional con un comando:
+Avvia la predisposizione Professional dal terminale dell’account che
+eseguirà il worker.
 
 ```bash
 vincula-core provision --profile full
@@ -88,8 +88,8 @@ che conserva le approvazioni per i lavori.
 ### Fasi separate
 
 Per un’installazione gestita o un host con una procedura amministrativa
-diversa, le fasi restano disponibili separatamente. Dall’account che
-eseguirà il worker:
+diversa, le fasi restano disponibili separatamente. Esegui `prepare`
+dall’account che eseguirà il worker.
 
 ```bash
 vincula-core prepare --profile full
@@ -196,3 +196,28 @@ manifest e payload, assenza di script di manutenzione e cache, entrypoint
 isolato e nessuna sostituzione di artefatti preesistenti. I controlli delle
 deleghe usano un installer fittizio; nessun test installa il pacchetto o unità
 di sistema. I test Debian vengono saltati quando `dpkg-deb` o Linux mancano.
+
+### Collaudo su un ricevente nuovo
+
+Il pacchetto del commit `86618af` è stato installato in una VM Ubuntu
+24.04 avviata da un’immagine Canonical firmata. Il comando
+`vincula-core provision --profile full` ha registrato e avviato il
+worker systemd e ha collegato il file di chiavi gestito alla
+configurazione OpenSSH del proprietario. La prova ha usato il `sudo`
+reale della VM, con elevazione già autorizzata per l’account di
+collaudo. La ripetizione del comando ha conservato l’UUID dello stato
+e la generazione del worker. La chiave SSH preesistente è rimasta
+utilizzabile e il worker ha eseguito un primo programma nativo con
+codice di uscita 7.
+[Immagine Canonical Ubuntu Minimal 24.04](https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261203/)
+
+Dopo un ricaricamento esplicito di OpenSSH all’interno della VM,
+Discovery 0.13.0 e il ticket di gruppo hanno associato il ricevente
+a due controller in loopback. Il proprietario ha presentato una sola
+volta il ticket al comando `vincula-core join`. Entrambe le sessioni
+MCP già aperte hanno visto il catalogo passare da tre a quattro
+nodi. Dalla prima è stato avviato un programma Full e dalla seconda
+sono stati letti il marker e il codice di uscita 7 dello stesso
+lavoro `53adf5e2-e3a3-4832-8103-c5f2febe1345`. Il worker originale
+era ancora attivo dopo l’associazione. Il collaudo ha usato il
+manifest Core `dea0256f920b9ce585131f29abb13f10508b6144ba43193b3c494f7fbe8d068c`.
