@@ -169,6 +169,18 @@ persistente disabilitato. Ogni ticket ha avuto la propria conferma del
 proprietario. La pubblicazione automatica a un gruppo di origini già
 autorizzate e il collaudo sui PC fisici restano da completare.
 
+Il collaudo successivo con Core `e772f7b` ha preparato due sessioni
+Discovery attive, creato il ticket di gruppo e verificato le identità
+mostrate dall’anteprima. Una sola consegna del file al ricevente ha
+pubblicato lo stesso quarto nodo in entrambe le sessioni MCP già aperte.
+La seconda origine ha letto il risultato del primo lavoro e ha eseguito
+ancora dopo la revoca della prima. In una seconda prova il ticket includeva
+anche un controller indisponibile. Il ricevente ha confermato due
+offerte su tre e ha segnalato il terzo esito come da verificare.
+
+Le due prove hanno usato Discovery 0.13.0 e OpenSSH in loopback. La
+raccolta dei ticket attivi avviene ancora tramite `pack-tickets`.
+
 ### Verifica del desktop
 
 Dopo l’associazione, seleziona il computer nel catalogo e apri
