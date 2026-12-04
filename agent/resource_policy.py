@@ -247,8 +247,10 @@ def _remaining(timestamp, now):
 
 def worker_status(db, now=None):
     """Observe the worker in the caller's existing SQLite snapshot."""
-    now = _clock(now)
     row = db.execute("SELECT generation,protocol,platform,heartbeat,observation FROM resource_worker WHERE id=1").fetchone()
+    # A heartbeat can commit while the reader is opening its snapshot.
+    # Compare against a clock sampled after that read.
+    now = _clock(now)
     worker = None
     if row:
         stopped = db.execute("SELECT 1 FROM resource_worker_stops WHERE generation=?", (row[0],)).fetchone() is not None

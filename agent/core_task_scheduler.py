@@ -13,6 +13,7 @@ import ntpath
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 from time import monotonic, sleep
 from uuid import UUID
 
@@ -28,6 +29,7 @@ PASSWORD_LOGON, S4U_LOGON, INTERACTIVE_LOGON = 1, 2, 3
 LOGON_TYPES = {PASSWORD_LOGON: "password", S4U_LOGON: "s4u", INTERACTIVE_LOGON: "interactive"}
 ENUM_HIDDEN = 1
 TASK_NOT_RUNNING = 0x8004130B
+BOOT_TRIGGER = 8
 WAIT_OBJECT_0, WAIT_TIMEOUT = 0, 258
 
 
@@ -56,6 +58,34 @@ def _norm(path):
     return ntpath.normcase(ntpath.normpath(path))
 
 
+def com_hresult(error):
+    embedded = error.excepinfo[5] if error.excepinfo else 0
+    return (embedded or error.hresult) & 0xFFFFFFFF
+
+
+def worker_definition(scheduler, root, interpreter, owner, logon, *, at_startup):
+    require(logon in LOGON_TYPES and (not at_startup or logon != INTERACTIVE_LOGON),
+            "A Windows startup worker needs a background owner logon.")
+    definition = scheduler.NewTask(0)
+    definition.Principal.UserId = owner
+    definition.Principal.LogonType = logon
+    definition.Principal.RunLevel = 0  # Least privilege.
+    settings = definition.Settings
+    settings.Enabled = True
+    settings.AllowDemandStart = True
+    settings.ExecutionTimeLimit = "PT0S"
+    settings.MultipleInstances = 2  # Ignore another start.
+    settings.Hidden = logon != INTERACTIVE_LOGON
+    settings.DisallowStartIfOnBatteries = False
+    settings.StopIfGoingOnBatteries = False
+    if at_startup:
+        definition.Triggers.Create(BOOT_TRIGGER).Enabled = True
+    action = definition.Actions.Create(0)
+    action.Path = str(interpreter)
+    action.Arguments = subprocess.list2cmdline(["-I", "-B", str(root / "jobs.py"), "worker"])
+    return definition
+
+
 def task_instances(scheduler, task):
     if not task.Definition.Settings.Hidden:
         running = task.GetInstances(0)
@@ -72,8 +102,7 @@ def task_instances(scheduler, task):
         try:
             path = _norm(instance.Path)
         except pywintypes.com_error as error:
-            code = error.excepinfo[5] if error.excepinfo else error.hresult
-            if code & 0xFFFFFFFF != TASK_NOT_RUNNING:
+            if com_hresult(error) != TASK_NOT_RUNNING:
                 raise
             continue
         if path == owner_path:
@@ -391,10 +420,16 @@ class TaskSchedulerWorker:
         self._verify_generation(self.selected, receipt["generation"])
 
     def _verify_generation(self, process, generation):
-        self._verify_processes(process)
-        worker = self._worker()
-        require(worker and worker["generation"] == generation and worker["fresh"] and worker["observation_fresh"],
-                "The selected task worker is not ready.")
+        until = monotonic() + 10
+        while True:
+            self._verify_processes(process)
+            worker = self._worker()
+            require(worker and worker["generation"] == generation and not worker["stopped"],
+                    "The selected task worker changed or stopped.")
+            if worker["fresh"] and worker["observation_fresh"]:
+                return
+            require(monotonic() < until, "The selected task worker did not publish a fresh observation.")
+            sleep(0.15)
 
     def verify_current(self):
         self._verify_generation(self.original, self.generation)

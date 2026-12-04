@@ -8,7 +8,6 @@ from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -18,24 +17,20 @@ from uuid import uuid4
 from check_systemd_activation import core_activation, jobs, prepare, recover_interruption, wait_worker
 import core_task_scheduler
 import transfer_storage as storage
+import windows_worker_install
 
 
 def register(scheduler, folder, name, root, logon):
-    definition = scheduler.NewTask(0)
     owner = storage._windows_account()[1]
-    definition.Principal.UserId = owner
-    definition.Principal.LogonType = logon
-    definition.Principal.RunLevel = 0  # Least privilege.
-    settings = definition.Settings
-    settings.ExecutionTimeLimit = "PT0S"
-    settings.MultipleInstances = 2  # Ignore another start.
-    settings.Hidden = logon == core_task_scheduler.S4U_LOGON
-    settings.DisallowStartIfOnBatteries = False
-    settings.StopIfGoingOnBatteries = False
-    action = definition.Actions.Create(0)
-    action.Path = sys.executable
-    action.Arguments = subprocess.list2cmdline(["-I", "-B", str(root / "jobs.py"), "worker"])
-    return folder.RegisterTaskDefinition(name, definition, 2, owner, None, logon)  # Create only.
+    background = logon == core_task_scheduler.S4U_LOGON
+    definition = core_task_scheduler.worker_definition(scheduler, root, sys.executable, owner, logon,
+                                                       at_startup=background)
+    task = folder.RegisterTaskDefinition(name, definition, 2, owner, None, logon)  # Create only.
+    if background:
+        triggers = task.Definition.Triggers
+        assert triggers.Count == 1 and triggers.Item(1).Type == core_task_scheduler.BOOT_TRIGGER
+        assert triggers.Item(1).Enabled
+    return task
 
 
 def settle(scheduler, task, root, timeout):
@@ -151,6 +146,40 @@ def check(scheduler, folder, home, fail, *, interruption=None, background=False)
         retire(scheduler, task, folder, name, root)
 
 
+def check_boot_install(scheduler, folder, home):
+    profile = storage._directory(home / "profile", private=True, create=True)
+    root, source, pin, catalog, state_id = prepare(profile, False)
+    for name in jobs.HELPERS:
+        (root / name).write_bytes((source / "agent" / name).read_bytes())
+    database = root / "jobs.sqlite3"
+    with closing(sqlite3.connect(database)) as db, db:
+        jobs.direct_execution.set_enabled(db, True)
+    name = "Vincula Core QA " + uuid4().hex
+    manager = core_task_scheduler.TaskSchedulerWorker(root, name)
+    manager._connect()
+    try:
+        # Use the real installer and Scheduler with an isolated task name and database.
+        with patch.multiple(jobs, ROOT=root, DATABASE=database), \
+                patch.object(windows_worker_install.scheduler, "TaskSchedulerWorker", return_value=manager):
+            preview = windows_worker_install.configure(source, pin, catalog, core_task_scheduler.S4U_LOGON)
+            assert not preview["registered"] and preview["boot_trigger"], preview
+            assert windows_worker_install.registered_task(manager) is None
+            installed = windows_worker_install.configure(source, pin, catalog, core_task_scheduler.S4U_LOGON,
+                                                          apply=True)
+            assert installed["registered"] and installed["changed"] and installed["worker_ready"], installed
+            repeated = windows_worker_install.configure(source, pin, catalog, core_task_scheduler.S4U_LOGON,
+                                                         apply=True)
+            assert not repeated["changed"] and repeated["generation"] == installed["generation"], repeated
+            assert jobs._core_node_info(catalog)["mode"] == "ask"
+            assert installed["state_id"] == repeated["state_id"] == state_id
+            return {"boot_task_registered": True, "worker_ready": True, "idempotent": True,
+                    "state_preserved": True, "mode": "ask"}
+    finally:
+        task = windows_worker_install.registered_task(manager)
+        if task is not None:
+            retire(scheduler, task, folder, name, root)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--background", action="store_true", help="Use disposable S4U tasks in Windows session 0.")
@@ -173,6 +202,9 @@ def main():
         with TemporaryDirectory(prefix="vincula-task-qa-") as directory:
             reports.append(check(scheduler, folder, Path(directory).resolve(), fail, interruption=interruption,
                                  background=args.background))
+    if args.background:
+        with TemporaryDirectory(prefix="vincula-task-qa-") as directory:
+            reports.append(check_boot_install(scheduler, folder, Path(directory).resolve()))
     print(json.dumps(reports, sort_keys=True))
 
 

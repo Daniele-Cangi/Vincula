@@ -190,8 +190,36 @@ del GUID dell’istanza, dei processi e del lock restano parte del passaggio.
 [Enumerazione dei task in esecuzione](https://learn.microsoft.com/windows/win32/taskschd/enumerating-tasks-and-displaying-task-information)
 
 La prova usa l’avvio su richiesta e un profilo isolato. Restano
-l’installazione del task operativo con avvio al boot, la verifica prima
-del login e la prova con accesso registrato tramite password.
+la verifica dell’avvio prima del login e la prova con accesso registrato
+tramite password sul nodo operativo.
+
+### Registrare l’avvio su un nuovo nodo Windows
+
+Per un nodo già preparato con `local_setup.py`, apri una console
+Windows con l’account del proprietario. Il pacchetto Core fornisce
+`windows_worker_install.py`.
+
+```text
+python.exe -I -B agent/windows_worker_install.py --manifest-sha256 SHA256_DEL_MANIFEST_CORE --apply
+```
+
+Il comando verifica il manifest e i file installati, registra il task
+`Vincula Agent Worker` con trigger all’avvio e lo avvia subito. Windows
+conserva la credenziale del task. Il proprietario la inserisce nella
+console durante la prima registrazione. Il catalogo, il database e il
+profilo Ask o Full restano quelli già preparati.
+
+Con `--logon s4u` si può usare il profilo senza password con i limiti
+di accesso di Windows. Senza `--apply` il comando mostra il piano e
+controlla un’eventuale registrazione esistente. Una seconda esecuzione
+riconosce una registrazione corrispondente e verifica il worker.
+Sul Lenovo, il collaudo con un profilo privato ha osservato un
+`BootTrigger` attivo e un worker pronto dopo l’avvio su richiesta.
+Ha conservato lo UUID del database e il profilo Ask. La ripetizione
+ha osservato la stessa generazione senza creare un altro task.
+
+Per passare da un task operativo interattivo a quello di avvio serve
+ancora la procedura di migrazione del task esistente.
 
 ### Riprendere un’attivazione interrotta
 

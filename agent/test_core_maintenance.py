@@ -26,6 +26,47 @@ import transfer_storage as storage
 
 
 class WindowsTaskDefinitionTests(unittest.TestCase):
+    def test_readiness_waits_for_a_sample_from_the_same_task_generation(self):
+        manager = core_task_scheduler.TaskSchedulerWorker(Path("fixture"))
+        process, generation = object(), str(uuid4())
+        stale = {"generation": generation, "stopped": False, "fresh": True, "observation_fresh": False}
+        fresh = dict(stale, observation_fresh=True)
+        with patch.object(manager, "_verify_processes") as verify, \
+                patch.object(manager, "_worker", side_effect=[stale, fresh]), \
+                patch.object(core_task_scheduler, "sleep"):
+            manager._verify_generation(process, generation)
+            self.assertEqual(verify.call_count, 2)
+        with patch.object(manager, "_verify_processes"), \
+                patch.object(manager, "_worker", return_value=dict(fresh, generation=str(uuid4()))), \
+                self.assertRaisesRegex(ValueError, "changed or stopped"):
+            manager._verify_generation(process, generation)
+
+    def test_boot_definition_uses_a_limited_owner_and_direct_python_action(self):
+        created = {}
+
+        def append(kind, flag):
+            entry = SimpleNamespace(type=flag)
+            created[kind] = entry
+            return entry
+
+        task = SimpleNamespace(Principal=SimpleNamespace(), Settings=SimpleNamespace(),
+                               Triggers=SimpleNamespace(Create=lambda flag: append("trigger", flag)),
+                               Actions=SimpleNamespace(Create=lambda flag: append("action", flag)))
+        scheduler = SimpleNamespace(NewTask=lambda _flags: task)
+        root, interpreter = Path("Core State"), Path("Python/python.exe")
+        for logon in (core_task_scheduler.PASSWORD_LOGON, core_task_scheduler.S4U_LOGON):
+            result = core_task_scheduler.worker_definition(scheduler, root, interpreter, "fixture-owner", logon,
+                                                            at_startup=True)
+            self.assertEqual((result.Principal.UserId, result.Principal.RunLevel), ("fixture-owner", 0))
+            self.assertTrue(result.Settings.AllowDemandStart)
+            self.assertEqual((created["trigger"].type, created["trigger"].Enabled), (8, True))
+            self.assertEqual(created["action"].Path, str(interpreter))
+            self.assertEqual(created["action"].Arguments,
+                             subprocess.list2cmdline(["-I", "-B", str(root / "jobs.py"), "worker"]))
+        with self.assertRaisesRegex(ValueError, "background owner logon"):
+            core_task_scheduler.worker_definition(scheduler, root, interpreter, "fixture-owner",
+                                                   core_task_scheduler.INTERACTIVE_LOGON, at_startup=True)
+
     def test_hidden_instances_are_filtered_by_full_scheduler_path(self):
         class ComError(Exception):
             def __init__(self, code):
