@@ -65,11 +65,42 @@ Discovery e Mobile. [Collaudo sui tre PC](collaudo-core27-mcp40-20261202.md),
 | 1. Associazione Professional | Gli installer Linux e [Windows](professional-discovery.md#predisposizione-openssh-su-windows) collegano il file di chiavi gestito preservando le configurazioni esistenti compatibili. Un ticket collega D9 allo scambio autenticato di chiave e invito Core. Un ricevente già installato conserva UUID, registro, database e worker. Nel collaudo Linux una sessione MCP già aperta vede il quarto nodo ed esegue un lavoro Full. **Aggiungi nodo** [genera e importa il ticket su Windows e Ubuntu](professional-discovery.md#aggiungi-un-nodo-da-desktop). La [revoca Professional](professional-discovery.md#revoca-dallorigine-core) blocca le nuove richieste, ritira la chiave dal ricevente e ritenta la consegna dal server MCP. Restano il rollout, l’attivazione dei listener già avviati e il recupero dopo riavvio o cambio IP. |
 | 2. Operatività senza login | Completare il servizio di sistema Ubuntu, il worker e l’identità di servizio Windows. Qualificare ricezione e partenze delle connessioni dopo boot e sblocco del disco, senza login grafico. Kali è già stato collaudato come destinatario. |
 | 3. Terminali nativi | Il PTY è attivo su Ubuntu e ConPTY è attivo sul Lenovo. Il candidato ha completato le sei rotte fisiche e ripreso lo stesso lavoro sul Lenovo da due origini. Le prove locali coprono Ask, Full e stop. Restano l’attivazione del worker su Kali e la qualifica da tutte le sessioni installate. [API e collaudo](native-process-mcp.md#native-terminals). |
-| 4. Trasferimenti e aggiornamenti | Portare blocchi binari e staging sul canale Core, qualificare la copia autonoma end to end e chiudere per piattaforma aggiornamento, ripresa e rollback. |
+| 4. Trasferimenti e aggiornamenti | I blocchi dei dataset grandi usano il canale Core sulle rotte associate. Il collaudo Windows in sessione 0 verifica anche l’aggiornamento dei comandi SSH gestiti e il rollback. Restano lo staging dei trasferimenti ordinari sul canale Core, il collaudo della copia autonoma end to end e il rollout fisico. [Protocollo e collaudi](core-json-ingress.md#binary-large-file-transfers). |
 | 5. Calcolo distribuito | L’anteprima usa risorse correnti e campioni di copia per confrontare input locali e remoti. Sul benchmark della triade ha scelto Ubuntu con i dati da copiare e il Lenovo con i dati già presenti. Resta la misura end to end delle assegnazioni scelte, rispetto al parallelo locale su carichi rappresentativi. [Anteprima e collaudo](resource-scheduling.md#anteprima-con-i-costi-dei-dati). |
 | 6. Desktop e rilascio | Verificare la stabilità prolungata del gruppo Windows–Ubuntu–Kali e i consensi Wayland. Collaudare su un quarto PC reale appena disponibile e completare la distribuzione firmata prevista dal pacchetto Mobile. |
 
 ### Aggiornamento del Core al 4 dicembre 2026
+
+#### Verifica dei client MCP e dell’assegnazione
+
+Il candidato `a551124` ha esposto 46 strumenti da due server MCP
+temporanei su Ubuntu e Kali. Entrambi hanno letto risorse recenti di
+Ubuntu e Kali. La sessione di prova su Kali ha raggiunto anche il Lenovo
+tramite il suo indirizzo Wi-Fi registrato. Nello stesso collaudo la
+rotta Ethernet del Lenovo dal catalogo Ubuntu era irraggiungibile.
+Le prove hanno usato copie dei cataloghi e i worker operativi, senza
+aggiornare le installazioni o riavviare servizi.
+
+L’anteprima ha scelto il nodo che disponeva già dei dati: prima Kali,
+poi Ubuntu, invertendo su quale nodo simulare la copia di 64 MiB a
+1 MiB/s. Da Kali l’anteprima ha incluso tutti e tre i nodi e ha scelto
+il Lenovo quando entrambi i candidati Linux richiedevano la copia.
+I tempi di copia erano campioni sintetici.
+
+Da Ubuntu lo stesso candidato ha inviato un piano di due processi
+Python brevi, uno su Ubuntu e uno su Kali. Entrambi hanno restituito
+il proprio output e il codice 0. Un altro client su Kali ha recuperato
+il piano originale con gli stessi UUID dei due lavori, output, codici
+di uscita e SHA-256 del manifest `1d3a422880c87ecac77ca3c891f592da57fb262cddfda8e6ad6d3b3ee1fa92e0`.
+È un collaudo di esecuzione e ripresa fra due origini. Il confronto
+prestazionale resta quello del benchmark a tre nodi.
+
+Una suite di 91 test per nodo ha esercitato lo stesso artefatto
+su Ubuntu e Kali, con worker e database temporanei. Copre i frame Core,
+le policy Ask e Full, il recupero dei piani e il trasferimento a blocchi.
+[Collaudo nativo Windows](core-json-ingress.md#binary-large-file-transfers).
+
+#### Precontrollo degli aggiornamenti sui tre PC
 
 Il rilascio candidato è stato preparato sui tre PC. Il collaudo ha letto lo
 stato MCP nelle nove combinazioni origine–destinazione. La prova
