@@ -169,6 +169,7 @@ class CoreDebTests(unittest.TestCase):
                                 capture_output=True, text=True, env=environment, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('prepare', result.stdout)
+        self.assertIn('provision', result.stdout)
         self.assertEqual(before, {str(path.relative_to(extracted)) for path in extracted.rglob('*')})
 
     def test_existing_destination_and_missing_installer_are_refused(self):
@@ -271,6 +272,51 @@ class CoreDebBoundaryTests(unittest.TestCase):
         self.assertEqual(fake.main.call_args_list[1].args[0], ['mcp-serve', '--release-dir',
             '/usr/lib/vincula-core/source', '--manifest-sha256', 'a' * 64])
 
+    def test_provision_uses_one_admin_invocation_after_owner_preparation(self):
+        for profile in ('ask', 'full'):
+            with self.subTest(profile=profile):
+                namespace = self.wrapper()
+                namespace['_verified_source'] = lambda: Path('/usr/lib/vincula-core/source')
+                checked = Mock()
+                namespace['_protected'] = checked
+                steps = Mock()
+                steps.prepare.return_value = 0
+                steps.install.return_value = SimpleNamespace(returncode=7)
+                with patch.object(os, 'getuid', return_value=1000), patch.object(os, 'geteuid', return_value=1000), \
+                        patch.object(sys, 'path', list(sys.path)), \
+                        patch.object(namespace['pwd'], 'getpwuid', return_value=SimpleNamespace(pw_name='receiver')) as lookup, \
+                        patch.object(subprocess, 'run', steps.install), \
+                        patch.dict(sys.modules, {'linux_install': SimpleNamespace(main=steps.prepare)}):
+                    self.assertEqual(namespace['main'](['provision', '--profile', profile]), 7)
+                lookup.assert_called_once_with(1000)
+                self.assertEqual([call.args[0] for call in checked.call_args_list],
+                                 [Path('/usr/bin/sudo'), Path('/usr/bin/vincula-core')])
+                self.assertEqual([call[0] for call in steps.mock_calls], ['prepare', 'install'])
+                steps.prepare.assert_called_once_with(['prepare', '--profile', profile, '--manifest-sha256', 'a' * 64,
+                                                      '--release-dir', '/usr/lib/vincula-core/source'])
+                steps.install.assert_called_once_with(['/usr/bin/sudo', '-u', 'root', '--', '/usr/bin/vincula-core',
+                                                      'install', '--owner=receiver', '--profile=' + profile,
+                                                      '--link-openssh'])
+
+    def test_provision_never_elevates_after_failed_preparation_or_unprotected_launcher(self):
+        namespace = self.wrapper()
+        namespace['_verified_source'] = lambda: Path('/usr/lib/vincula-core/source')
+        checked = Mock()
+        namespace['_protected'] = checked
+        setup = Mock(return_value=1)
+        with patch.object(os, 'getuid', return_value=1000), patch.object(os, 'geteuid', return_value=1000), \
+                patch.object(sys, 'path', list(sys.path)), \
+                patch.object(namespace['pwd'], 'getpwuid', return_value=SimpleNamespace(pw_name='receiver')), \
+                patch.object(subprocess, 'run') as admin, \
+                patch.dict(sys.modules, {'linux_install': SimpleNamespace(main=setup)}):
+            self.assertEqual(namespace['main'](['provision', '--profile', 'full']), 1)
+            setup.assert_called_once()
+            checked.side_effect = ValueError('package-source-not-OS-protected')
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(namespace['main'](['provision', '--profile', 'full']), 2)
+            self.assertEqual(setup.call_count, 1)
+            admin.assert_not_called()
+
     def test_join_wrapper_delegates_to_the_installed_owner_path(self):
         namespace = self.wrapper()
         fake = SimpleNamespace(main=Mock(return_value=0))
@@ -290,7 +336,8 @@ class CoreDebBoundaryTests(unittest.TestCase):
         namespace = self.wrapper()
         check = Mock(side_effect=AssertionError('No package imports before owner choice'))
         namespace['_verified_source'] = check
-        for argv in (['prepare', '--profile', 'full'], ['join'], ['install', '--profile', 'ask'],
+        for argv in (['prepare', '--profile', 'full'], ['provision', '--profile', 'full'], ['join'],
+                     ['install', '--profile', 'ask'],
                      ['install', '--profile', 'full', '--owner', 'receiver', '--python', '/tmp/foreign'],
                      ['mcp-serve', '--link-openssh']):
             with self.subTest(argv=argv), patch.object(os, 'geteuid', return_value=0), redirect_stderr(io.StringIO()):

@@ -35,7 +35,10 @@ e scegli un nuovo file di ticket su un volume che supporta permessi privati.
 Il file è riservato al proprietario e la sessione dura al massimo tre minuti.
 Lascia aperta la finestra e consegna il ticket al proprietario del ricevente.
 
-Su Ubuntu il proprietario usa **Aggiungi nodo → Associa questo PC**.
+Su Ubuntu, per un nuovo ricevente, il pacchetto Debian prepara il
+worker e collega OpenSSH con `vincula-core provision --profile full`
+e una sola elevazione locale. Quando il listener ha caricato la
+configurazione, il proprietario usa **Aggiungi nodo → Associa questo PC**.
 Verifica l’identità del controller prima di premere **Associa con accesso
 Full**. Su un ricevente Linux senza interfaccia grafica usa l’equivalente
 [`vincula-core join`](core-debian-package.md#associa-il-ricevente-professional).

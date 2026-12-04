@@ -63,7 +63,33 @@ Un operatore o il gestore dei pacchetti deve prima verificare e installare il
 dell'entrypoint protetto dal sistema operativo; il builder non fornisce firme
 APT né un nuovo canale di distribuzione fidato.
 
-Dall'account che eseguirà il worker:
+Dall’account che eseguirà il worker, apri un terminale e avvia la
+predisposizione Professional con un comando:
+
+```bash
+vincula-core provision --profile full
+```
+
+Il pacchetto verifica l’installazione locale, prepara il runtime con i
+permessi dell’account e invoca una sola volta il proprio comando
+amministrativo tramite il `sudo` di sistema. Questa fase installa il
+servizio e collega il file di chiavi OpenSSH gestito all’account del
+worker. Devono essere già disponibili `sudo` e un server OpenSSH con
+configurazione compatibile. Le credenziali eventualmente richieste da
+`sudo` vengono immesse direttamente nel suo prompt.
+
+Lo stesso comando riprende la preparazione con il profilo originale se
+l’elevazione è stata annullata. Il listener applica la configurazione
+OpenSSH al suo successivo avvio o ricaricamento. Poi il proprietario
+conferma l’associazione con i controller scelti. Il comando
+`provision --profile ask` prepara invece il profilo generico Ask,
+che conserva le approvazioni per i lavori.
+
+### Fasi separate
+
+Per un’installazione gestita o un host con una procedura amministrativa
+diversa, le fasi restano disponibili separatamente. Dall’account che
+eseguirà il worker:
 
 ```bash
 vincula-core prepare --profile full
@@ -143,9 +169,9 @@ processo amministrativo. Il worker continua a operare con l'account scelto.
 
 ## Confini attuali
 
-Questo incremento chiude il requisito di packaging dell'entrypoint OS;
-preparazione del worker e installazione del servizio restano due fasi.
-La fase `install` può collegare il file gestito OpenSSH all’account.
+Il pacchetto avvia in sequenza le fasi proprietario e amministratore
+quando si usa `provision`. La fase `install` può collegare il file
+gestito OpenSSH all’account.
 L’associazione gestisce le chiavi e verifica le rotte. Il firewall resta
 di competenza dell’installazione di rete. Il ruolo controller opzionale usa
 `vincula-core prepare-sdk` e il comando stabile `vincula-core mcp-serve`: vedere

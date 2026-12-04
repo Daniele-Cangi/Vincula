@@ -21,14 +21,19 @@ WRAPPER = r'''#!/usr/bin/python3 -I
 import sys
 sys.dont_write_bytecode = True
 import argparse
+from contextlib import redirect_stdout
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import pwd
 import stat
+import subprocess
 
 SOURCE = Path('/usr/lib/vincula-core/source')
 PIN = __MANIFEST_PIN__
+SUDO = Path('/usr/bin/sudo')
+ENTRYPOINT = Path('/usr/bin/vincula-core')
 
 
 def _protected(path):
@@ -82,12 +87,25 @@ def _professional(arguments):
     return professional_desktop.main(arguments)
 
 
+def _provision(prepare, profile):
+    _protected(SUDO)
+    _protected(ENTRYPOINT)
+    owner = pwd.getpwuid(os.getuid()).pw_name
+    with redirect_stdout(sys.stderr):
+        prepared = prepare()
+    if prepared != 0:
+        return prepared
+    installed = subprocess.run([str(SUDO), '-u', 'root', '--', str(ENTRYPOINT), 'install',
+                                '--owner=' + owner, '--profile=' + profile, '--link-openssh'])
+    return installed.returncode if installed.returncode >= 0 else 128 - installed.returncode
+
+
 def main(argv=None):
     arguments = sys.argv[1:] if argv is None else argv
     if arguments[:1] == ['professional']:
         return _professional(arguments[1:])
     parser = argparse.ArgumentParser(description='Prepare a Linux Core receiver or optional owner-local MCP controller.')
-    parser.add_argument('action', choices=('prepare', 'install', 'join', 'prepare-sdk', 'mcp-serve'))
+    parser.add_argument('action', choices=('provision', 'prepare', 'install', 'join', 'prepare-sdk', 'mcp-serve'))
     parser.add_argument('--catalog', type=Path)
     parser.add_argument('--profile', choices=('ask', 'full'))
     parser.add_argument('--owner')
@@ -101,7 +119,7 @@ def main(argv=None):
     parser.add_argument('--ssh-port', type=int)
     args = parser.parse_args(argv)
     join_options = ('discovery_python', 'discovery_state', 'host_key', 'ssh_port')
-    if args.action in ('prepare', 'prepare-sdk', 'join') and os.geteuid() == 0:
+    if args.action in ('provision', 'prepare', 'prepare-sdk', 'join') and os.geteuid() == 0:
         parser.error('Run this action as the selected owner, without sudo.')
     if args.action != 'join' and any(getattr(args, name) is not None for name in join_options):
         parser.error('Discovery and SSH listener options are for join only.')
@@ -113,9 +131,9 @@ def main(argv=None):
         parser.error('Install requires --owner and --profile; prepare options cannot change the original intent.')
     if args.link_openssh and args.action != 'install':
         parser.error('OpenSSH configuration is part of the administrative installation.')
-    if args.action == 'prepare' and args.owner is not None:
-        parser.error('Prepare uses the current worker owner; omit --owner.')
-    if args.action in ('prepare', 'install') and (args.profile is None or args.catalog is not None):
+    if args.action in ('prepare', 'provision') and args.owner is not None:
+        parser.error('Prepare and provision use the current worker owner; omit --owner.')
+    if args.action in ('provision', 'prepare', 'install') and (args.profile is None or args.catalog is not None):
         parser.error('Receiver preparation/install requires --profile and does not accept --catalog.')
     if args.action in ('prepare-sdk', 'mcp-serve') and any(value is not None for value in (
             args.profile, args.owner, args.worker_path, args.discovery_node_id)):
@@ -142,8 +160,9 @@ def main(argv=None):
                     forwarded += ['--' + name, str(value)]
             return controller_sdk.main(forwarded)
         import linux_install
-        forwarded = [args.action, '--profile', args.profile, '--manifest-sha256', PIN]
-        if args.action == 'prepare':
+        owner_phase = args.action in ('prepare', 'provision')
+        forwarded = ['prepare' if owner_phase else 'install', '--profile', args.profile, '--manifest-sha256', PIN]
+        if owner_phase:
             forwarded += ['--release-dir', str(source)]
             for name in ('python', 'worker_path', 'discovery_node_id'):
                 value = getattr(args, name)
@@ -153,6 +172,8 @@ def main(argv=None):
             forwarded += ['--owner', args.owner]
             if args.link_openssh:
                 forwarded.append('--link-openssh')
+        if args.action == 'provision':
+            return _provision(lambda: linux_install.main(forwarded), args.profile)
         return linux_install.main(forwarded)
     except (OSError, ValueError, KeyError, TypeError, ImportError):
         print(json.dumps({'ok': False, 'ready': False, 'error': 'package-validation-or-runtime-unavailable'}),

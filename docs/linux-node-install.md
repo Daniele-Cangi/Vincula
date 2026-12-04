@@ -7,9 +7,10 @@ l'esecuzione generale entro i privilegi del suo account. Ask conserva
 l'approvazione esatta dei singoli lavori, Full li preautorizza.
 
 La composizione ha due fasi pubbliche: `prepare` come proprietario, `install`
-con autorizzazione amministrativa locale. Un launcher OS può presentarle come
-una singola installazione con una sola elevazione; questo modulo non esegue
-`sudo`, non apre popup e non installa un meccanismo di elevazione.
+con autorizzazione amministrativa locale. Il
+[pacchetto Debian](core-debian-package.md#uso-dopo-linstallazione-autorizzata-del-pacchetto)
+presenta entrambe con `vincula-core provision` e una sola elevazione
+tramite il `sudo` del sistema.
 
 ## Preparazione del rilascio
 
