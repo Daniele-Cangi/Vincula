@@ -2436,7 +2436,8 @@ def _withdraw_core_key(source, catalog, state_id, key_binding):
 
 
 def _desktop_state_matches(state_id):
-    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True, timeout=1)) as db, db:
+        db.execute("BEGIN")
         if resource_policy.state_id(db) != state_id:
             raise ValueError("The destination Core state changed.")
 

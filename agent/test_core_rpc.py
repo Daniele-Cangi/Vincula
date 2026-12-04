@@ -262,6 +262,19 @@ class CoreRuntimeTests(unittest.TestCase):
                     self.assertEqual(set(reply), {expected_key})
                     self.assertEqual(body, b"")
 
+    def test_desktop_guard_reads_the_committed_state_during_a_worker_write(self):
+        with TemporaryDirectory(prefix="vincula-core-desktop-state-") as directory:
+            root = Path(directory).resolve() / "jobs"
+            with patch.multiple(jobs, ROOT=root, DATABASE=root / "jobs.sqlite3"):
+                jobs.initialize()
+                with jobs.transaction(read_only=True) as db:
+                    state_id = jobs.resource_policy.state_id(db)
+                with jobs.transaction() as writer:
+                    writer.execute("UPDATE resource_identity SET state_id = ? WHERE id = 1", (str(uuid4()),))
+                    jobs._desktop_state_matches(state_id)
+                with self.assertRaisesRegex(ValueError, "state changed"):
+                    jobs._desktop_state_matches(state_id)
+
     def test_native_reads_use_the_committed_snapshot_during_a_worker_write(self):
         with TemporaryDirectory(prefix="vincula-process-reader-") as directory:
             root = Path(directory).resolve() / "jobs"
