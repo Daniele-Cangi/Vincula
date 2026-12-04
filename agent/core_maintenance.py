@@ -142,16 +142,16 @@ class AdmissionFence:
                 yield db, identity
                 require(self._identity() == identity, "The database changed during maintenance.")
 
-    def _lock(self, directory, key):
-        require(str(UUID(key)) == key, "Noncanonical transfer custody lock.")
-        path = directory / (key + ".lock")
+    def _lock(self, stack, path, *, create=False):
         try:
-            stream = self.stack.enter_context(storage._open(path, private=jobs.WINDOWS, write=True))
+            stream = stack.enter_context(storage._open(path, private=jobs.WINDOWS, write=True))
         except FileNotFoundError:
+            if not create:
+                raise
             try:
-                stream = self.stack.enter_context(storage._open(path, private=True, create=True, write=True))
+                stream = stack.enter_context(storage._open(path, private=True, create=True, write=True))
             except FileExistsError:
-                stream = self.stack.enter_context(storage._open(path, private=jobs.WINDOWS, write=True))
+                stream = stack.enter_context(storage._open(path, private=jobs.WINDOWS, write=True))
         info = os.fstat(stream.fileno())
         require(info.st_nlink == 1 and (jobs.WINDOWS or info.st_uid == os.getuid()),
                 "The transfer custody lock belongs to a different owner or is linked.")
@@ -177,7 +177,8 @@ class AdmissionFence:
                 require(entry.suffix == ".lock", "Unexpected transfer custody file.")
                 keys.add(entry.stem)
             for key in sorted(keys):
-                self._lock(directory, key)
+                require(str(UUID(key)) == key, "Noncanonical transfer custody lock.")
+                self._lock(self.stack, directory / (key + ".lock"), create=True)
 
     def acquire(self, expected_generation):
         require(self.record is None and not os.path.lexists(self.directory / "admission-intent.json"),
@@ -213,18 +214,35 @@ class AdmissionFence:
         publish_record(self.directory / "admission-closed.json", record)
         return record
 
-    def release(self, expected_generation, *, expected_capability=None):
+    def _verify_closed(self, db):
         require(self.record is not None, "Use the original admission fence.")
+        record = self.record
+        require(_gates(db) == record["gates"], "The operation's admission triggers changed.")
+        schema = {key: value for key, value in core_upgrade._schema(db).items()
+                  if not (key[0] == "trigger" and key[1] in record["gates"])}
+        require([[*key, value] for key, value in sorted(schema.items())] == record["schema"],
+                "The schema changed outside the admission fence.")
+        require(_durable_rows(db) == record["durable_rows"], "Durable state changed during maintenance.")
+        _idle(db)
+        require(resource_policy.state_id(db) == record["state_id"], "The runtime's identity changed.")
+
+    @contextmanager
+    def hold_for_publication(self):
+        """Retain the real worker lock while helper names are being replaced."""
+        with ExitStack() as custody, self._transaction() as (db, _identity):
+            self._verify_closed(db)
+            self._lock(custody, self.root / "worker.lock")
+            worker = resource_policy.worker_status(db)
+            require(worker and worker["stopped"]
+                    and self.record["original_generation"] in _retirements(db),
+                    "The worker's retirement must be confirmed before replacing helpers.")
+            yield
+            self._verify_closed(db)
+
+    def release(self, expected_generation, *, expected_capability=None):
         with self._transaction() as (db, _identity):
+            self._verify_closed(db)
             record = self.record
-            require(_gates(db) == record["gates"], "The operation's admission triggers changed.")
-            schema = {key: value for key, value in core_upgrade._schema(db).items()
-                      if not (key[0] == "trigger" and key[1] in record["gates"])}
-            require([[*key, value] for key, value in sorted(schema.items())] == record["schema"],
-                    "The schema changed outside the admission fence.")
-            require(_durable_rows(db) == record["durable_rows"], "Durable state changed during maintenance.")
-            _idle(db)
-            require(resource_policy.state_id(db) == record["state_id"], "The runtime's identity changed.")
             worker = resource_policy.worker_status(db)
             require(worker and worker["fresh"] and worker["observation_fresh"]
                     and worker["generation"] == expected_generation,

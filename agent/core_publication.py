@@ -1,0 +1,207 @@
+# SPDX-FileCopyrightText: 2026 Daniele Cangi
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Publish verified Core helpers while worker admission and custody are held."""
+
+import base64
+from hashlib import sha256
+import os
+from pathlib import Path
+import stat
+from uuid import uuid4
+
+import core_upgrade
+import jobs
+from linux_install import publish_record, release_manifest, require
+import transfer_storage as storage
+
+
+MAX_HELPER_BYTES = 1024 * 1024
+
+
+def _read(stream):
+    raw = stream.read(MAX_HELPER_BYTES + 1)
+    require(len(raw) <= MAX_HELPER_BYTES, "The Core helper exceeds its byte limit.")
+    return raw
+
+
+def _snapshot(path):
+    with core_upgrade._read_runtime_file(path) as stream:
+        info = os.fstat(stream.fileno())
+        raw = _read(stream)
+        if jobs.WINDOWS:
+            import win32security as security
+
+            descriptor = security.GetNamedSecurityInfo(str(path), security.SE_FILE_OBJECT, 0x17)
+            protection = {"sddl": security.ConvertSecurityDescriptorToStringSecurityDescriptor(descriptor, 1, 0x17)}
+        else:
+            xattrs = {name: base64.b64encode(os.getxattr(stream.fileno(), name)).decode("ascii")
+                      for name in sorted(os.listxattr(stream.fileno()))}
+            protection = {"uid": info.st_uid, "gid": info.st_gid, "mode": stat.S_IMODE(info.st_mode), "xattrs": xattrs}
+        current = path.lstat()
+        require(os.path.samestat(info, current) and current.st_nlink == 1
+                and (info.st_mtime_ns, info.st_ctime_ns) == (current.st_mtime_ns, current.st_ctime_ns),
+                "The installed helper changed while being inspected.")
+    return {"identity": [str(info.st_dev), str(info.st_ino)], "sha256": sha256(raw).hexdigest(),
+            "protection": protection}, raw
+
+
+def _set_protection(path, stream, protection):
+    if jobs.WINDOWS:
+        import win32security as security
+
+        descriptor = security.ConvertStringSecurityDescriptorToSecurityDescriptor(protection["sddl"], 1)
+        control = descriptor.GetSecurityDescriptorControl()[0]
+        sacl = descriptor.GetSecurityDescriptorSacl()
+        flags = 0x7 if sacl is None else 0x17
+        flags |= (security.PROTECTED_DACL_SECURITY_INFORMATION if control & 0x1000
+                  else security.UNPROTECTED_DACL_SECURITY_INFORMATION)
+        security.SetNamedSecurityInfo(str(path), security.SE_FILE_OBJECT, flags,
+            descriptor.GetSecurityDescriptorOwner(), descriptor.GetSecurityDescriptorGroup(),
+            descriptor.GetSecurityDescriptorDacl(), sacl)
+    else:
+        descriptor = stream.fileno()
+        info = os.fstat(descriptor)
+        if (info.st_uid, info.st_gid) != (protection["uid"], protection["gid"]):
+            os.fchown(descriptor, protection["uid"], protection["gid"])
+        os.fchmod(descriptor, protection["mode"])
+        for name in set(os.listxattr(descriptor)) - set(protection["xattrs"]):
+            os.removexattr(descriptor, name)
+        for name, value in protection["xattrs"].items():
+            os.setxattr(descriptor, name, base64.b64decode(value, validate=True))
+
+
+def _write(stream, raw):
+    require(stream.write(raw) == len(raw), "The complete helper could not be written.")
+    os.fsync(stream.fileno())
+
+
+def _replace(source, target):
+    if jobs.WINDOWS:
+        import win32file
+
+        win32file.MoveFileEx(str(source), str(target), 0x1 | 0x8)  # Replace, write through.
+    else:
+        os.replace(source, target)
+    storage._sync_directory(target.parent)
+
+
+class HelperPublication:
+    """Keep the original byte images and restore only known replacements."""
+
+    def __init__(self, fence, release, receipt):
+        require(receipt["status"] == "staged" and not receipt["activated"],
+                "Use the receipt for an approved staged release.")
+        rehearse = receipt["rehearsal"]
+        require(not rehearse["added_schema"], "This handover requires an unchanged schema.")
+        require(fence.record is not None and
+                [receipt["database_identity"][field] for field in ("dev", "ino")] == fence.record["database_identity"]
+                and rehearse["state_id"] == fence.record["state_id"]
+                and rehearse["worker_generation"] == fence.record["original_generation"],
+                "The rehearsal belongs to another database or worker generation.")
+        self.fence = fence
+        self.root, self.directory = fence.root, fence.directory
+        self.release = Path(release)
+        self.manifest = release_manifest(self.release, receipt["artifact_sha256"])
+        require(self.manifest["source_commit"] == receipt["source_commit"], "The approved release changed.")
+        self.old = receipt["installed_helpers"].copy()
+        require(set(self.old) == set(jobs.HELPERS), "The installed helper census differs from the rehearsal.")
+        self.original = {}
+        self.staged = {}
+
+    def _stage(self, raw, expected, protection):
+        require(sha256(raw).hexdigest() == expected, "The approved helper bytes changed.")
+        path = self.root / (".core-helper-" + uuid4().hex)
+        created = None
+        try:
+            with storage._open(path, create=True, private=True, write=True) as stream:
+                created = os.fstat(stream.fileno())
+                _set_protection(path, stream, protection)
+                require(_snapshot(path)[0]["protection"] == protection, "The staged helper protection differs.")
+                _write(stream, raw)
+            snapshot, _ = _snapshot(path)
+            require(snapshot["sha256"] == expected and snapshot["protection"] == protection,
+                    "The helper stage changed.")
+            return path, snapshot
+        except BaseException:
+            if created is not None:
+                storage._unlink_owned(path, created)
+            raise
+
+    def _known_postimages(self):
+        current = {}
+        for name, original in self.original.items():
+            proof, _ = _snapshot(self.root / name)
+            staged = self.staged.get(name)
+            require(proof == original or staged is not None and proof == staged[1],
+                    f"The helper {name} has an unrecognized file or security descriptor.")
+            current[name] = proof
+        return current
+
+    def _restore_locked(self):
+        current = self._known_postimages()
+        restored = []
+        for name in reversed(self.staged):
+            original = self.original[name]
+            if current[name] == original:
+                continue
+            with storage._open(self.directory / (name + ".before"), private=True) as stream:
+                raw = _read(stream)
+            path, proof = self._stage(raw, original["sha256"], original["protection"])
+            target = self.root / name
+            require(_snapshot(target)[0] == current[name], "The helper changed before restoration.")
+            _replace(path, target)
+            require(_snapshot(target)[0] == proof, "The restored helper differs from the backup.")
+            self.original[name] = proof
+            restored.append(name)
+        self._known_postimages()
+        for path, proof in self.staged.values():
+            if os.path.lexists(path):
+                require(_snapshot(path)[0] == proof, "A remaining helper stage has changed.")
+                path.unlink()
+        storage._sync_directory(self.root)
+        result = {"restored": sorted(restored), "source_commit": self.manifest["source_commit"]}
+        publish_record(self.directory / "helpers-restored.json", result)
+        return result
+
+    def restore(self):
+        require(self.original and (self.directory / "helpers-intent.json").is_file(), "Use the original helper publication.")
+        with self.fence.hold_for_publication():
+            return self._restore_locked()
+
+    def publish(self):
+        require(not self.original and not os.path.lexists(self.directory / "helpers-intent.json"),
+                "Use a new receipt directory for helper publication.")
+        with self.fence.hold_for_publication():
+            # Keep the entrypoint until last so its imports are already in place.
+            order = sorted(self.old, key=lambda name: (name == "jobs.py", name))
+            for name in order:
+                target = self.root / name
+                proof, backup = _snapshot(target)
+                require(proof["sha256"] == self.old[name], f"The helper {name} changed after rehearsal.")
+                self.original[name] = proof
+                digest = self.manifest["files"]["agent/" + name]["sha256"]
+                if digest != proof["sha256"]:
+                    with storage._open(self.directory / (name + ".before"), create=True, private=True, write=True) as stream:
+                        _write(stream, backup)
+                    with storage._open(self.release / "agent" / name) as stream:
+                        self.staged[name] = self._stage(_read(stream), digest, proof["protection"])
+            publish_record(self.directory / "helpers-intent.json", {
+                "source_commit": self.manifest["source_commit"], "before": self.original,
+                "staged": {name: {"path": str(path), "proof": proof} for name, (path, proof) in self.staged.items()}})
+            try:
+                self._known_postimages()
+                for name, (path, staged) in self.staged.items():
+                    target = self.root / name
+                    require(_snapshot(target)[0] == self.original[name] and _snapshot(path)[0] == staged,
+                            "A staged or installed helper changed before publication.")
+                    _replace(path, target)
+                current = self._known_postimages()
+                require(all(current[name] == proof for name, (_, proof) in self.staged.items()),
+                        "A published helper differs from its stage.")
+                result = {"published": list(self.staged), "source_commit": self.manifest["source_commit"]}
+                publish_record(self.directory / "helpers-published.json", result)
+            except Exception:
+                self._restore_locked()
+                raise
+        return result

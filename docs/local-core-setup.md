@@ -97,9 +97,14 @@ del database, la conservazione dei dati e un worker con attestazioni fresche.
 Se si avvia una nuova generazione, verifica anche il ritiro della precedente.
 
 La suite `test_core_maintenance.py` usa worker isolati. Copre l’attesa per
-lavori e trasferimenti, il passaggio al candidato e la ripresa dopo l’avvio
-fallito di un candidato. L’operatore deve ancora collegare questa procedura
-ai gestori di servizio e alla pubblicazione dei file sui PC installati.
+lavori e trasferimenti, la pubblicazione degli helper e la ripresa dopo
+l’avvio fallito di un candidato. La pubblicazione richiede il lock del
+worker e una ricevuta di ritiro della sua generazione. Conserva una copia
+privata dei file cambiati, applica gli stessi permessi e ripristina le
+sostituzioni riconosciute se una pubblicazione si interrompe a metà.
+Questa procedura si applica ai rilasci con schema invariato.
+Il collegamento a systemd e a Utilità di pianificazione di Windows è la
+fase successiva per i PC installati.
 
 ## Dal runtime preparato al nodo utilizzabile
 

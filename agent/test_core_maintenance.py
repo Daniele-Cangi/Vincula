@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from contextlib import closing
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -12,10 +13,14 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import core_maintenance as maintenance
+import core_publication as publication
+import core_upgrade
 import jobs
+import linux_install
 import transfer_storage as storage
 
 
@@ -84,6 +89,39 @@ class CoreMaintenanceTests(unittest.TestCase):
         runtime = SimpleNamespace(__file__=str(source))
         return {"version": 1, "helpers_sha256": jobs.copy_controller.helper_digest(runtime)}
 
+    def stage_upgrade(self, *, failing_candidate=False):
+        source = self.home / "source"
+        package = source / "agent"
+        package.mkdir(parents=True)
+        original_directory = self.original.parent
+        files = {}
+        for name in sorted(linux_install.REQUIRED):
+            data = (original_directory / name).read_bytes()
+            if name in jobs.HELPERS:
+                with storage._open(self.root / name, private=True, create=True, write=True) as stream:
+                    stream.write(data)
+            if name == "jobs.py" and failing_candidate:
+                data = b"if __name__ == '__main__':\n    raise SystemExit(4)\n" + data
+            elif name in {"jobs.py", "node_ssh.py"}:
+                data += b"\n# Candidate fixture\n"
+            files["agent/" + name] = {"sha256": sha256(data).hexdigest(), "bytes": len(data)}
+            (package / name).write_bytes(data)
+        manifest = json.dumps({"source_commit": "a" * 40, "files": files}).encode()
+        (source / "_release-manifest.json").write_bytes(manifest)
+        if not jobs.WINDOWS:
+            (self.root / "node_ssh.py").chmod(0o664)
+        catalog = self.receipts / "nodes.json"
+        node = str(uuid4())
+        family = "windows" if jobs.WINDOWS else "linux"
+        with storage._open(catalog, private=True, create=True, write=True) as stream:
+            stream.write(json.dumps({"local": node, "nodes": [{"id": node, "label": "Owner", "family": family}]}).encode())
+        self.original = self.root / "jobs.py"
+        process = self.launch([str(self.original), "worker"])
+        generation = self.observe(process)
+        with patch.multiple(jobs, ROOT=self.root, DATABASE=self.database):
+            receipt = core_upgrade.prepare(source, sha256(manifest).hexdigest(), catalog, self.home / "staged")
+        return process, generation, receipt
+
     def test_defers_for_existing_work_or_held_custody_and_reopens_for_original_worker(self):
         process = self.launch([str(self.original), "worker"])
         generation = self.observe(process)
@@ -118,18 +156,28 @@ class CoreMaintenanceTests(unittest.TestCase):
         self.assertIsNone(process.poll())
         self.assertEqual(self.gates(), {})
 
-    def test_native_successor_or_restored_predecessor_must_prove_readiness(self):
-        original = self.launch([str(self.original), "worker"])
-        generation = self.observe(original)
+    def test_failed_candidate_restores_original_helpers_before_reopening(self):
+        original, generation, staged = self.stage_upgrade(failing_candidate=True)
         with maintenance.AdmissionFence(self.root, self.receipts, str(uuid4())) as fence:
             fence.acquire(generation)
+            change = publication.HelperPublication(fence, staged["staged_release"], staged)
             (self.root / "worker.stop").touch()
             self.assertEqual(original.wait(timeout=15), 0)
             with self.assertRaisesRegex(ValueError, "selected worker"):
                 fence.release(generation)
-            failed = self.launch(["-c", "raise SystemExit(4)"])
+            self.assertEqual(change.publish()["published"], ["node_ssh.py", "jobs.py"])
+            failed = self.launch([str(self.original), "worker"])
             self.assertEqual(failed.wait(timeout=15), 4)
             self.assertTrue(self.gates())
+            expected_candidate = self.original.read_bytes()
+            edited = b"# unrelated edit\n" + expected_candidate
+            self.original.write_bytes(edited)
+            with self.assertRaisesRegex(ValueError, "unrecognized"):
+                change.restore()
+            self.assertEqual(self.original.read_bytes(), edited)
+            self.original.write_bytes(expected_candidate)
+            self.assertEqual(change.restore()["restored"], ["jobs.py", "node_ssh.py"])
+            self.assertEqual(core_upgrade._installed_helpers(self.root), staged["installed_helpers"])
             restored = self.launch([str(self.original), "worker"])
             selected = self.observe(restored)
             self.assertNotEqual(selected, generation)
@@ -142,20 +190,17 @@ class CoreMaintenanceTests(unittest.TestCase):
             self.create_job(db, "pending")
 
     def test_candidate_worker_reports_its_own_generation_and_runs_after_reopening(self):
-        candidate = self.home / "candidate"
-        candidate.mkdir()
-        for name in jobs.HELPERS:
-            data = self.original.with_name(name).read_bytes()
-            (candidate / name).write_bytes(data + b"\n# Candidate fixture\n" if name == "jobs.py" else data)
-        helper = candidate / "jobs.py"
-        capability = self.copy_capability(helper)
-        original = self.launch([str(self.original), "worker"])
-        generation = self.observe(original)
+        original, generation, staged = self.stage_upgrade()
         with maintenance.AdmissionFence(self.root, self.receipts, str(uuid4())) as fence:
             fence.acquire(generation)
+            change = publication.HelperPublication(fence, staged["staged_release"], staged)
+            with self.assertRaises(OSError):
+                change.publish()
             (self.root / "worker.stop").touch()
             self.assertEqual(original.wait(timeout=15), 0)
-            successor = self.launch([str(helper), "worker"])
+            self.assertEqual(change.publish()["published"], ["node_ssh.py", "jobs.py"])
+            capability = self.copy_capability(self.original)
+            successor = self.launch([str(self.original), "worker"])
             selected = self.observe(successor)
             self.assertNotEqual(selected, generation)
             if not jobs.WINDOWS:
@@ -177,3 +222,28 @@ class CoreMaintenanceTests(unittest.TestCase):
                 return
             sleep(0.05)
         self.fail((self.home / "fixture-workers.log").read_text(encoding="utf-8", errors="replace"))
+
+    def test_partial_publication_restores_the_first_helper_and_preserves_its_permissions(self):
+        original, generation, staged = self.stage_upgrade()
+        with maintenance.AdmissionFence(self.root, self.receipts, str(uuid4())) as fence:
+            fence.acquire(generation)
+            change = publication.HelperPublication(fence, staged["staged_release"], staged)
+            (self.root / "worker.stop").touch()
+            self.assertEqual(original.wait(timeout=15), 0)
+            protection = publication._snapshot(self.root / "node_ssh.py")[0]["protection"]
+            original_replace = publication._replace
+
+            def replace(source, target):
+                if target.name == "jobs.py":
+                    raise OSError("Injected error replacing the second helper")
+                original_replace(source, target)
+
+            with patch.object(publication, "_replace", side_effect=replace):
+                with self.assertRaisesRegex(OSError, "second helper"):
+                    change.publish()
+            self.assertTrue(self.gates())
+            self.assertEqual(publication._snapshot(self.root / "node_ssh.py")[0]["protection"], protection)
+            self.assertEqual(core_upgrade._installed_helpers(self.root), staged["installed_helpers"])
+            restored = self.launch([str(self.original), "worker"])
+            receipt = fence.release(self.observe(restored), expected_capability=self.copy_capability(self.original))
+            self.assertTrue(receipt["admission_reopened"])
