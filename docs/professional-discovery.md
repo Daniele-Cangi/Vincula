@@ -100,6 +100,29 @@ ticket in corso. La prova usa un ricevente Linux temporaneo. Il collaudo
 sulle installazioni fisiche e l’avvio della presenza Windows prima del
 login rimangono da eseguire.
 
+### Collaudo dopo l’aggiornamento del ricevente
+
+Il 4 dicembre 2026 la prova Ubuntu in loopback ha associato un ricevente
+preparato con Core `8b376f5` e aggiornato a `16f7dda`. Discovery 0.13.0
+proveniva dalla revisione `077db32c900fe751f9d9858b726808a6c3f8bc0c`.
+La prova ha usato OpenSSH, due worker Core reali in sequenza e un profilo
+temporaneo. La pubblicazione degli helper aggiornati è stata simulata
+nel profilo di prova.
+
+Il ricevente ha rifiutato il nuovo pacchetto prima della pubblicazione
+degli helper e di nuovo mentre il worker precedente era ancora attivo.
+Dopo l’avvio del successore, la sessione MCP già aperta è passata da tre
+a quattro nodi e ha eseguito un programma Full con codice di uscita 7.
+L’UUID del nodo, lo stato Core, il file del catalogo, il database e
+l’intento di installazione sono rimasti gli stessi. La chiave SSH
+preesistente ha continuato a funzionare.
+
+Il gestore dei servizi era deliberatamente indisponibile nel profilo di
+prova. Il ricevente ha restituito `offer_submitted` con
+`discovery_presence: unavailable`, e il controller ha confermato il
+nodo come attivo. L’avvio della presenza dopo un riavvio e la prova
+sulle installazioni fisiche restano da verificare.
+
 ### Verifica del desktop
 
 Dopo l’associazione, seleziona il computer nel catalogo e apri
@@ -236,6 +259,13 @@ invariata. Le sessioni MCP dello stesso catalogo usano la rotta aggiornata
 alla chiamata successiva e possono rileggere i lavori tramite gli UUID
 originali. Il recupero della rotta non ripete le operazioni che avevano
 perso la risposta. [Contratto Discovery Professional](https://github.com/NOEMETRA/Vincula-Discovery/blob/077db32c900fe751f9d9858b726808a6c3f8bc0c/docs/professional-core-contract-v1.md)
+
+Nel collaudo Ubuntu con Core `8e5941d` e Discovery 0.13.0, la stessa
+sessione MCP ha aggiunto il quarto nodo virtuale e ha rifiutato il nuovo
+indirizzo quando OpenSSH presentava una chiave diversa. Con la chiave
+host verificata, ha rilevato il cambio in 17,4 secondi, ha letto il
+risultato originale e ha eseguito un nuovo lavoro Full. Il catalogo ha
+aggiornato il solo indirizzo del nodo.
 
 ### Predisposizione OpenSSH su Windows
 
