@@ -186,6 +186,19 @@ class LargeFilesRuntimeTests(unittest.TestCase):
 
         return self.wait(attempt)
 
+    def queue_when_ready(self, endpoint):
+        def attempt():
+            try:
+                return self.rpc("queue", endpoint)
+            except ValueError as error:
+                # This rejection precedes the attempt and job inserts. A
+                # delayed heartbeat can be retried without queuing twice.
+                if str(error) != "No current file-aware worker is attested.":
+                    raise
+                return None
+
+        return self.wait(attempt)
+
     def fixture_source(self, size=64 * 1024 * 1024 + 257):
         path = self.source / "source.bin"
         block = bytes(range(256)) * (jobs.transfer_wire.BLOCK_BYTES // 256)
@@ -553,10 +566,10 @@ class LargeFilesRuntimeTests(unittest.TestCase):
         jobs.rpc("start", holding, "capacity")
         self.wait(marker.exists)
         endpoint = self.request_export(size=1024 * 1024 + 7)
-        self.assertTrue(self.rpc("reserve", endpoint)[0]["reservation"]["reserved"])
+        self.reserve_when_ready(endpoint)
         for control in ("generic-job-stop", "endpoint-stop"):
             with self.subTest(control=control):
-                self.rpc("queue", endpoint)
+                self.queue_when_ready(endpoint)
                 queued = self.status(endpoint)
                 key = queued["job"]["id"]
                 self.assertEqual(queued["job"]["state"], "queued")
@@ -579,7 +592,7 @@ class LargeFilesRuntimeTests(unittest.TestCase):
                 endpoint = self.rpc("resume", stopped)[0]
         jobs.rpc("stop", holding)
         self.wait(lambda: jobs.rpc("read", holding)["state"] == "cancelled")
-        self.rpc("queue", endpoint)
+        self.queue_when_ready(endpoint)
         key = self.complete_attempt(endpoint, "prepare")
         ready = self.status(endpoint)
         self.assertEqual(ready["state"], "ready")

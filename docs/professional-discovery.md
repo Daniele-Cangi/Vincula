@@ -494,9 +494,11 @@ python tools/check_professional_discovery.py --discovery-python PERCORSO_PYTHON
 python tools/check_professional_discovery.py --native-presence --discovery-python PERCORSO_PYTHON
 ```
 
-La prova avvia un controller effimero su loopback, associa un nodo
-mediante DNS-SD, aggiorna il suo indirizzo mantenendo lo UUID, ripete
-un consumo di provisioning e verifica che la revoca sia visibile nel mirror
+La prova avvia un controller effimero su loopback, rifiuta un indirizzo
+assente dall’annuncio DNS-SD e associa il profilo all’indirizzo
+autenticato. Una seconda richiesta verifica di nuovo l’identità e riusa
+lo stesso profilo. La prova aggiorna poi l’indirizzo del nodo mantenendo
+lo stesso UUID, ripete un consumo di provisioning e verifica che la revoca sia visibile nel mirror
 e impedisca di usare la stessa rotta Core. Usa un
 manifesto sintetico, un catalogo sentinella e file di stato
 temporanei. Il test copre l'autorizzazione del runtime. L'installazione
