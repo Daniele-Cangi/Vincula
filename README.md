@@ -60,7 +60,7 @@ Linux PTY or Windows ConPTY. Applications run with the worker account's OS permi
 | Run an interactive program, send keyboard input, resize, and resume reading after disconnect | `get_terminal_support`, `open_terminal`, `read_terminal`, `send_terminal_input`, `resize_terminal` — [Native terminals](docs/native-process-mcp.md#native-terminals) |
 | Browse, read and transfer files through configured roots | `list_file_roots`, `request_file`, `transfer_file` — [Files](docs/file-mcp.md) |
 | Run independent parts and recover existing jobs or plans | `submit_batch`, `get_batch` — [Batches](docs/calcolo-distribuito.md), [recovery](docs/recupero-runtime.md) |
-| Place prepared native commands using fresh resources and local admission | `get_node_resources`, `submit_execution_plan`, `get_execution_plan`, `stop_execution_plan` — [Resource plans](docs/resource-scheduling.md) |
+| Compare data and compute costs, then run prepared native commands | `preview_execution_plan`, `get_node_resources`, `submit_execution_plan`, `get_execution_plan`, `stop_execution_plan` — [Resource plans](docs/resource-scheduling.md) |
 | Transfer large files with bounded blocks, checkpoints and explicit resume | `start_large_transfer`, `advance_large_transfer`, `stop_large_transfer`, `resume_large_transfer` — [Protocol](docs/large-file-protocol.md) |
 | Own an autonomous copy on a Linux worker after the client disconnects | `prepare_large_copy`, `start_large_copy_run`, `get_large_copy_run`, `stop_large_copy_run` — [Copy runtime](docs/core-copy-runtime.md) |
 | Discover and invoke optional versioned software adapters | `discover_capabilities`, `submit_capability` — [Capabilities](docs/capacita-mcp.md) |

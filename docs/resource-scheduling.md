@@ -147,6 +147,50 @@ due origini possono scegliere lo stesso nodo e il suo worker applicherà le
 quote locali al momento dell’ammissione. Nessun task approvato viene spostato
 silenziosamente su un altro computer quando il carico cambia.
 
+### Anteprima con i costi dei dati
+
+`preview_execution_plan` usa lo stesso scheduler per confrontare i
+candidati prima di preparare programmi e input. A ogni candidato si
+possono aggiungere fino a sedici campioni di copia. Il campione dovrebbe
+provenire dalla stessa direzione e modalità di trasferimento.
+
+```json
+{
+  "input_transfers": [{
+    "bytes_to_copy": 786432,
+    "sample_bytes": 786432,
+    "sample_seconds": 14.048
+  }]
+}
+```
+
+Il costo stimato è la somma di `bytes_to_copy / sample_bytes × sample_seconds`
+per le copie necessarie. Ometti le copie per gli input già presenti e usa
+`setup_seconds` per l’altra preparazione, come l’avvio di un ambiente.
+Il campione di esempio viene dal trasferimento dei tre input sul Lenovo
+durante il [benchmark a freddo](benchmark-cpu-tre-nodi.md#tempi-osservati).
+I tempi comprendono il percorso usato nella misura e sono stime quando
+cambiano numero di file, volume o condizioni della rete.
+
+La risposta indica le destinazioni scelte, l’identità del loro stato e
+la stima del trasferimento distinta dagli altri costi. Contiene anche
+`submission`, con un solo candidato per task e il costo dei dati già
+incluso in `setup_seconds`. Dopo aver preparato gli input e i programmi
+su quei nodi, passa direttamente `submission` a `submit_execution_plan`.
+L’anteprima fa soltanto letture delle risorse. L’invio controlla le
+condizioni attuali dei nodi scelti, conserva il formato del piano
+esistente e applica Ask o Full sul destinatario.
+
+Il 4 dicembre 2026 una sessione MCP su Ubuntu ha letto le risorse dei
+tre PC e ricalcolato il caso del benchmark con i campioni pubblicati.
+Per 786.432 byte sull’origine, il costo di copia stimato era 14,048 s
+verso Windows e 18,545 s verso Kali. Con gli input inizialmente su Ubuntu,
+l’anteprima ha scelto Ubuntu. Ripetendo il confronto con gli stessi
+input già presenti sui candidati ha scelto il Lenovo. Le tre richieste
+usate per isolare i costi e confrontare le due scelte hanno lasciato gli
+UUID disponibili per un invio futuro. I valori sono stime di pianificazione
+con risorse correnti e tempi del benchmark del 22 novembre.
+
 ## Autorità, ripetizione e cambio di origine
 
 Conservare **entrambi** `plan_id` e `authority_node_id`. Il secondo è l’autorità

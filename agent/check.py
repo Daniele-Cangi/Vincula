@@ -50,7 +50,8 @@ async def check(topology, include_remotes: bool, env: dict[str, str]) -> None:
             "discover_capabilities", "submit_capability", "get_capability_run",
             "get_process_execution_info", "execute_process", "read_process",
             "get_terminal_support", "open_terminal", "read_terminal", "send_terminal_input", "resize_terminal",
-            "get_node_resources", "submit_execution_plan", "get_execution_plan", "stop_execution_plan",
+            "get_node_resources", "preview_execution_plan", "submit_execution_plan", "get_execution_plan",
+            "stop_execution_plan",
             "get_large_file_info", "start_large_transfer", "advance_large_transfer", "get_large_transfer",
             "stop_large_transfer", "resume_large_transfer", "cleanup_large_transfer",
             "get_copy_runtime_info", "prepare_large_copy", "start_large_copy_run", "get_large_copy_run", "stop_large_copy_run",
@@ -61,7 +62,7 @@ async def check(topology, include_remotes: bool, env: dict[str, str]) -> None:
             "discover_capabilities", "get_capability_run",
             "get_process_execution_info", "read_process",
             "get_terminal_support", "read_terminal",
-            "get_node_resources", "get_execution_plan",
+            "get_node_resources", "preview_execution_plan", "get_execution_plan",
             "get_large_file_info", "get_large_transfer",
             "get_copy_runtime_info", "get_large_copy_run",
         }

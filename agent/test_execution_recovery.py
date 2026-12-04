@@ -123,6 +123,39 @@ class ExecutionRecoveryTests(unittest.TestCase):
     def assert_success(self, result):
         self.assertTrue(all(part.error is None and part.job is not None for part in result.parts), result)
 
+    def test_preview_prices_missing_input_and_submits_only_prepared_assignments(self):
+        slow, fast = (task.candidates[0].model_dump() for task in self.tasks)
+        slow["estimated_seconds"] = 5
+        fast.update(estimated_seconds=2, setup_seconds=1)
+        copies = [{"bytes_to_copy": 4096, "sample_bytes": 2048, "sample_seconds": 2},
+                  {"bytes_to_copy": 1024, "sample_bytes": 2048, "sample_seconds": 4}]
+        cold = dict(fast, input_transfers=copies)
+        tasks = [server.ExecutionPreviewTask(candidates=[slow, cold]),
+                 server.ExecutionPreviewTask(candidates=[slow, fast]),
+                 server.ExecutionPreviewTask(candidates=[cold])]
+        preview = asyncio.run(server.preview_execution_plan(self.key, self.authority, tasks))
+        self.assertEqual(self.network.count(), 0)
+        self.assertEqual({request["action"] for _, request in self.network.calls}, {"resources"})
+        self.assertEqual([part.node_id for part in preview.parts], [self.left, self.right, self.right])
+        self.assertEqual([part.candidate_index for part in preview.parts], [0, 1, 0])
+        self.assertEqual([part.transfer_seconds for part in preview.parts], [0, 0, 6])
+        self.assertEqual(preview.parts[2].decision["setup_seconds"], 7)
+        submission = preview.submission
+        self.assertEqual([len(task.candidates) for task in submission.tasks], [1, 1, 1])
+        self.network.offline.add(self.right)
+        with self.assertRaisesRegex(server.ToolError, "no eligible"):
+            asyncio.run(server.submit_execution_plan(submission.plan_id, submission.authority_node_id,
+                                                     submission.tasks))
+        self.assertEqual(self.network.count(), 0)
+        self.network.offline.remove(self.right)
+        result = asyncio.run(server.submit_execution_plan(submission.plan_id, submission.authority_node_id,
+                                                          submission.tasks))
+        self.assert_success(result)
+        self.assertEqual(result.manifest["version"], 1)
+        self.assertEqual(self.network.count(), 3)
+        self.assertEqual([part.node_id for part in result.parts], [self.left, self.right, self.right])
+        self.assertEqual(result.manifest["request"]["tasks"][2]["candidates"][0]["setup_seconds"], 7)
+
     def test_full_native_jobs_and_replicas_precede_effects_without_registration(self):
         result = self.submit()
         self.assert_success(result)

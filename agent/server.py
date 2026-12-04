@@ -745,6 +745,42 @@ class ExecutionTask(BaseModel):
     candidates: list[ExecutionCandidate] = Field(min_length=1, max_length=64)
 
 
+class InputTransferSample(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bytes_to_copy: Annotated[int, Field(ge=0, le=2**63 - 1, strict=True)]
+    sample_bytes: Annotated[int, Field(ge=1, le=2**63 - 1, strict=True)]
+    sample_seconds: float = Field(gt=0, strict=True, allow_inf_nan=False)
+
+
+class ExecutionPreviewCandidate(ExecutionCandidate):
+    input_transfers: list[InputTransferSample] = Field(default_factory=list, max_length=16)
+
+
+class ExecutionPreviewTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    candidates: list[ExecutionPreviewCandidate] = Field(min_length=1, max_length=64)
+
+
+class ExecutionSubmission(BaseModel):
+    plan_id: UUID
+    authority_node_id: NodeId
+    tasks: list[ExecutionTask]
+
+
+class ExecutionPreviewPart(BaseModel):
+    index: int
+    candidate_index: int
+    node_id: NodeId
+    expected_state_id: UUID
+    transfer_seconds: float
+    decision: dict[str, JsonValue]
+
+
+class ExecutionPlanPreview(BaseModel):
+    submission: ExecutionSubmission
+    parts: list[ExecutionPreviewPart]
+
+
 class ExecutionPartResult(BaseModel):
     index: int
     node_id: NodeId
@@ -835,6 +871,68 @@ async def execution_report(manifest, operation, publication_errors=None):
         coordinator_node_id=local_node(), manifest_sha256=record["sha256"], manifest=manifest, parts=parts)
 
 
+def canonical_execution_request(request, saved_nodes=()):
+    for task in request["tasks"]:
+        for candidate in task["candidates"]:
+            selector = candidate["node_id"]
+            try:
+                candidate["node_id"] = registered_node(selector).node_id
+            except ToolError:
+                # A saved plan can contain an unused canonical node absent
+                # from this coordinator's catalog. Never infer an alias.
+                if selector not in saved_nodes or str(UUID(selector)) != selector:
+                    raise
+    return execution_plans.normalize_request(request)
+
+
+async def observe_execution_candidates(request):
+    candidates = dict.fromkeys(candidate["node_id"] for task in request["tasks"] for candidate in task["candidates"])
+
+    async def observe(node):
+        try:
+            state = (await node_resources(node)).model_dump(mode="json")
+            return node, state if state["native_execution_enabled"] else None
+        except (ToolError, OSError, ValueError, TypeError, KeyError):
+            return node, None
+
+    return dict(await asyncio.gather(*(observe(node) for node in candidates)))
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def preview_execution_plan(plan_id: UUID, authority_node_id: NodeId,
+        tasks: list[ExecutionPreviewTask] = Field(min_length=1, max_length=12)) -> ExecutionPlanPreview:
+    """Compare eligible candidates before staging data. Estimate pending copies from end-to-end byte/time samples.
+    Omit transfers for inputs already on that candidate. After preparing the selected inputs and programs,
+    pass submission to submit_execution_plan. The preview creates no durable plan, jobs or transfers.
+    """
+    try:
+        authority = registered_node(authority_node_id).node_id
+        request = {"tasks": [task.model_dump() for task in tasks]}
+        transfer_costs = []
+        for task in request["tasks"]:
+            costs = []
+            for candidate in task["candidates"]:
+                seconds = execution_plans.input_transfer_seconds(candidate.pop("input_transfers"))
+                costs.append(seconds)
+                candidate["setup_seconds"] += seconds
+            transfer_costs.append(costs)
+        request = canonical_execution_request(request)
+        snapshots = await observe_execution_candidates(request)
+        proposal = execution_plans.make_manifest(str(plan_id), authority, request, snapshots)
+    except (ValueError, TypeError, KeyError) as error:
+        raise ToolError(str(error)) from None
+    selected, parts = [], []
+    for part in proposal["plan"]:
+        index, choice = part["index"], part["candidate_index"]
+        selected.append({"candidates": [request["tasks"][index]["candidates"][choice]]})
+        parts.append(ExecutionPreviewPart(index=index, candidate_index=choice, node_id=part["node_id"],
+                     expected_state_id=part["expected_state_id"], transfer_seconds=transfer_costs[index][choice],
+                     decision=part["decision"]))
+    submission = ExecutionSubmission(plan_id=plan_id, authority_node_id=authority,
+                                     tasks=[ExecutionTask(**task) for task in selected])
+    return ExecutionPlanPreview(submission=submission, parts=parts)
+
+
 @mcp.tool()
 async def submit_execution_plan(plan_id: UUID, authority_node_id: NodeId,
         tasks: list[ExecutionTask] = Field(min_length=1, max_length=12)) -> ExecutionPlanReport:
@@ -851,33 +949,14 @@ async def submit_execution_plan(plan_id: UUID, authority_node_id: NodeId,
         manifest, reachable = await execution_manifest(plan_id, authority)
         saved_nodes = {candidate["node_id"] for task in manifest["request"]["tasks"]
                        for candidate in task["candidates"]} if manifest is not None else set()
-        request = {"tasks": [task.model_dump() for task in tasks]}
-        for task in request["tasks"]:
-            for candidate in task["candidates"]:
-                selector = candidate["node_id"]
-                try:
-                    candidate["node_id"] = registered_node(selector).node_id
-                except ToolError:
-                    # A replica already fixes the original choices. An unused
-                    # UUID need not be installed on this new coordinator; do not
-                    # resolve aliases or invent identities for an unknown plan.
-                    if selector not in saved_nodes or str(UUID(selector)) != selector:
-                        raise
-        request = execution_plans.normalize_request(request)
+        request = canonical_execution_request({"tasks": [task.model_dump() for task in tasks]}, saved_nodes)
         if manifest is not None:
             if manifest["request"] != request:
                 raise ValueError("Plan ID already used for a different immutable process request.")
         else:
             if not reachable:
                 raise ValueError("An unknown plan cannot be created while its fixed authority is unavailable.")
-            candidates = dict.fromkeys(candidate["node_id"] for task in request["tasks"] for candidate in task["candidates"])
-            async def observe(node):
-                try:
-                    state = (await node_resources(node)).model_dump(mode="json")
-                    return node, state if state["native_execution_enabled"] else None
-                except (ToolError, OSError, ValueError, TypeError, KeyError):
-                    return node, None
-            snapshots = dict(await asyncio.gather(*(observe(node) for node in candidates)))
+            snapshots = await observe_execution_candidates(request)
             proposed = execution_plans.make_manifest(str(plan_id), authority, request, snapshots)
             manifest = await store_execution_authority(proposed)
         publication_errors = await publish_plan(manifest)
