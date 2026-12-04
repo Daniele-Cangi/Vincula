@@ -259,16 +259,18 @@ class DesktopSupervisorTests(unittest.TestCase):
                 self.assertEqual(daemon.returncode, 0)
 
     def test_expiry_and_heartbeat_are_tied_to_the_exact_session(self):
-        self.start(lease=0.8)
+        # Exercise the real lease through separate native RPCs. The startup
+        # and socket round trips can take over a second on hosted Windows.
+        self.start(lease=3.0)
         plan = self.plan()
         children = self.run_plan(plan)
         wrong = desktop.request(self.directory, {"action": "heartbeat", "session_id": str(uuid4())})
         self.assertFalse(wrong["ok"])
-        for _ in range(3):
-            sleep(0.3)
+        for _ in range(4):
+            sleep(0.85)
             self.call("heartbeat", session_id=plan["session_id"])
         self.assertEqual(self.state()["state"], "running")
-        wait_until(lambda: self.state()["state"] == "expired")
+        wait_until(lambda: self.state()["state"] == "expired", timeout=10)
         wait_until(lambda: not any(alive(pid) for pid in children))
         self.assertFalse(desktop.request(self.directory, {"action": "heartbeat", "session_id": plan["session_id"]})["ok"])
 

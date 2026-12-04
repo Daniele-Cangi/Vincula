@@ -232,8 +232,12 @@ class CapabilityRecoveryTests(unittest.TestCase):
         request = {"capability_id": "example.text", "parts": [part.model_dump(mode="json") for part in self.parts]}
         providers = {node: self.network.providers[node] for node in (self.first, self.second)}
         capability_workflow.make_plan(self.key, request, providers, self.origin)
-        alternate = capability_workflow.manifest(self.key, self.origin)
-        alternate["origin"] = self.second
+        original = capability_workflow.manifest(self.key, self.origin)
+        alternate = dict(original, origin=self.second)
+        # Both remote journals must already contain a manifest. Publication
+        # can fail while another concurrent replica has yet to store it.
+        self.assertEqual(self.network(self.first, {"action": "plan", "operation": "store", "manifest": original})["state"],
+                         "stored")
         self.network(self.second, {"action": "plan", "operation": "store", "manifest": alternate})
         with self.assertRaisesRegex(server.ToolError, "conflicting"):
             self.submit()
