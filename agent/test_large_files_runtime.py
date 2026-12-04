@@ -228,6 +228,15 @@ class LargeFilesRuntimeTests(unittest.TestCase):
                         jobs.transfer_state.canonical(header) if header is not None else None, endpoint["id"]))
         return changed
 
+    def retire_worker_before_history_replacement(self):
+        # A live worker's heartbeat must reject a foreign state. Retire the
+        # original producer before testing receiver behavior on that state.
+        (self.root / "worker.stop").touch()
+        for worker in self.workers:
+            self.assertEqual(worker.wait(timeout=20), 0, "The original producer did not retire before history replacement")
+        with jobs.exclusive_worker():
+            pass  # Require the original worker/guardian lock to be released.
+
     def pin_race(self, operation):
         self.start_worker()
         endpoint = self.request_export()
@@ -236,14 +245,7 @@ class LargeFilesRuntimeTests(unittest.TestCase):
         if operation == "blocks":
             self.rpc("queue", endpoint)
             self.complete_attempt(endpoint, "prepare")
-        # This test races receiver transactions, not a live worker's immutable
-        # state identity. Retire the original producer before replacing history;
-        # its heartbeat must continue to reject a foreign state in production.
-        (self.root / "worker.stop").touch()
-        for worker in self.workers:
-            self.assertEqual(worker.wait(timeout=20), 0, "The original producer did not retire before history replacement")
-        with jobs.exclusive_worker():
-            pass  # Require the original worker/guardian lock to be released.
+        self.retire_worker_before_history_replacement()
         original = jobs.transaction
         enters, changed = 0, []
 

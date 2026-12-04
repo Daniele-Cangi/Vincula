@@ -16,7 +16,9 @@ jobs:
   functional:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # Windows 3.14 can spend over 15 minutes on the full real-process/SQLite
+    # suite while tests keep completing. Keep individual test budgets intact.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 25 || 15 }}
     strategy:
       fail-fast: false
       matrix:

@@ -2,7 +2,8 @@
 
 Il builder pubblico legge gli oggetti di un commit Git. Non include modifiche
 del working tree, test o link simbolici. Copia i moduli Core, i requisiti Python
-e le licenze; verifica gli hash e pubblica una nuova directory senza sostituire
+e le licenze, oltre al solo `outputs/Windows Dock/windows_ssh.py` necessario
+alla chiusura del server MCP (senza GUI, chiavi o runner C#); verifica gli hash e pubblica una nuova directory senza sostituire
 una destinazione esistente.
 
 Git viene risolto a un percorso assoluto dalle directory assolute del PATH

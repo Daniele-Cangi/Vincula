@@ -1,0 +1,124 @@
+# Pacchetto Debian del Core
+
+`tools/build_core_deb.py` produce un `.deb` con sorgenti Core verificati e un
+entrypoint OS per SDK MCP opzionale e per le due fasi dell'[installer Linux](linux-node-install.md).
+Il builder legge soltanto oggetti Git del commit scelto tramite il
+[builder del rilascio](core-release-builder.md); modifiche locali e test non
+entrano nel pacchetto. Non installa il pacchetto né modifica nodi, servizi o rete.
+
+## Creazione e contenuto
+
+Servono Python e `dpkg-deb` con supporto `--root-owner-group`. La destinazione
+deve essere un percorso assoluto canonico, terminare in `.deb`, avere un parent
+esistente ed essere assente. Nome e versione seguono la sintassi Debian e non
+possono introdurre opzioni o righe nel file di controllo.
+
+Come Git, `dpkg-deb` viene risolto a un eseguibile assoluto dal PATH
+dell'operatore, escludendo directory relative, directory corrente e repository
+sorgente, anche attraverso link. Un programma inserito nel repository non può
+sostituire lo strumento che produce l'archivio.
+
+La stessa qualificazione vale per il PATH del processo `dpkg-deb` e dei suoi
+strumenti figli, incluso `tar`: contiene solo directory assolute risolte,
+esistenti e fuori dal repository, escludendo la directory corrente stessa.
+Le directory installate sotto la home restano disponibili anche avviando il
+builder dalla home o da `/`. `HOME` e `TMPDIR`
+del solo processo di produzione puntano allo staging privato; l'ambiente
+dell'operatore resta invariato. Si conservano locale fisso e, se presente,
+`SOURCE_DATE_EPOCH` come secondi Unix ASCII non negativi entro il limite signed
+64 bit. Gli altri override non vengono ereditati. In particolare,
+[GNU tar documenta le opzioni predefinite da `TAR_OPTIONS`](https://www.gnu.org/software/tar/manual/html_section/using-tar-options.html)
+e [dpkg-deb documenta gli override di compressione e dei percorsi](https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#ENVIRONMENT):
+queste variabili non devono trasformare i dati del repository in comandi o
+alterare l'archivio prodotto.
+
+```bash
+python3 -B tools/build_core_deb.py --revision COMMIT_COMPLETO \
+  --version 0.1.0-1 --destination /percorso/vincula-core_0.1.0-1_all.deb
+```
+
+Il risultato riporta commit, SHA256 del pacchetto e i due pin del manifest.
+Il manifest e i payload restano gli stessi del rilascio Git. Per il formato
+canonico prodotto dal builder, pin dei byte originali e pin legacy del servizio
+coincidono. Non viene sostituita una destinazione comparsa nel frattempo.
+
+Il pacchetto contiene:
+
+- `/usr/lib/vincula-core/source`: moduli, requisiti e licenze del rilascio, con
+  `_release-manifest.json` invariato;
+- `/usr/bin/vincula-core`: wrapper sottile con il pin del manifest incorporato.
+
+Proprietario e gruppo nell'archivio sono `root:root`; directory e wrapper hanno
+modo `0755`, gli altri file `0644`. Non sono presenti cache Python, unità
+systemd o script `preinst`, `postinst`, `prerm` e `postrm`. Costruzione ed
+estrazione non avviano processi Core o modificano configurazioni OS.
+Il pacchetto dichiara `python3 (>= 3.10)` e `systemd`; il builder non installa
+queste dipendenze. Raccomanda `python3-venv` per il ruolo controller opzionale.
+
+## Uso dopo l'installazione autorizzata del pacchetto
+
+Un operatore o il gestore dei pacchetti deve prima verificare e installare il
+`.deb` attraverso il normale canale fidato. Questo passaggio rende il codice
+dell'entrypoint protetto dal sistema operativo; il builder non fornisce firme
+APT né un nuovo canale di distribuzione fidato.
+
+Dall'account che eseguirà il worker:
+
+```bash
+vincula-core prepare --profile full
+```
+
+Il wrapper sceglie sorgente e pin dal pacchetto, senza farli ricopiare
+all'operatore, e richiama `linux_install.main`. Il profilo `ask` resta disponibile
+con approvazione esatta dei lavori; `full` mantiene l'esecuzione generale
+preautorizzata. Home, interprete e PATH derivano dal proprietario, come
+nell'installer esistente. Gli override `--python`, `--worker-path` e
+`--discovery-node-id` restano facoltativi nella fase `prepare`.
+
+**Non eseguire `prepare` con sudo:** il wrapper rifiuta il proprietario root,
+così l'elevazione non può scegliere accidentalmente un altro account o home.
+La fase amministrativa resta esplicita, con lo stesso profilo:
+
+```bash
+sudo /usr/bin/vincula-core install --owner nomeutente --profile full
+```
+
+Il wrapper non esegue `sudo` o `pkexec` e non produce popup. Il pin incorporato
+deve coincidere con quello dell'intento originale del proprietario. Dopo un
+aggiornamento del pacchetto il pin può cambiare: questa composizione non è un
+updater e rifiuta un'installazione preparata con un pin diverso. Non riscrive
+l'intento né sceglie implicitamente un nuovo rilascio per lavori già attivi.
+
+L'entrypoint usa `/usr/bin/python3 -I`, disabilita la scrittura di bytecode prima
+di importare il Core e aggiunge soltanto la directory OS fissa dei moduli.
+Prima dell'import verifica pin del manifest, payload, proprietario root e
+assenza di scrittura per gruppo/altri sugli antenati e sulle eventuali cache.
+Non importa il checkout dell'operatore o i moduli della sua copia privata nel
+processo amministrativo. Il worker continua a operare con l'account scelto.
+
+## Confini attuali
+
+Questo incremento chiude il requisito di packaging dell'entrypoint OS;
+preparazione del worker e installazione del servizio restano due fasi.
+Non configura SSH, firewall, chiavi o rotte; non interpreta una presenza
+Discovery come accesso Core. Il ruolo controller opzionale usa
+`vincula-core prepare-sdk` e il comando stabile `vincula-core mcp-serve`: vedere
+[SDK del controller](controller-sdk.md). Il bootstrap autenticato dei trasporti
+resta un passo successivo.
+
+Gli esiti di preparazione/installazione del ricevente conservano `ready: false`, `ssh_ready: false`,
+`execution_verified: false` e `headless_verified: false` fino ai rispettivi
+collaudi. La creazione del `.deb` da sola non rende il nodo associato o remoto
+utilizzabile dagli agenti.
+
+## Verifica riproducibile
+
+```bash
+python3 -B -m unittest discover -s tools -p test_build_core_deb.py -v
+```
+
+I test costruiscono e ispezionano veri archivi temporanei: proprietà, modi,
+manifest e payload, assenza di script di manutenzione e cache, entrypoint
+isolato e nessuna sostituzione di artefatti preesistenti. I controlli delle
+deleghe usano un installer fittizio; nessun test installa il pacchetto o unità
+di sistema. I test Debian vengono saltati quando `dpkg-deb` o Linux mancano.

@@ -45,6 +45,17 @@ class CoreReleaseTests(unittest.TestCase):
         self.assertEqual(result['artifact_sha256'], result['service_manifest_sha256'])
         self.assertFalse(result['installed'])
 
+    def test_only_required_windows_transport_is_shipped(self):
+        dock = self.repo / 'outputs/Windows Dock'
+        dock.mkdir(parents=True)
+        for name in ('windows_ssh.py', 'host.known_hosts', 'PowerShellRunner.cs', 'gui.py'):
+            (dock / name).write_bytes(b'fixture')
+        self.git('add', '.')
+        self.git('-c', 'user.name=Release QA', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', 'transport')
+        destination = self.root / 'release'
+        build(self.repo, 'HEAD', destination)
+        self.assertEqual(['windows_ssh.py'], [path.name for path in (destination / 'outputs/Windows Dock').iterdir()])
+
     def test_existing_destination_is_never_replaced(self):
         destination = self.root / 'release'
         destination.mkdir()
