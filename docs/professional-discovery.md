@@ -119,6 +119,8 @@ rimosso alla chiusura. I codici vengono trasmessi sul canale SSH e nel
 file privato. Gli aggiornamenti di stato riportano solamente conteggio,
 scadenza e identificativi.
 
+### Persistenza dell’associazione
+
 Per un nuovo profilo Windows, Core assegna i permessi al SID dell’account.
 Il launcher può quindi usare i dati dell’associazione anche quando
 l’installazione avviene con un token elevato e l’attività gira con
@@ -206,8 +208,19 @@ ancora dopo la revoca della prima. In una seconda prova il ticket includeva
 anche un controller indisponibile. Il ricevente ha confermato due
 offerte su tre e ha segnalato il terzo esito come da verificare.
 
-Le due prove hanno usato Discovery 0.13.0 e OpenSSH in loopback. La
-raccolta dei ticket attivi avviene ancora tramite `pack-tickets`.
+Le due prove hanno usato Discovery 0.13.0 e OpenSSH in loopback.
+
+Con Core `5796587`, un terzo controller abilitato ha raccolto i due
+ticket tramite le rispettive connessioni Core SSH con chiavi verificate.
+Una sola consegna del file al ricevente ha reso disponibile il quarto
+nodo su entrambe le sessioni MCP già aperte. Il secondo controller ha
+letto il codice di uscita 7 del lavoro avviato dal primo. Dopo la revoca
+del primo collegamento, il secondo controller ha eseguito un altro lavoro
+e conservato la propria chiave. Il processo di raccolta ha mostrato
+conteggi e identificativi e ha rimosso il file temporaneo alla chiusura.
+La prova ha usato profili Linux isolati in loopback. L’integrazione
+della raccolta nelle finestre desktop e il collaudo sui PC fisici
+restano da completare.
 
 ### Verifica del desktop
 
