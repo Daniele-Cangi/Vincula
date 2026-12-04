@@ -227,3 +227,18 @@ sono stati letti il marker e il codice di uscita 7 dello stesso
 lavoro `53adf5e2-e3a3-4832-8103-c5f2febe1345`. Il worker originale
 era ancora attivo dopo l’associazione. Il collaudo ha usato il
 manifest Core `dea0256f920b9ce585131f29abb13f10508b6144ba43193b3c494f7fbe8d068c`.
+
+Con il pacchetto del commit `f985af0`, la verifica è stata ripetuta
+da una nuova immagine Ubuntu 24.04. `provision` ha registrato
+`ssh_configuration.reload_status: reloaded`. Il servizio OpenSSH
+ha conservato il PID principale e l’ID di invocazione. Una sessione
+autenticata prima dell’installazione ha continuato a scambiare dati
+dopo il ricaricamento. È rimasta utilizzabile anche la chiave SSH
+già registrata.
+
+La stessa prova ha associato il nodo ai due controller attraverso
+Discovery 0.13.0 subito dopo la predisposizione. Le due sessioni MCP
+già aperte hanno visto il quarto nodo e hanno avviato e letto da due
+origini lo stesso lavoro Full `618fadac-0ff8-407f-ad27-cb6b498fdb2a`,
+con uscita 7. Il manifest del pacchetto era
+`207ec08f47a34e78185bcaa10df1ccf4c83d7717922d25263ced4d8976d0fe36`.
