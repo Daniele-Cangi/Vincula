@@ -142,14 +142,21 @@ class ExecutionRecoveryTests(unittest.TestCase):
         self.assertEqual(preview.parts[2].decision["setup_seconds"], 7)
         submission = preview.submission
         self.assertEqual([len(task.candidates) for task in submission.tasks], [1, 1, 1])
+        states = {part.node_id: part.expected_state_id for part in preview.parts}
+        self.assertEqual(submission.expected_destination_states, states)
         self.network.offline.add(self.right)
         with self.assertRaisesRegex(server.ToolError, "no eligible"):
-            asyncio.run(server.submit_execution_plan(submission.plan_id, submission.authority_node_id,
-                                                     submission.tasks))
+            asyncio.run(server.submit_execution_plan(**dict(submission)))
         self.assertEqual(self.network.count(), 0)
         self.network.offline.remove(self.right)
-        result = asyncio.run(server.submit_execution_plan(submission.plan_id, submission.authority_node_id,
-                                                          submission.tasks))
+        self.network.calls.clear()
+        self.network.sql(self.right, "UPDATE resource_identity SET state_id=?", (str(uuid4()),))
+        with self.assertRaisesRegex(server.ToolError, "do not match the preview"):
+            asyncio.run(server.submit_execution_plan(**dict(submission)))
+        self.assertEqual(self.network.count(), 0)
+        self.assertFalse(any(request.get("operation") == "store" for _, request in self.network.calls))
+        self.network.sql(self.right, "UPDATE resource_identity SET state_id=?", (str(states[self.right]),))
+        result = asyncio.run(server.submit_execution_plan(**dict(submission)))
         self.assert_success(result)
         self.assertEqual(result.manifest["version"], 1)
         self.assertEqual(self.network.count(), 3)
@@ -303,6 +310,34 @@ class ExecutionRecoveryTests(unittest.TestCase):
             results = list(pool.map(lambda body: asyncio.run(server.store_execution_authority(body)), [first, second]))
         self.assertEqual(results[0], results[1])
         self.assertEqual(self.network.count(), 0)
+
+    def test_preview_submission_checks_the_concurrent_authority_winner_before_replication(self):
+        tasks = [server.ExecutionPreviewTask(**self.tasks[0].model_dump())]
+        preview = asyncio.run(server.preview_execution_plan(self.key, self.authority, tasks))
+        replacement_id = str(uuid4())
+
+        def store_competing_manifest(node, request):
+            if node == self.authority and request.get("operation") == "store":
+                winner = deepcopy(request["manifest"])
+                winner["plan"][0]["expected_state_id"] = replacement_id
+                self.network.sql(self.left, "UPDATE resource_identity SET state_id=?", (replacement_id,))
+                self.network.before_request = None
+                self.network(node, {**request, "manifest": winner})
+
+        self.network.before_request = store_competing_manifest
+        for _ in range(2):
+            self.network.calls.clear()
+            with self.assertRaisesRegex(server.ToolError, "do not match the preview"):
+                asyncio.run(server.submit_execution_plan(**dict(preview.submission)))
+            self.assertEqual(self.network.count(), 0)
+            self.assertFalse(any(node == self.left and request.get("operation") == "store"
+                                 for node, request in self.network.calls))
+
+        refreshed = asyncio.run(server.preview_execution_plan(self.key, self.authority, tasks))
+        result = asyncio.run(server.submit_execution_plan(**dict(refreshed.submission)))
+        self.assert_success(result)
+        self.assertEqual(result.manifest["plan"][0]["expected_state_id"], replacement_id)
+        self.assertEqual(self.network.count(), 1)
 
     def test_slow_roundtrip_does_not_extend_destination_freshness(self):
         with patch.object(server, "monotonic", side_effect=[100, 106]):

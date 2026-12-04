@@ -175,11 +175,20 @@ cambiano numero di file, volume o condizioni della rete.
 La risposta indica le destinazioni scelte, l’identità del loro stato e
 la stima del trasferimento distinta dagli altri costi. Contiene anche
 `submission`, con un solo candidato per task e il costo dei dati già
-incluso in `setup_seconds`. Dopo aver preparato gli input e i programmi
-su quei nodi, passa direttamente `submission` a `submit_execution_plan`.
-L’anteprima fa soltanto letture delle risorse. L’invio controlla le
-condizioni attuali dei nodi scelti, conserva il formato del piano
-esistente e applica Ask o Full sul destinatario.
+incluso in `setup_seconds`. `expected_destination_states` associa
+ogni nodo scelto all’identità del suo stato persistente. Dopo aver
+preparato gli input e i programmi su quei nodi, passa tutta `submission`
+a `submit_execution_plan`.
+
+L’anteprima fa soltanto letture delle risorse. L’invio ricontrolla le
+risorse e, quando riceve `expected_destination_states`, verifica il
+vincolo prima di salvare il piano o di avviare i job di un piano già
+salvato. Se il nodo è stato ripristinato con un’identità diversa, verifica
+di nuovo i file preparati e genera una nuova anteprima. I file possono
+cambiare anche a parità di identità del nodo, quindi usa l’hash del
+contenuto quando il lavoro richiede input esatti. Il formato del piano
+salvato e l’applicazione di Ask o Full sul destinatario restano compatibili
+con gli invii diretti.
 
 Il 4 dicembre 2026 una sessione MCP su Ubuntu ha letto le risorse dei
 tre PC e ricalcolato il caso del benchmark con i campioni pubblicati.

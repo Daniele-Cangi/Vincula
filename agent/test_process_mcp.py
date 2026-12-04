@@ -444,7 +444,16 @@ sys.exit(23)
                          str(marker)], "cwd": str(self.home), "resources": demand, "timeout_seconds": 50}}]}
                 for marker in markers]
             handle = {"plan_id": str(uuid4()), "authority_node_id": self.node}
-            plan = await invoke("submit_execution_plan", tasks=tasks, **handle)
+            preview = await invoke("preview_execution_plan", tasks=tasks, **handle)
+            submission = preview["submission"]
+            self.assertEqual(submission["expected_destination_states"],
+                             {preview["parts"][0]["node_id"]: state["state_id"]})
+            rejected = await client.call_tool("submit_execution_plan", {
+                **submission, "expected_destination_states": {preview["parts"][0]["node_id"]: str(uuid4())}})
+            self.assertTrue(rejected.is_error)
+            self.assertIn("do not match the preview", str(rejected.content))
+            self.assertFalse(any(marker.exists() for marker in markers))
+            plan = await invoke("submit_execution_plan", **submission)
             self.assertTrue(all(part["error"] is None for part in plan["parts"]), plan)
             deadline = time.monotonic() + 15
             while not all(marker.exists() for marker in markers):

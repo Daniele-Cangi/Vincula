@@ -765,10 +765,14 @@ class ExecutionPreviewTask(BaseModel):
     candidates: list[ExecutionPreviewCandidate] = Field(min_length=1, max_length=64)
 
 
+ExpectedExecutionStates = Annotated[dict[NodeId, UUID], Field(min_length=1, max_length=execution_plans.MAX_TASKS)]
+
+
 class ExecutionSubmission(BaseModel):
     plan_id: UUID
     authority_node_id: NodeId
     tasks: list[ExecutionTask]
+    expected_destination_states: ExpectedExecutionStates
 
 
 class ExecutionPreviewPart(BaseModel):
@@ -902,6 +906,16 @@ async def observe_execution_candidates(request):
     return dict(await asyncio.gather(*(observe(node) for node in candidates)))
 
 
+def check_execution_destination_states(manifest, expected):
+    if expected is None:
+        return
+    parts = manifest["plan"]
+    if expected.keys() != {part["node_id"] for part in parts} or any(
+        str(expected[part["node_id"]]) != part["expected_state_id"] for part in parts
+    ):
+        raise ValueError("Selected destination states do not match the preview. Recheck staged inputs before submitting.")
+
+
 @mcp.tool(annotations=READ_ONLY)
 async def preview_execution_plan(plan_id: UUID, authority_node_id: NodeId,
         tasks: list[ExecutionPreviewTask] = Field(min_length=1, max_length=12)) -> ExecutionPlanPreview:
@@ -933,19 +947,23 @@ async def preview_execution_plan(plan_id: UUID, authority_node_id: NodeId,
                      expected_state_id=part["expected_state_id"], transfer_seconds=transfer_costs[index][choice],
                      decision=part["decision"]))
     submission = ExecutionSubmission(plan_id=plan_id, authority_node_id=authority,
-                                     tasks=[ExecutionTask(**task) for task in selected])
+                                     tasks=[ExecutionTask(**task) for task in selected],
+                                     expected_destination_states={part.node_id: part.expected_state_id for part in parts})
     return ExecutionPlanPreview(submission=submission, parts=parts)
 
 
 @mcp.tool()
 async def submit_execution_plan(plan_id: UUID, authority_node_id: NodeId,
-        tasks: list[ExecutionTask] = Field(min_length=1, max_length=12)) -> ExecutionPlanReport:
+        tasks: list[ExecutionTask] = Field(min_length=1, max_length=12),
+        expected_destination_states: ExpectedExecutionStates | None = None) -> ExecutionPlanReport:
     """Assign and execute arbitrary prepared argv using fresh resources and local admission.
     Keep BOTH plan_id and authority_node_id unchanged on retry or another origin.
     The authority atomically fixes the plan before any execution; existing replicas
     let another coordinator resume the exact jobs even while the authority is down.
     A new unknown plan needs its authority online. Candidate costs are advisory;
     prepare compatible inputs/programs before submitting, without registrations.
+    Pass expected_destination_states from preview unchanged to require the exact
+    prepared destination states before saving a new plan or resuming a saved one.
     Ask requires exact destination approvals; full proceeds within owner budgets.
     """
     try:
@@ -962,7 +980,10 @@ async def submit_execution_plan(plan_id: UUID, authority_node_id: NodeId,
                 raise ValueError("An unknown plan cannot be created while its fixed authority is unavailable.")
             snapshots = await observe_execution_candidates(request)
             proposed = execution_plans.make_manifest(str(plan_id), authority, request, snapshots)
+            check_execution_destination_states(proposed, expected_destination_states)
             manifest = await store_execution_authority(proposed)
+        # A concurrent coordinator may have stored a different placement first.
+        check_execution_destination_states(manifest, expected_destination_states)
         publication_errors = await publish_plan(manifest)
     except (ValueError, TypeError, KeyError) as error:
         raise ToolError(str(error)) from None
