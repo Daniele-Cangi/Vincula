@@ -124,12 +124,21 @@ def synchronized(operation):
 
 
 @dataclass(frozen=True)
+class DiscoveryLink:
+    controller_id: str
+    node_id: str
+    python: Path
+    state_directory: Path
+
+
+@dataclass(frozen=True)
 class Route:
     destination: str
     options: tuple[str, ...]
     required_files: tuple[Path, ...] = ()
     network: str | None = None
     core_state_id: str | None = None
+    discovery: DiscoveryLink | None = None
 
     def configured(self):
         return all(path.is_file() for path in self.required_files)
@@ -209,10 +218,24 @@ def identity_agent_options(value, identity):
     return ("-o", f'IdentityAgent="{quoted_agent}"')
 
 
+def discovery_link(data):
+    if not isinstance(data, dict) or data.keys() != {"controller_id", "node_id", "python", "state_directory"}:
+        raise ValueError("Invalid Professional Discovery binding.")
+    for name in ("controller_id", "node_id"):
+        value = data[name]
+        if not isinstance(value, str) or len(value) != 36:
+            raise ValueError("Use canonical UUIDs for the Professional Discovery binding.")
+        identifier = UUID(value)
+        if str(identifier) != value or identifier.version != 4:
+            raise ValueError("Use canonical UUIDs for the Professional Discovery binding.")
+    return DiscoveryLink(data["controller_id"], data["node_id"],
+                         operator_path(data["python"]), operator_path(data["state_directory"]))
+
+
 def ssh_route(data, empty_config, node_id):
     if not isinstance(data, dict) or data.keys() - {
         "host", "user", "port", "identity_file", "identity_agent", "known_hosts_file", "bind_address", "network",
-        "core_state_id",
+        "core_state_id", "discovery",
     }:
         raise ValueError("Invalid SSH route fields.")
     host = host_address(data.get("host"))
@@ -229,6 +252,11 @@ def ssh_route(data, empty_config, node_id):
     state_id = data.get("core_state_id")
     if "core_state_id" in data and (not isinstance(state_id, str) or str(UUID(state_id)) != state_id):
         raise ValueError("Use a canonical destination state UUID for the Core route.")
+    link = None
+    if "discovery" in data:
+        if state_id is None:
+            raise ValueError("A Professional Discovery binding requires a fixed Core route.")
+        link = discovery_link(data["discovery"])
     options = ["-F", empty_config, "-i", str(identity), "-o", f"User={user}", "-o", f"Port={port}",
                "-o", f'UserKnownHostsFile="{known}"', "-o", f"GlobalKnownHostsFile={empty_config}",
                "-o", f"HostKeyAlias=vincula-{node_id}",
@@ -237,7 +265,7 @@ def ssh_route(data, empty_config, node_id):
         options += identity_agent_options(data["identity_agent"], identity)
     if data.get("bind_address") is not None:
         options += ["-o", f"BindAddress={ip_address(data['bind_address'])}"]
-    return Route(host, tuple(options), (identity, known), network, state_id)
+    return Route(host, tuple(options), (identity, known), network, state_id, link)
 
 
 def configured_route(entry, legacy, empty_config, node_id, family):

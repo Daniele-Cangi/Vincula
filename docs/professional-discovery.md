@@ -59,6 +59,21 @@ Se il ricevente ha già inviato i dati, il controller porta a termine la
 verifica e mostra l’esito. I due profili Ask e Full restano selezionabili
 nei flussi generici di configurazione.
 
+### Revoca dall’origine Core
+
+Per una nuova associazione Professional, il Core registra la coppia di UUID
+del controller e del nodo Discovery insieme alla rotta Core verificata.
+Prima di usare quella rotta, legge l’autorizzazione dal profilo Discovery
+scelto durante l’associazione. La presenza offline è compatibile con un
+collegamento SSH attivo. Una revoca, un’identità diversa o un profilo illeggibile
+impediscono le nuove richieste su quella rotta anche in una sessione MCP
+già aperta con questa versione. Il catalogo conserva il nodo e il suo UUID.
+
+Questo controllo si applica al Core aggiornato. Le rotte manuali e le
+associazioni pubblicate prima dell’introduzione del collegamento esplicito
+continuano a usare la configurazione precedente. La rimozione della chiave
+dal ricevente e l’arresto di lavori già avviati sono operazioni distinte.
+
 ### Predisposizione OpenSSH su Windows
 
 Da una PowerShell amministrativa, usa il pacchetto Core verificato in una

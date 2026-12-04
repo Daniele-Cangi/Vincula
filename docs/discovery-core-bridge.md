@@ -62,8 +62,10 @@ la propria identità.
 Il campo `address` è l'indirizzo osservato dalla connessione Discovery e può
 essere quello di un NAT. Non è un endpoint SSH. Il bridge non lo trasforma in
 una rotta, non autorizza candidati mDNS e non installa chiavi o programmi.
-La revoca Discovery non certifica la revoca di credenziali Core già esistenti;
-una presenza offline non disabilita un collegamento Core funzionante.
+Il [collegamento Professional](professional-discovery.md#revoca-dallorigine-core)
+verifica l’autorizzazione nel profilo Discovery associato prima di usare la
+rotta Core. Una presenza offline può coesistere con un collegamento Core
+funzionante. Il bridge di inventario resta una lettura separata.
 Ask e Full continuano a governare le operazioni Core entro i permessi OS.
 
 ## Lettura dello stato e test

@@ -17,6 +17,7 @@ from uuid import uuid4
 import jobs
 import node_registry
 import node_ssh
+from professional import CORE, Discovery
 import server
 
 
@@ -35,6 +36,42 @@ class ProcessTransportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fixed Core JSON route"):
                 node_ssh.run(route, "sftp", ("-q",), (), subprocess.DEVNULL, timeout=1)
             process.assert_not_called()
+
+    def test_open_controller_rechecks_the_paired_identity_before_each_ssh_request(self):
+        state, node_id, controller, discovery_node = (str(uuid4()) for _ in range(4))
+        link = node_registry.DiscoveryLink(controller, discovery_node, Path(sys.executable), Path.cwd())
+        route = node_registry.Route("peer", (), core_state_id=state, discovery=link)
+        node = node_registry.Node(node_id, "Professional peer", "linux", route=route)
+        request = {"action": "process", "operation": "info", "protocol_version": 1}
+        record = {"node_id": discovery_node, "authorization": "associated",
+                  "presence": {"state": "offline"}, "endpoint": None}
+        provider = {"contract": CORE, "schema_version": 1, "controller_id": controller, "nodes": [record]}
+
+        def ssh(*_args, stdout, **_options):
+            stdout.write(b'{"result":{"protocol_version":1}}')
+
+        with patch.object(server, "registered_node", return_value=node), \
+                patch.object(server, "local_node", return_value="local"), \
+                patch.object(Discovery, "call", return_value=provider) as check, \
+                patch.object(subprocess, "run", side_effect=ssh) as execute:
+            self.assertEqual(server.destination_request(node_id, request), {"protocol_version": 1})
+            record["authorization"] = "revoked"
+            with self.assertRaisesRegex(server.ToolError, "revoked in Discovery"):
+                server.destination_request(node_id, request)
+            record["authorization"] = "associated"
+            provider["controller_id"] = str(uuid4())
+            with self.assertRaisesRegex(server.ToolError, "controller no longer matches"):
+                server.destination_request(node_id, request)
+            provider["controller_id"] = controller
+            provider["nodes"] = [{**record, "node_id": str(uuid4())}]
+            with self.assertRaisesRegex(server.ToolError, "could not be verified"):
+                server.destination_request(node_id, request)
+            check.side_effect = ValueError("provider unavailable")
+            with self.assertRaisesRegex(server.ToolError, "could not be verified"):
+                server.destination_request(node_id, request)
+            self.assertEqual(check.call_count, 5)
+            check.assert_called_with("core-nodes", node=discovery_node)
+            execute.assert_called_once()
 
     def test_one_mib_response_bound_accepts_complete_json_and_rejects_oversize(self):
         route = node_registry.Route("peer", ())

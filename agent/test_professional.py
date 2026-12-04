@@ -246,6 +246,9 @@ class ProfessionalDestinationTests(TestCase):
             published = nodes.snapshot(self.catalog)
             peer = published["registry"]["nodes"][1]
             self.assertEqual(peer["ssh"]["core_state_id"], self.state_id)
+            self.assertEqual(peer["ssh"]["discovery"], {
+                "controller_id": self.associated["controller_id"], "node_id": self.associated["node_id"],
+                "python": str(self.client.python), "state_directory": str(self.client.state)})
             self.assertEqual(peer["id"], self.core_id)
             self.assertEqual(self.verify(activate=True), result)
             self.assertEqual(nodes.snapshot(self.catalog), published)

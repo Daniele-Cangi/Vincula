@@ -413,6 +413,8 @@ def destination_request(node_id, request):
         reply = remote_request(node, request)
         if not isinstance(reply, dict) or reply.keys() not in ({"result"}, {"error"}):
             raise ValueError("Invalid remote job reply.")
+    except node_ssh.DiscoveryAuthorizationError as error:
+        raise ToolError(str(error)) from None
     except (windows_ssh.LinkError, OSError, subprocess.SubprocessError, ValueError):
         raise ToolError("Job service unavailable. Check the connection and destination installation. "
                          "Retry a start with the same job ID.") from None

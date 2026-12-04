@@ -202,7 +202,8 @@ class Discovery:
     def node(self, node_id):
         data = envelope(self.call("core-nodes", node=identity(node_id)), CORE)
         rows = data.get("nodes")
-        require(isinstance(rows, list) and len(rows) == 1 and rows[0].get("node_id") == node_id,
+        require(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                and rows[0].get("node_id") == node_id,
                 "Discovery did not return the selected identity.")
         require(rows[0].get("authorization") in ("associated", "revoked"), "Unknown Discovery authorization.")
         endpoint = rows[0].get("endpoint")
@@ -302,7 +303,9 @@ class Discovery:
         require(association["state"] == "associated", "A live Discovery association is required.")
         node_id = association["node_id"]
         connection = dict(endpoint_index=plan["endpoint_index"], local_connection=plan["local_connection"],
-                          core_state_id=state_id, discovery_node_id=node_id)
+                          core_state_id=state_id, discovery_node_id=node_id,
+                          discovery={"controller_id": association["controller_id"], "node_id": node_id,
+                                     "python": str(self.python), "state_directory": str(self.state)})
         entry, pin, pin_content = node_enrollment.invitation_entry(registry, plan["invitation"], **connection)
         before = nodes.snapshot(registry)
         require(before["registry"] is not None and before["registry"]["local"] == plan["origin_id"],

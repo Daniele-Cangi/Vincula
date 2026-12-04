@@ -254,7 +254,8 @@ def _check_import_parameters(invitation, expected_revision, expected_fingerprint
         raise ValueError("Select one advertised endpoint by its index.")
 
 
-def invitation_entry(path, invitation, endpoint_index, local_connection, *, core_state_id=None, discovery_node_id=None):
+def invitation_entry(path, invitation, endpoint_index, local_connection, *, core_state_id=None, discovery_node_id=None,
+                     discovery=None):
     """Derive the origin-local entry and the exact invitation host pin."""
     node_id = invitation["node"]["id"]
     pin = path.parent / "enrollment-known-hosts" / (node_id + ".known_hosts")
@@ -264,12 +265,14 @@ def invitation_entry(path, invitation, endpoint_index, local_connection, *, core
     if core_state_id is not None:
         entry["ssh"]["core_state_id"] = core_state_id
         entry["aliases"].append("discovery-" + UUID(discovery_node_id).hex)
+    if discovery is not None:
+        entry["ssh"]["discovery"] = discovery
     content = f"vincula-{node_id} ssh-ed25519 {invitation['ssh_host_key']['key']}\n".encode("ascii")
     return entry, pin, content
 
 
 def import_invitation(path, document, *, expected_revision, expected_fingerprint, endpoint_index, local_connection,
-                      core_state_id=None, discovery_node_id=None):
+                      core_state_id=None, discovery_node_id=None, discovery=None):
     """Publish one verified pin and route, preserving local CAS and identity.
 
     An old revision is accepted only when both the saved node and pin already
@@ -281,7 +284,8 @@ def import_invitation(path, document, *, expected_revision, expected_fingerprint
     path = Path(path).resolve()
     node_id = invitation["node"]["id"]
     entry, pin, content = invitation_entry(path, invitation, endpoint_index, local_connection,
-                                           core_state_id=core_state_id, discovery_node_id=discovery_node_id)
+                                           core_state_id=core_state_id, discovery_node_id=discovery_node_id,
+                                           discovery=discovery)
     with nodes.edit_lock(path):
         before = nodes.snapshot(path)
         if before["registry"] is None:

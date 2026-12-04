@@ -23,6 +23,24 @@ OPTIONS = (
 )
 
 
+class DiscoveryAuthorizationError(ValueError):
+    """The bound Professional route cannot prove current authorization."""
+
+
+def require_discovery_authorization(link):
+    # Installed worker helpers and legacy routes don't depend on Discovery.
+    from professional import Discovery
+
+    try:
+        result = Discovery(link.python, link.state_directory).node(link.node_id)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        raise DiscoveryAuthorizationError("The route's Discovery authorization could not be verified.") from None
+    if result["controller_id"] != link.controller_id:
+        raise DiscoveryAuthorizationError("The route's Discovery controller no longer matches.")
+    if result["node"]["authorization"] != "associated":
+        raise DiscoveryAuthorizationError("This Professional node was revoked in Discovery.")
+
+
 def executable(program):
     if WINDOWS:
         system = Path(os.environ.get("SystemRoot", r"C:\Windows"))
@@ -54,6 +72,8 @@ def run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
         raise ValueError("The registered node has no configured SSH route.")
     if route.core_state_id is not None and (program != "ssh" or tuple(args) != (CORE_RPC_COMMAND,)):
         raise ValueError("This operation needs a transport other than the fixed Core JSON route.")
+    if route.discovery is not None:
+        require_discovery_authorization(route.discovery)
     # Use regular files for Windows OpenSSH, which can leave a captured pipe open.
     with TemporaryFile() as stderr:
         subprocess.run([executable(program), *flags, *OPTIONS, *route.options, route.destination, *args],
