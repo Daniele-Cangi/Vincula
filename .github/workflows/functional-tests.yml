@@ -17,6 +17,10 @@ on:
         description: Run Windows Core activation and fallback using disposable S4U tasks
         type: boolean
         default: false
+      windows_receiver_only:
+        description: Run native Windows Core SSH launcher and authorization upgrade tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((inputs.windows_terminal_only || inputs.windows_background_only) && '["windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        os: ${{ fromJSON((inputs.windows_terminal_only || inputs.windows_background_only || inputs.windows_receiver_only) && '["windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         python: ['3.10', '3.14']
     env:
       PYTHONWARNINGS: error::DeprecationWarning
@@ -66,23 +70,26 @@ jobs:
           python -B tools/check_task_activation.py --background
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B tools/check_task_activation.py --migration
+      - name: Test native Windows Core SSH launcher
+        if: inputs.windows_receiver_only
+        run: python -m unittest discover -s agent -p "test_windows_receiver.py" -v
       - name: Test runtime, permissions, registry and files
-        if: ${{ !inputs.windows_terminal_only && !inputs.windows_background_only }}
+        if: ${{ !inputs.windows_terminal_only && !inputs.windows_background_only && !inputs.windows_receiver_only }}
         run: python -m unittest discover -s agent -p "test_*.py" -v
       - name: Test bounded benchmark fixture
-        if: ${{ !inputs.windows_terminal_only && !inputs.windows_background_only }}
+        if: ${{ !inputs.windows_terminal_only && !inputs.windows_background_only && !inputs.windows_receiver_only }}
         run: python -m unittest discover -s tools -p "test_*.py" -v
       - name: Test isolated smoke diagnostics
-        if: ${{ !inputs.windows_terminal_only && !inputs.windows_background_only }}
+        if: ${{ !inputs.windows_terminal_only && !inputs.windows_background_only && !inputs.windows_receiver_only }}
         run: python -B -W error -m unittest discover -s .github/scripts -p "test_mcp_smoke_diagnostics.py" -v
       - name: Test isolated MCP sessions
-        if: ${{ !inputs.windows_terminal_only && !inputs.windows_background_only }}
+        if: ${{ !inputs.windows_terminal_only && !inputs.windows_background_only && !inputs.windows_receiver_only }}
         run: python .github/scripts/mcp_smoke.py
       - name: Compile Python desktop entry points
         if: runner.os == 'Linux'
         run: python -m compileall -q "outputs/Windows Dock"
       - name: Build Windows desktop application
-        if: runner.os == 'Windows' && !inputs.windows_terminal_only && !inputs.windows_background_only
+        if: runner.os == 'Windows' && !inputs.windows_terminal_only && !inputs.windows_background_only && !inputs.windows_receiver_only
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'

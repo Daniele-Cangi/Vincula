@@ -56,19 +56,37 @@ def _launch_arguments(catalog, state_id, binding):
     return shell, arguments
 
 
-def forced_command(catalog, state_id, binding=None, *, binary=True, stream=True):
+def forced_command(catalog, state_id, binding=None, *, binary=True, stream=True, transfer_in_core=False):
     """Use a raw stdio relay for the installed Core's bounded frame parsers."""
     if not binary or not stream:
         return _framed_command(catalog, state_id, binding, binary=binary)
     shell, arguments = _launch_arguments(catalog, state_id, binding)
-    arguments.append("--windows-transfer-envelope")
+    if transfer_in_core:
+        arguments.append("--windows-transfer-envelope")
     commands = [node_ssh.CORE_RPC_COMMAND, node_ssh.CORE_TRANSFER_COMMAND, node_ssh.CORE_DESKTOP_COMMAND]
     if binding:
         commands.append(node_ssh.CORE_WITHDRAW_COMMAND)
     allowed = ",".join(f"'{command}'" for command in commands)
+    binary_input = ""
+    if not transfer_in_core:
+        # Keep the Windows envelope at the SSH boundary. A restored worker
+        # can receive the same bare transfer frame as it did before streaming.
+        binary_input = f"""$incoming = [Console]::OpenStandardInput()
+if ($env:SSH_ORIGINAL_COMMAND -ceq '{node_ssh.CORE_TRANSFER_COMMAND}') {{
+    $reader = [IO.BinaryReader]::new($incoming)
+    $text = [Text.Encoding]::ASCII.GetString($reader.ReadBytes({wire_framing.HEADER_BYTES}))
+    if ($text -cnotmatch '\\A[0-9a-f]{{8}}\\n\\z') {{ exit 19 }}
+    $length = [Convert]::ToInt32($text.Substring(0, 8), 16)
+    if ($length -lt 0 -or $length -gt {transfer_wire.MAX_FRAME_BYTES}) {{ exit 19 }}
+    $packet = $reader.ReadBytes($length)
+    if ($packet.Length -ne $length) {{ exit 19 }}
+    $incoming = [IO.MemoryStream]::new($packet)
+}}
+"""
+    incoming_setup = "    $incoming = [Console]::OpenStandardInput()\n" if transfer_in_core else ""
     script = f"""$ErrorActionPreference = 'Stop'
 if ($env:SSH_ORIGINAL_COMMAND -cnotin @({allowed})) {{ exit 19 }}
-$start = [Diagnostics.ProcessStartInfo]::new()
+{binary_input}$start = [Diagnostics.ProcessStartInfo]::new()
 $start.FileName = {_literal(sys.executable)}
 $start.Arguments = {_literal(subprocess.list2cmdline(arguments))}
 $start.EnvironmentVariables['LOCALAPPDATA'] = {_literal(str(jobs.ROOT.parent))}
@@ -84,8 +102,7 @@ $process = [Diagnostics.Process]::Start($start)
 try {{
     $stdout = $process.StandardOutput.BaseStream.CopyToAsync([Console]::OpenStandardOutput())
     $stderr = $process.StandardError.BaseStream.CopyToAsync([Console]::OpenStandardError())
-    $incoming = [Console]::OpenStandardInput()
-    $destination = $process.StandardInput.BaseStream
+{incoming_setup}    $destination = $process.StandardInput.BaseStream
     $buffer = [byte[]]::new(65536)
     $read = $incoming.ReadAsync($buffer, 0, $buffer.Length)
     while (-not $process.WaitForExit(10)) {{

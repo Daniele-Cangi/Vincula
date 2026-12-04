@@ -59,11 +59,12 @@ def account_name():
     return pwd.getpwuid(os.getuid()).pw_name
 
 
-def forced_command(catalog, state_id, binding=None, *, binary=True, stream=True):
+def forced_command(catalog, state_id, binding=None, *, binary=True, stream=True, transfer_in_core=False):
     if jobs.WINDOWS:
         import windows_receiver
 
-        return windows_receiver.forced_command(catalog, state_id, binding, binary=binary, stream=stream)
+        return windows_receiver.forced_command(catalog, state_id, binding, binary=binary, stream=stream,
+                                               transfer_in_core=transfer_in_core)
     arguments = ["/usr/bin/env", "HOME=" + str(Path.home()), sys.executable, "-I", "-B",
                  str(jobs.ROOT / "jobs.py"), "core-stdin", "--catalog", str(catalog), "--state-id", state_id]
     if binding:
@@ -71,11 +72,56 @@ def forced_command(catalog, state_id, binding=None, *, binary=True, stream=True)
     return shlex.join(arguments)
 
 
-def key_entry(catalog, state_id, key, binding, *, binary=True, stream=True):
-    command = forced_command(catalog, state_id, binding, binary=binary, stream=stream)
+def key_entry(catalog, state_id, key, binding, **options):
+    command = forced_command(catalog, state_id, binding, **options)
     require(command.isprintable(), "Use worker and catalog paths without control characters.")
     quoted = command.replace('"', '\\"')
     return jobs.node_ssh.ManagedKey(f'restrict,command="{quoted}"'.encode("utf-8"), key, binding)
+
+
+def _current_entry(catalog, state_id, existing):
+    key, binding = existing.key, existing.binding
+    current = key_entry(catalog, state_id, key, binding)
+    if existing == current:
+        return current
+    if jobs.WINDOWS:
+        for options in ({"transfer_in_core": True}, {"stream": False}, {"binary": False}):
+            if existing == key_entry(catalog, state_id, key, binding, **options):
+                return current
+    return None
+
+
+def refresh_windows_keys(catalog, release, pin, *, state_id=None):
+    """Refresh exact existing entries after the verified Windows worker rollout."""
+    import windows_receiver
+
+    owner_only()
+    require(jobs.WINDOWS, "Use this receiver refresh on Windows.")
+    catalog = local_setup._target(catalog)
+    root = transfer_storage._directory(jobs.ROOT, private=True)
+    path = root / KEYS_FILE
+    if not os.path.lexists(path):
+        return {"updated": 0, "retained": 0}
+    runtime = node_owner.runtime_for(root)
+    node_access._ancestors(runtime, path)
+    store = jobs.node_ssh
+    with store.locked_managed_keys(root) as path:
+        before, entries = store.read_managed_keys(path)
+        if not entries:
+            return {"updated": 0, "retained": 0}
+        info = windows_receiver.observe_installation(catalog, release, pin)
+        require(state_id is None or info["state_id"] == state_id, "The original Windows Core state changed.")
+        updated, retained = 0, 0
+        for controller, existing in entries.items():
+            current = _current_entry(catalog, info["state_id"], existing)
+            if current is None:
+                retained += 1
+            elif current != existing:
+                entries[controller] = current
+                updated += 1
+        if updated:
+            store.write_managed_keys(path, before, entries)
+        return {"updated": updated, "retained": retained}
 
 
 def update_key(catalog, controller_id, public_key, state_id, *, revoke=False, professional=False):
@@ -94,9 +140,7 @@ def update_key(catalog, controller_id, public_key, state_id, *, revoke=False, pr
         existing = entries.get(controller_id)
         if existing:
             require(existing.key == key["key"], "A different controller key is already recorded.")
-            require(existing in (key_entry(catalog, state_id, existing.key, existing.binding),
-                                 key_entry(catalog, state_id, existing.key, existing.binding, stream=False),
-                                 key_entry(catalog, state_id, existing.key, existing.binding, binary=False)),
+            require(_current_entry(catalog, state_id, existing) is not None,
                     "The SSH authorization is bound to another command or runtime.")
         if revoke:
             changed = existing is not None

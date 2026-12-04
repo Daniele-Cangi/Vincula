@@ -145,11 +145,14 @@ per lo stesso gruppo, revisione e autorizzazione. Il canale resta aperto
 durante la sessione. Lo stop e la lettura del suo esito usano canali
 separati vincolati all’istanza del supervisore e all’UUID della sessione.
 
-Sul ricevente Windows, l’autorizzazione SSH deve usare il launcher
-Core aggiornato per lo streaming. Il proprietario può aggiornare
-un’autorizzazione esistente con `receiver authorize` dopo avere installato
-la versione compatibile del worker. La procedura riusa la chiave pubblica,
-l’UUID Core e l’associazione già registrati.
+Sul ricevente Windows, l’attivazione del Core aggiorna automaticamente
+i launcher SSH gestiti che riconosce dopo la conferma del worker. La
+procedura riusa le chiavi pubbliche, gli UUID Core e le associazioni già
+registrate. Il launcher aggiornato inoltra le richieste Core ai worker
+precedenti anche dopo un ripristino. Il risultato dell’attivazione
+indica quante voci sono state aggiornate o conservate. Se il controllo
+rimane in attesa, una nuova esecuzione dell’attivazione riprende la
+verifica dei launcher.
 
 Il collaudo Ubuntu del 4 dicembre 2026 ha usato il pacchetto del commit
 `aef22c6` con Discovery, OpenSSH e il supervisore desktop reale in loopback.

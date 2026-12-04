@@ -51,7 +51,26 @@ def plan(source, pin, catalog, manager, *, probe=False, render_selector=False):
                 "activation_authorized": authorized, "activated": False, "helper_protection": protection, **preview}
 
 
+def _refresh_ingress(result, catalog, source, pin):
+    """Update owner-managed launchers after Core is available again."""
+    if not jobs.WINDOWS or result["status"] not in ("activated", "already_current"):
+        return result
+    import pywintypes
+    from receiver_bootstrap import refresh_windows_keys
+
+    try:
+        refreshed = refresh_windows_keys(catalog, source, pin, state_id=result.get("state_id"))
+    except (OSError, ValueError, sqlite3.Error, pywintypes.error, pywintypes.com_error) as error:
+        return {**result, "ssh_authorizations": {"status": "pending", "error": str(error)}}
+    return {**result, "ssh_authorizations": {"status": "checked", **refreshed}}
+
+
 def activate(source, pin, catalog, directory, manager):
+    result = _activate(source, pin, catalog, directory, manager)
+    return _refresh_ingress(result, catalog, source, pin)
+
+
+def _activate(source, pin, catalog, directory, manager):
     require(manager.authorize(), "Starting the selected Core worker requires local authorization.")
     staged = core_upgrade.prepare(source, pin, catalog, directory)
     release = Path(staged["staged_release"])
@@ -86,6 +105,8 @@ def activate(source, pin, catalog, directory, manager):
             "added_schema": additions,
             "release_selector": {"previous": prior, "candidate": candidate} if baseline is not None else None,
             "source_commit": staged["source_commit"], "artifact_sha256": pin}
+        if jobs.WINDOWS:
+            intent["catalog"] = str(catalog.resolve())
         publish_record(directory / "activation-intent.json", intent)
         fence.acquire(manager.generation, migration=migration)
         change = core_publication.HelperPublication(fence, release, staged)
@@ -127,6 +148,16 @@ def activate(source, pin, catalog, directory, manager):
         return core_activation_recovery.complete(fence, intent, running, status, capability)
 
 
+def recover(directory, operation, manager):
+    result = core_activation_recovery.recover(directory, operation, manager)
+    if jobs.WINDOWS and result["status"] == "activated":
+        intent = core_maintenance.read_record(directory / ("activation-" + operation), "activation-intent.json")
+        if "catalog" in intent:
+            pin = intent["artifact_sha256"]
+            return _refresh_ingress(result, Path(intent["catalog"]), directory / ("release-" + pin), pin)
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scope", choices=tuple(UNITS), required=True)
@@ -164,7 +195,7 @@ def main(argv=None):
             manager = core_systemd.SystemdWorker(jobs.ROOT, args.scope, UNITS[args.scope])
         directory = jobs.ROOT.parent / "Vincula-Candidates/core-upgrades"
         if args.recover:
-            result = core_activation_recovery.recover(directory, args.recover, manager)
+            result = recover(directory, args.recover, manager)
         else:
             source = args.release_dir.resolve(strict=True)
             catalog = args.catalog or nodes.registry_path(desktop=True)

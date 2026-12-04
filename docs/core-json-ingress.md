@@ -112,10 +112,11 @@ metadata uses the JSON command. On Windows the binary request has an outer
 length prefix so the PowerShell launcher can forward the complete frame
 without waiting for EOF. Replies use the same binary frame on both systems.
 
-A Windows authorization installed with the previous launcher retains JSON
-support. After installing the updated receiver, the owner can refresh the
-entry with `receiver authorize` and the original `--catalog`, `--controller`,
-`--public-key` and `--state-id`. This preserves the key and its binding.
+After a Windows Core upgrade, activation refreshes recognized managed
+launchers once the worker is available. The refresh preserves every
+controller key and its binding. The streaming launcher removes the
+Windows transfer length prefix before forwarding the binary frame, so
+a restored worker receives the same input as before.
 
 An isolated Linux OpenSSH trial published a 4,194,877-byte file after reading
 and writing both blocks through the fixed Core command. The source and

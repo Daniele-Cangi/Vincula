@@ -4,6 +4,7 @@
 """Exercise Windows Core activation with UUID-named owner tasks."""
 
 import argparse
+import base64
 from contextlib import closing
 from difflib import unified_diff
 import json
@@ -19,6 +20,7 @@ from uuid import uuid4
 from check_systemd_activation import core_activation, jobs, prepare, recover_interruption, wait_worker
 import core_task_scheduler
 import transfer_storage as storage
+import receiver_bootstrap
 import windows_worker_install
 import windows_worker_migration
 
@@ -104,6 +106,13 @@ def check(scheduler, folder, home, fail, *, interruption=None, background=False)
         generation = wait_worker(database)
         manager = core_task_scheduler.TaskSchedulerWorker(root, name)
         with patch.multiple(jobs, ROOT=root, DATABASE=database):
+            if background:
+                controller, binding = str(uuid4()), str(uuid4())
+                public = base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + bytes(32)).decode()
+                older = receiver_bootstrap.key_entry(catalog, state, public, binding, stream=False)
+                current = receiver_bootstrap.key_entry(catalog, state, public, binding)
+                key_file = root / jobs.node_ssh.KEYS_FILE
+                jobs.node_ssh.write_managed_keys(key_file, None, {controller: older})
             preview = core_activation.plan(source, pin, catalog, manager, probe=True)
             assert preview["generation"] == generation and preview["activation_authorized"], preview
             assert preview["task_logon"] == core_task_scheduler.LOGON_TYPES[logon]
@@ -140,6 +149,12 @@ def check(scheduler, folder, home, fail, *, interruption=None, background=False)
         assert (root / "jobs.py").read_bytes() == expected
         report = {}
         if background:
+            expected_key = current if status == "activated" else older
+            assert jobs.node_ssh.read_managed_keys(key_file)[1] == {controller: expected_key}
+            if status == "activated":
+                assert result["ssh_authorizations"] == {"status": "checked", "updated": 1, "retained": 0}
+            report["managed_key_preserved"] = True
+            report["launcher_updated"] = status == "activated"
             with patch.multiple(jobs, ROOT=root, DATABASE=database):
                 report["native_job_session_id"] = check_native_background_job()
         return {"requested": "fallback" if fail else "candidate", "result": result["status"],
