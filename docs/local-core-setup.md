@@ -79,6 +79,9 @@ Il comando mette il rilascio candidato in una cartella privata accanto al
 runtime. Verifica prima e dopo l’identità del catalogo, del database e dei
 file in uso. Su una copia locale temporanea controlla che lo schema
 approvato conservi i dati già presenti, gli UUID e il profilo Ask o Full.
+Per i runtime Linux precedenti, riconosce i file del proprietario con
+un solo collegamento nella directory privata del runtime, conservandone
+i permessi correnti.
 La copia viene eliminata al termine. Il report indica i file modificati e
 i lavori osservati nello snapshot. L’attivazione del worker rimane una
 fase separata.

@@ -4,7 +4,7 @@
 """Stage an approved Core release and rehearse its schema on a private copy."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
 import os
@@ -101,10 +101,34 @@ def _rehearse(database, directory):
         shutil.rmtree(scratch)
 
 
+@contextmanager
+def _read_runtime_file(path):
+    root = storage._directory(path.parent, private=True)
+    if jobs.WINDOWS:
+        with storage._open(path, private=True) as stream:
+            yield stream
+        return
+    # Legacy Linux installs used the owner's umask for files inside this
+    # private directory. Read them through that directory, without changing
+    # their mode or weakening the permissions on the new candidate.
+    descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        folder = os.fstat(descriptor)
+        require(folder.st_uid == os.getuid() and not folder.st_mode & 0o077,
+                "The installed runtime directory must be private to this owner.")
+        with storage._open(path.name, dir_fd=descriptor) as stream:
+            info = os.fstat(stream.fileno())
+            require(info.st_uid == os.getuid() and info.st_nlink == 1,
+                    "Installed runtime files must belong to this owner and be singly linked.")
+            yield stream
+    finally:
+        os.close(descriptor)
+
+
 def _installed_helpers(root):
     result = {}
     for name in jobs.HELPERS:
-        with storage._open(root / name, private=True) as stream:
+        with _read_runtime_file(root / name) as stream:
             raw = stream.read(1024 * 1024 + 1)
         require(len(raw) <= 1024 * 1024, "An installed helper exceeds the supported size.")
         result[name] = sha256(raw).hexdigest()
@@ -131,7 +155,7 @@ def _binding(catalog):
     # remain in place during the read-only rehearsal.
     local = nodes.validate(document).local_id
     legacy = [entry["id"] for entry in document["nodes"] if "legacy_route" in entry]
-    with storage._open(jobs.DATABASE, private=True) as stream:
+    with _read_runtime_file(jobs.DATABASE) as stream:
         database = os.fstat(stream.fileno())
     return {"node_id": local, "catalog_sha256": sha256(catalog_bytes).hexdigest(), "legacy_route_nodes": legacy,
             "database_identity": {"dev": str(database.st_dev), "ino": str(database.st_ino)}}

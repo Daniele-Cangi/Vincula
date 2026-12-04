@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
+import stat
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -96,3 +97,22 @@ class PrepareCoreUpgradeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "existing database rows"):
                 self.prepare()
         self.assert_original(original_helper)
+
+    @unittest.skipIf(jobs.WINDOWS, "Legacy POSIX file permissions")
+    def test_reads_legacy_linux_files_inside_a_private_runtime_without_changing_modes(self):
+        helper = self.root / "jobs.py"
+        helper.chmod(0o664)
+        self.database.chmod(0o644)
+        self.assertEqual(self.prepare()["changed_helpers"], ["jobs.py"])
+        self.assertEqual(stat.S_IMODE(helper.stat().st_mode), 0o664)
+        self.assertEqual(stat.S_IMODE(self.database.stat().st_mode), 0o644)
+        self.root.chmod(0o750)
+        with self.assertRaisesRegex(ValueError, "private"):
+            self.prepare()
+
+    @unittest.skipIf(jobs.WINDOWS, "POSIX hard links")
+    def test_rejects_a_hard_link_to_an_installed_linux_helper(self):
+        helper = self.root / "jobs.py"
+        (self.root.parent / "other-link.py").hardlink_to(helper)
+        with self.assertRaisesRegex(ValueError, "singly linked"):
+            self.prepare()
