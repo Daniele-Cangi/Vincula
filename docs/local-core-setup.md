@@ -103,8 +103,25 @@ worker e una ricevuta di ritiro della sua generazione. Conserva una copia
 privata dei file cambiati, applica gli stessi permessi e ripristina le
 sostituzioni riconosciute se una pubblicazione si interrompe a metà.
 Questa procedura si applica ai rilasci con schema invariato.
-Il collegamento a systemd e a Utilità di pianificazione di Windows è la
-fase successiva per i PC installati.
+Su Linux, `agent/core_activation.py` verifica il worker dell’unità
+esistente con un pidfd e la corrispondenza fra processo, lock e generazione.
+Eseguito senza `--apply`, legge soltanto lo stato e verifica il rilascio.
+
+```text
+python -I -B agent/core_activation.py --scope user --release-dir PERCORSO_CORE --manifest-sha256 SHA256_DEL_MANIFEST_CORE
+```
+
+`--scope user` usa il servizio utente. `--scope system` usa il servizio
+di sistema e verifica l’autorizzazione Polkit del proprietario prima del
+passaggio. Con `--apply`, il comando attende l’uscita ordinata, pubblica
+gli helper e avvia dalla stessa unità. Se systemd conferma che il
+candidato è terminato con un errore, il comando verifica e ripristina
+gli helper precedenti. Un avvio dall’esito incerto conserva l’ammissione
+chiusa e le ricevute per la riconciliazione.
+
+`python -B tools/check_systemd_activation.py` collauda successo e
+ripristino con unità utente transitorie e database isolati. Rimane da
+collegare Utilità di pianificazione di Windows.
 
 ## Dal runtime preparato al nodo utilizzabile
 

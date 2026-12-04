@@ -167,10 +167,11 @@ def prepare(source, pin, catalog, directory):
     binding = _binding(catalog)
     current = _installed_helpers(jobs.ROOT)
     directory = local_setup._target(directory)
-    require(not directory.is_relative_to(jobs.ROOT) and not source.is_relative_to(directory),
+    release = directory / ("release-" + pin)
+    require(not directory.is_relative_to(jobs.ROOT)
+            and (source == release or not source.is_relative_to(directory)),
             "Use separate locations for the installed worker, source, and verified candidate.")
     storage._directory(directory, create=True, private=True)
-    release = directory / ("release-" + pin)
     linux_install.copy_release(source, release, manifest, pin, directory)
     state = _rehearse(jobs.DATABASE, directory)
     require(_binding(catalog) == binding and _installed_helpers(jobs.ROOT) == current,

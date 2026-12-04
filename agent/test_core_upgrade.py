@@ -88,6 +88,8 @@ class PrepareCoreUpgradeTests(unittest.TestCase):
         self.assertIn(["table", "copy_io_workers"], receipt["rehearsal"]["added_schema"])
         self.assertEqual(receipt["rehearsal"]["activity"], {"running": 1})
         self.assertEqual(self.prepare(), receipt)
+        self.assertEqual(core_upgrade.prepare(Path(receipt["staged_release"]), self.pin, self.catalog, self.directory),
+                         receipt)
         self.assert_original(original_helper)
 
     def test_rehearsal_rejects_alterations_to_the_existing_data(self):
