@@ -17,6 +17,7 @@ import node_owner
 import node_ssh
 import professional
 import transfer_storage
+import transfer_wire
 import wire_framing
 
 
@@ -32,7 +33,7 @@ def default_host_key():
     return Path(node_ssh.environment()["PROGRAMDATA"]) / "ssh/ssh_host_ed25519_key.pub"
 
 
-def forced_command(catalog, state_id, binding=None):
+def forced_command(catalog, state_id, binding=None, *, binary=True):
     """Keep shell syntax fixed. Decode owner paths only inside PowerShell."""
     import win32api
 
@@ -46,6 +47,22 @@ def forced_command(catalog, state_id, binding=None):
         arguments += ["--key-binding", binding]
         guard = (f"$env:SSH_ORIGINAL_COMMAND -cnotin @('{node_ssh.CORE_RPC_COMMAND}',"
                  f"'{node_ssh.CORE_WITHDRAW_COMMAND}')")
+    frame_limit = wire_framing.MAX_WIRE_BYTES - wire_framing.HEADER_BYTES
+    bounds = str(frame_limit)
+    binary_setup = ""
+    input_offset = "0"
+    if binary:
+        guard = f"({guard}) -and $env:SSH_ORIGINAL_COMMAND -cne '{node_ssh.CORE_TRANSFER_COMMAND}'"
+        binary_setup = f"""$limit = {frame_limit}
+$offset = 0
+if ($env:SSH_ORIGINAL_COMMAND -ceq '{node_ssh.CORE_TRANSFER_COMMAND}') {{
+    $limit = {transfer_wire.MAX_FRAME_BYTES}
+    $offset = {wire_framing.HEADER_BYTES}
+}}
+"""
+        bounds = "$limit"
+        input_offset = "$offset"
+    input_count = "$packet.Length" if not binary else "($packet.Length - $offset)"
     arguments = subprocess.list2cmdline(arguments)
     def literal(value):
         encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
@@ -53,7 +70,7 @@ def forced_command(catalog, state_id, binding=None):
 
     script = f"""$ErrorActionPreference = 'Stop'
 if ({guard}) {{ exit 19 }}
-function Read-Fully($stream, [byte[]]$buffer, [int]$offset, [int]$count) {{
+{binary_setup}function Read-Fully($stream, [byte[]]$buffer, [int]$offset, [int]$count) {{
     while ($count -gt 0) {{
         $size = $stream.Read($buffer, $offset, $count)
         if ($size -le 0) {{ throw 'Incomplete Core frame' }}
@@ -67,7 +84,7 @@ Read-Fully $incoming $header 0 $header.Length
 $text = [Text.Encoding]::ASCII.GetString($header)
 if ($text -cnotmatch '\\A[0-9a-f]{{8}}\\n\\z') {{ throw 'Invalid Core frame' }}
 $length = [Convert]::ToInt64($text.Substring(0, 8), 16)
-if ($length -gt {wire_framing.MAX_WIRE_BYTES - wire_framing.HEADER_BYTES}) {{ throw 'Oversized Core frame' }}
+if ($length -gt {bounds}) {{ throw 'Oversized Core frame' }}
 $packet = [byte[]]::new($header.Length + [int]$length)
 [Array]::Copy($header, $packet, $header.Length)
 Read-Fully $incoming $packet $header.Length $length
@@ -87,7 +104,7 @@ $process = [Diagnostics.Process]::Start($start)
 try {{
     $stdout = $process.StandardOutput.BaseStream.CopyToAsync([Console]::OpenStandardOutput())
     $stderr = $process.StandardError.BaseStream.CopyToAsync([Console]::OpenStandardError())
-    $process.StandardInput.BaseStream.Write($packet, 0, $packet.Length)
+    $process.StandardInput.BaseStream.Write($packet, {input_offset}, {input_count})
     $process.StandardInput.Close()
     $process.WaitForExit()
     [void]$stdout.GetAwaiter().GetResult()

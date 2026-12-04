@@ -38,7 +38,7 @@ handoff. Discovery's signed grant alone does not attest those Core inputs.
 `runtime-activate` performs the same verification, then publishes the
 origin-local route and host pin through the existing catalog transaction.
 Exact retries reuse the original operation and catalog entry. A route with
-`ssh.core_state_id` selects the fixed Core JSON transport. The server reloads
+`ssh.core_state_id` selects the fixed Core SSH commands. The server reloads
 the catalog on each call, so open MCP sessions can see and use a newly
 activated node. It checks node identity and worker freshness for inventory.
 CPU, RAM and GPU observations remain available through `get_node_resources`.
@@ -101,6 +101,28 @@ outcome or use the existing operation-specific idempotent retry rules. Never
 generate another execution ID just because a reply was lost or exceeded a
 response limit.
 
+## Binary large-file transfers
+
+Large-file tools use `vincula-core-transfer-v1` for paired nodes. The receiver
+reads one bounded `transfer_wire` frame, checks the recorded Core state UUID
+and controller-key binding, verifies the payload hash, and checks the actual
+state again inside the destination transaction. MCP and autonomous copy use
+the same binary block format and existing owner policies. Copy binding
+metadata uses the JSON command. On Windows the binary request has an outer
+length prefix so the PowerShell launcher can forward the complete frame
+without waiting for EOF. Replies use the same binary frame on both systems.
+
+A Windows authorization installed with the previous launcher retains JSON
+support. After installing the updated receiver, the owner can refresh the
+entry with `receiver authorize` and the original `--catalog`, `--controller`,
+`--public-key` and `--state-id`. This preserves the key and its binding.
+
+An isolated Linux OpenSSH trial published a 4,194,877-byte file after reading
+and writing both blocks through the fixed Core command. The source and
+published SHA-256 matched. The receiver rejected a request for a different
+Core state UUID. The Windows test exercises the PowerShell launcher and a
+full-size block on the Windows runner.
+
 ## Qualification and remaining integration
 
 The automated tests use temporary runtimes and real child workers on the host
@@ -113,8 +135,7 @@ configuration. Each platform's CI result is a separate qualification.
 
 Routes without `ssh.core_state_id` use the existing transport. A Core JSON
 route can handle native jobs and the JSON operations of the dispatcher.
-SFTP, binary blocks, autonomous copy and desktop require their respective
-transports. The isolated loopback test activates a prepared fourth node with
+Generic SFTP staging and desktop features continue to use separate transports. The isolated loopback test activates a prepared fourth node with
 real OpenSSH, finds it from two open MCP sessions with distinct authorized
 SSH keys, runs a native job from one origin and reads the same result from the
 other. An exact repeat of activation preserves the catalog revision.
@@ -129,9 +150,6 @@ Before enabling automatic association with a Core-purpose SSH identity:
   origin catalogs. The receiver can already remove the identified key and
   leave the other controllers' keys in place.
 - Qualify provisioning and reconnects on the supported destination OSes.
-- Reuse `transfer_wire` for binary large-file blocks and migrate autonomous copy
-  callers as well as the MCP caller. The JSON dispatcher still rejects binary
-  block operations.
 - Replace generic SFTP staging with I/O bound to the existing approved file
   request IDs, then qualify every relevant MCP tool end to end.
 

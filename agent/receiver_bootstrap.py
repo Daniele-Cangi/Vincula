@@ -59,11 +59,11 @@ def account_name():
     return pwd.getpwuid(os.getuid()).pw_name
 
 
-def forced_command(catalog, state_id, binding=None):
+def forced_command(catalog, state_id, binding=None, *, binary=True):
     if jobs.WINDOWS:
         import windows_receiver
 
-        return windows_receiver.forced_command(catalog, state_id, binding)
+        return windows_receiver.forced_command(catalog, state_id, binding, binary=binary)
     arguments = ["/usr/bin/env", "HOME=" + str(Path.home()), sys.executable, "-I", "-B",
                  str(jobs.ROOT / "jobs.py"), "core-stdin", "--catalog", str(catalog), "--state-id", state_id]
     if binding:
@@ -71,8 +71,8 @@ def forced_command(catalog, state_id, binding=None):
     return shlex.join(arguments)
 
 
-def key_entry(catalog, state_id, key, binding):
-    command = forced_command(catalog, state_id, binding)
+def key_entry(catalog, state_id, key, binding, *, binary=True):
+    command = forced_command(catalog, state_id, binding, binary=binary)
     require(command.isprintable(), "Use worker and catalog paths without control characters.")
     quoted = command.replace('"', '\\"')
     return jobs.node_ssh.ManagedKey(f'restrict,command="{quoted}"'.encode("utf-8"), key, binding)
@@ -94,7 +94,8 @@ def update_key(catalog, controller_id, public_key, state_id, *, revoke=False, pr
         existing = entries.get(controller_id)
         if existing:
             require(existing.key == key["key"], "A different controller key is already recorded.")
-            require(existing == key_entry(catalog, state_id, existing.key, existing.binding),
+            require(existing in (key_entry(catalog, state_id, existing.key, existing.binding),
+                                 key_entry(catalog, state_id, existing.key, existing.binding, binary=False)),
                     "The SSH authorization is bound to another command or runtime.")
         if revoke:
             changed = existing is not None

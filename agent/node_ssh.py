@@ -20,6 +20,7 @@ EMPTY_CONFIG = "NUL" if WINDOWS else "/dev/null"
 PROBE_TIMEOUT = 12
 CORE_RPC_COMMAND = "vincula-core-json-v1"
 CORE_WITHDRAW_COMMAND = "vincula-core-withdraw-v1"
+CORE_TRANSFER_COMMAND = "vincula-core-transfer-v1"
 KEYS_FILE = "core-authorized-keys"
 KEYS_HEADER = b"# Vincula Core SSH authorizations v1\n"
 KEYS_LIMIT = 64 * 1024
@@ -184,13 +185,18 @@ def environment():
     return env
 
 
-def run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
+def require_route(route, program, args):
     if route is None or not route.configured():
         raise ValueError("The registered node has no configured SSH route.")
-    if route.core_state_id is not None and (program != "ssh" or tuple(args) != (CORE_RPC_COMMAND,)):
-        raise ValueError("This operation needs a transport other than the fixed Core JSON route.")
+    if route.core_state_id is not None and (program != "ssh" or tuple(args) not in (
+            (CORE_RPC_COMMAND,), (CORE_TRANSFER_COMMAND,))):
+        raise ValueError("This operation needs a transport supported by the fixed Core route.")
     if route.discovery is not None:
         require_discovery_authorization(route.discovery)
+
+
+def run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
+    require_route(route, program, args)
     _run(route, program, flags, args, stdout, timeout=timeout, cwd=cwd, stdin=stdin)
 
 
@@ -227,11 +233,16 @@ def json_command(route, command, *, input_data=None, output_limit=256 * 1024, ti
         return json.loads(raw)
 
 
+def bound_core_request(route, request):
+    if route.core_state_id is not None and request["action"] != "node-info":
+        return {**request, "expected_core_state_id": route.core_state_id}
+    return request
+
+
 def core_json(route, request, *, output_limit=256 * 1024):
     import wire_framing
 
-    if route.core_state_id is not None and request["action"] != "node-info":
-        request = {**request, "expected_core_state_id": route.core_state_id}
+    request = bound_core_request(route, request)
     raw = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     packet = wire_framing.pack(raw, wire_framing.MAX_WIRE_BYTES)
     return json_command(route, CORE_RPC_COMMAND, input_data=packet, output_limit=output_limit)

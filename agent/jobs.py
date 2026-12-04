@@ -2384,12 +2384,44 @@ def _withdraw_core_key(source, catalog, state_id, key_binding):
     return {**expected, "withdrawn": True}
 
 
+def large_files_serve(source, output, *, require_core_state=False, state_id=None, key_binding=None):
+    body = b""
+    try:
+        header = transfer_wire.read_header(source)
+        request = header["metadata"]
+        if request.pop("action", None) != "large-files":
+            raise ValueError("Only large-file operations are accepted by this binary entrypoint.")
+        expected = request.pop("expected_core_state_id", None)
+        if require_core_state:
+            if state_id is None or expected != state_id:
+                raise ValueError("The destination Core state changed. Reverify the node before retrying.")
+            if key_binding is not None:
+                _bound_controller(key_binding)
+        elif expected is not None:
+            raise ValueError("The legacy binary entrypoint does not accept a Core state binding.")
+        payload = transfer_wire.read_payload(source, header)
+        token = _EXPECTED_CORE_STATE.set(state_id)
+        try:
+            result, body = large_files.dispatch(LOCAL_RUNTIME, payload=payload, **request)
+        finally:
+            _EXPECTED_CORE_STATE.reset(token)
+        reply = {"result": result}
+    except OSError:
+        reply = {"error": "Large-file storage is unavailable; preserve the handle and check its status."}
+    except (ValueError, KeyError, TypeError, sqlite3.Error, RuntimeError) as error:
+        reply = {"error": str(error)}
+    transfer_wire.write(output, reply, body)
+
+
 def core_rpc_serve(source, output, original_command, *, catalog=None, state_id=None, key_binding=None):
     """Dispatch exactly once; a lost reply must be read/retried by original ID.
 
     Never initialize a missing runtime, approve a request, or restart a worker.
-    Binary large-file blocks keep their existing separate transfer_wire ingress.
+    Binary large-file blocks use a distinct fixed command and the transfer frames.
     """
+    if original_command == node_ssh.CORE_TRANSFER_COMMAND:
+        large_files_serve(source, output, require_core_state=True, state_id=state_id, key_binding=key_binding)
+        return
     try:
         if original_command == node_ssh.CORE_WITHDRAW_COMMAND:
             result = _withdraw_core_key(source, catalog, state_id, key_binding)
@@ -2535,18 +2567,7 @@ def main():
             raw = b'{"error":"Copy binding response exceeds its size limit."}'
         sys.stdout.buffer.write(raw + b"\n")
     elif args.command == "large-files-stdin":
-        body = b""
-        try:
-            request, payload = transfer_wire.read(sys.stdin.buffer)
-            if not isinstance(request, dict) or request.pop("action", None) != "large-files":
-                raise ValueError("Only large-file operations are accepted by this binary entrypoint.")
-            result, body = large_files.dispatch(LOCAL_RUNTIME, payload=payload, **request)
-            reply = {"result": result}
-        except OSError:
-            reply = {"error": "Large-file storage is unavailable; preserve the handle and check its status."}
-        except (ValueError, KeyError, TypeError, sqlite3.Error, RuntimeError) as error:
-            reply = {"error": str(error)}
-        transfer_wire.write(sys.stdout.buffer, reply, body)
+        large_files_serve(sys.stdin.buffer, sys.stdout.buffer)
     elif args.command == "capability-register":
         raw = sys.stdin.buffer.read(capabilities.MAX_MANIFEST_BYTES + 1)
         if len(raw) > capabilities.MAX_MANIFEST_BYTES:

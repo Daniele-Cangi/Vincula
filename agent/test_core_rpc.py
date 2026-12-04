@@ -29,6 +29,38 @@ class CoreFrameTests(unittest.TestCase):
         raw = json.dumps(request, ensure_ascii=False).encode()
         return jobs.wire_framing.pack(raw, jobs.direct_execution.MAX_TRANSPORT_BYTES)
 
+    def test_binary_frames_require_the_bound_state_and_current_key_before_dispatch(self):
+        state, key_binding = str(uuid4()), str(uuid4())
+        payload = b"\x00\xff\xfe\r\n" * 100
+        request = {"action": "large-files", "operation": "block-write", "expected_core_state_id": state}
+        frame = jobs.transfer_wire.pack(request, payload)
+
+        def receive(metadata, *, bound=state):
+            output = io.BytesIO()
+            jobs.core_rpc_serve(io.BytesIO(metadata), output, jobs.node_ssh.CORE_TRANSFER_COMMAND,
+                               state_id=bound, key_binding=key_binding)
+            return jobs.transfer_wire.read(io.BytesIO(output.getvalue()))
+
+        def dispatch(runtime, **fields):
+            self.assertIs(runtime, jobs.LOCAL_RUNTIME)
+            self.assertEqual(jobs._EXPECTED_CORE_STATE.get(), state)
+            self.assertEqual(fields, {"operation": "block-write", "payload": payload})
+            return {"stored": True}, b""
+
+        with patch.object(jobs, "_bound_controller", return_value=str(uuid4())) as authorize, \
+                patch.object(jobs.large_files, "dispatch", side_effect=dispatch) as endpoint:
+            wrong, _ = receive(frame, bound=str(uuid4()))
+            self.assertIn("state changed", wrong["error"])
+            authorize.assert_not_called()
+            self.assertEqual(receive(frame + frame), ({"result": {"stored": True}}, b""))
+            authorize.assert_called_once_with(key_binding)
+            corrupt = frame[:-1] + b"\x01"
+            self.assertIn("SHA-256", receive(corrupt)[0]["error"])
+            authorize.side_effect = ValueError("The grant was withdrawn")
+            self.assertIn("withdrawn", receive(frame)[0]["error"])
+            endpoint.assert_called_once()
+            self.assertIsNone(jobs._EXPECTED_CORE_STATE.get())
+
     def test_owner_actions_and_non_api_commands_never_dispatch(self):
         with patch.object(jobs, 'dispatch', side_effect=AssertionError('No dispatch')):
             for action in ('init', 'worker', 'mode', 'approve', 'register', 'shutdown',
@@ -135,6 +167,22 @@ class CoreFrameTests(unittest.TestCase):
 
 
 class CoreRuntimeTests(unittest.TestCase):
+    def test_binary_dispatch_checks_the_database_identity_inside_its_transaction(self):
+        with TemporaryDirectory(prefix="vincula-core-binary-") as directory:
+            root = Path(directory).resolve() / "jobs"
+            with patch.multiple(jobs, ROOT=root, DATABASE=root / "jobs.sqlite3"):
+                jobs.initialize()
+                with jobs.transaction(read_only=True) as db:
+                    original = jobs.resource_policy.state_id(db)
+                for pin, expected_key in ((str(uuid4()), "error"), (original, "result")):
+                    packet = jobs.transfer_wire.pack({"action": "large-files", "operation": "info",
+                                                      "expected_core_state_id": pin})
+                    out = io.BytesIO()
+                    jobs.core_rpc_serve(io.BytesIO(packet), out, jobs.node_ssh.CORE_TRANSFER_COMMAND, state_id=pin)
+                    reply, body = jobs.transfer_wire.read(io.BytesIO(out.getvalue()))
+                    self.assertEqual(set(reply), {expected_key})
+                    self.assertEqual(body, b"")
+
     def test_native_reads_use_the_committed_snapshot_during_a_worker_write(self):
         with TemporaryDirectory(prefix="vincula-process-reader-") as directory:
             root = Path(directory).resolve() / "jobs"

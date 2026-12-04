@@ -33,7 +33,7 @@ class ProcessTransportTests(unittest.TestCase):
         self.assertEqual(args, (route, node_ssh.CORE_RPC_COMMAND))
         self.assertEqual(json.loads(options["input_data"][9:]), {**request, "expected_core_state_id": state})
         with patch.object(subprocess, "run") as process:
-            with self.assertRaisesRegex(ValueError, "fixed Core JSON route"):
+            with self.assertRaisesRegex(ValueError, "fixed Core route"):
                 node_ssh.run(route, "sftp", ("-q",), (), subprocess.DEVNULL, timeout=1)
             process.assert_not_called()
 

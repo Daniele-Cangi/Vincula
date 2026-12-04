@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Core copy protocol/ownership fakes and real owner-local SQLite guards."""
 from contextlib import ExitStack
+from dataclasses import replace
 from hashlib import sha256
 import io
 import json
@@ -126,6 +127,45 @@ class TransportTests(unittest.TestCase):
             self.assertNotIn("journal-framed-stdin", argv[-1])
             self.assertEqual(json.loads(wire_framing.read(io.BytesIO(child.stdin.submitted), transport.plan_journal.MAX_REQUEST_BYTES)), request)
         self.assertEqual(transport.JSONENTRY_PROTOCOL, 1)
+
+    def test_paired_peers_use_authorized_and_state_bound_binary_and_binding_routes(self):
+        state_id = str(uuid4())
+        request = {"action": "large-files", "protocol_version": 2, "operation": "block-write"}
+        status = {"action": "copy-binding", "protocol_version": 1, "operation": "status"}
+        payload = b"\x00\xff"
+        original_nodes = [self.registry.get(node) for node in (self.local, self.linux, self.windows)]
+        ssh = transport.node_ssh
+        for peer, family in ((self.linux, "linux"), (self.windows, "windows")):
+            with self.subTest(family=family):
+                link = node_registry.DiscoveryLink(self.local, peer, Path("/python"), Path("/state"))
+                route = replace(self.route, core_state_id=state_id, discovery=link)
+                registry = node_registry.Registry(self.local, [
+                    replace(node, route=route) if node.node_id == peer else node for node in original_nodes
+                ])
+                self.client = transport.Client(registry, SimpleNamespace(WINDOWS=False))
+                with patch.object(ssh, "require_discovery_authorization") as require:
+                    result, argv, child = self.exchange(peer, request, transfer_wire.pack({"result": {}}), payload=payload)
+                    self.assertEqual(result, ({}, b""))
+                    self.assertEqual(argv[-1], ssh.CORE_TRANSFER_COMMAND)
+                    source = io.BytesIO(child.stdin.submitted)
+                    if family == "windows":
+                        source = io.BytesIO(wire_framing.read(source, transfer_wire.MAX_FRAME_BYTES))
+                    self.assertEqual(transfer_wire.read(source), ({**request, "expected_core_state_id": state_id}, payload))
+                    require.assert_called_once_with(link)
+                    require.reset_mock()
+                    result, argv, child = self.exchange(peer, status, b'{"result":{}}')
+                    self.assertEqual(result, ({}, b""))
+                    self.assertEqual(argv[-1], ssh.CORE_RPC_COMMAND)
+                    source = io.BytesIO(child.stdin.submitted)
+                    raw = wire_framing.read(source, transport.plan_journal.MAX_REQUEST_BYTES)
+                    self.assertEqual(json.loads(raw), {**status, "expected_core_state_id": state_id})
+                    require.assert_called_once_with(link)
+                with patch.object(ssh, "require_discovery_authorization",
+                                  side_effect=ssh.DiscoveryAuthorizationError("Revoked")), \
+                        patch.object(copy_io_exchange, "run") as run:
+                    with self.assertRaises(ssh.DiscoveryAuthorizationError):
+                        self.client.rpc(peer, request, payload)
+                    run.assert_not_called()
 
     def test_only_existing_timeouts_and_output_limits_are_selected(self):
         for action, version, timeout, limit, reply in (("large-files", 2, 30, transfer_wire.MAX_FRAME_BYTES, transfer_wire.pack({"result": {}})),
