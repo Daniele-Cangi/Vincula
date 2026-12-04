@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -31,6 +32,35 @@ def register(scheduler, folder, name, root):
     action.Path = sys.executable
     action.Arguments = subprocess.list2cmdline(["-I", "-B", str(root / "jobs.py"), "worker"])
     return folder.RegisterTaskDefinition(name, definition, 2, owner, None, 3)  # Create only.
+
+
+def settle(task, root, timeout):
+    deadline = monotonic() + timeout
+    lock = root / "worker.lock"
+    while monotonic() < deadline:
+        if not task.GetInstances(0).Count:
+            try:
+                # The fixture directory is about to be removed. This detects a
+                # Python child that still holds a lock after the task engine exits.
+                lock.unlink(missing_ok=True)
+            except PermissionError:
+                pass
+            else:
+                return True
+        sleep(0.1)
+    return False
+
+
+def retire(task, folder, name, root):
+    try:
+        if task.GetInstances(0).Count:
+            (root / "worker.stop").touch()
+        if not settle(task, root, 6):
+            task.Stop(0)
+            if not settle(task, root, 10):
+                raise TimeoutError("The isolated task still holds its private worker lock.")
+    finally:
+        folder.DeleteTask(name, 0)
 
 
 def check(scheduler, folder, home, fail):
@@ -69,11 +99,7 @@ def check(scheduler, folder, home, fail):
         return {"requested": "fallback" if fail else "candidate", "result": result["status"],
                 "admission_reopened": True, "state_preserved": True, "preflight_kept_original_running": True}
     finally:
-        try:
-            if task.GetInstances(0).Count:
-                task.Stop(0)
-        finally:
-            folder.DeleteTask(name, 0)
+        retire(task, folder, name, root)
 
 
 def main():

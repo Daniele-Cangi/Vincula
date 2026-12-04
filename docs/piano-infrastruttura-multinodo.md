@@ -69,6 +69,23 @@ Discovery e Mobile. [Collaudo sui tre PC](collaudo-core27-mcp40-20261202.md),
 | 5. Calcolo distribuito | Usare località dei dati e costo di trasferimento nella scelta dei nodi. Misurare il vantaggio rispetto alla CPU locale in parallelo su carichi rappresentativi. |
 | 6. Desktop e rilascio | Verificare la stabilità prolungata del gruppo Windows–Ubuntu–Kali e i consensi Wayland. Collaudare su un quarto PC reale appena disponibile e completare la distribuzione firmata prevista dal pacchetto Mobile. |
 
+### Aggiornamento del Core al 4 dicembre 2026
+
+Il rilascio candidato è stato preparato sui tre PC. Il collaudo ha letto lo
+stato MCP nelle nove combinazioni origine–destinazione. La prova
+[di attivazione](local-core-setup.md#collaudo-del-passaggio-fra-worker)
+ha verificato passaggio al candidato e ripristino su unità systemd isolate
+in Ubuntu e su task isolati nel Lenovo. In entrambi i casi il database
+mantiene la propria identità e il nuovo worker riapre l’ammissione.
+
+Il precontrollo del Lenovo ha rilevato che il token corrente non può
+ricreare i descrittori di sicurezza di cinque helper già installati
+(errore Windows 1307). L’unità di Kali usa un percorso di rilascio
+versionato. Prima della distribuzione reale va prevista la sostituzione
+del riferimento a quella versione e va risolto il blocco dei descrittori
+sul Lenovo. Il task Windows verificato richiede ancora una sessione
+interattiva. L’avvio headless su Windows rimane un collaudo distinto.
+
 ## Stato al 29 novembre 2026
 
 Le sezioni cronologiche successive conservano gli esiti delle singole revisioni;
