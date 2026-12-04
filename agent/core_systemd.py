@@ -90,8 +90,11 @@ class SystemdWorker:
         self.handles.callback(os.close, fd)
         proc = Path("/proc") / str(pid)
         argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
-        require(proc.stat().st_uid == os.getuid() and argv[-2:] == [os.fsencode(self.root / "jobs.py"), b"worker"],
-                "The systemd invocation belongs to a different runtime.")
+        require(proc.stat().st_uid == os.getuid() and len(argv) >= 3 and argv[-1] == b"worker",
+                "The systemd invocation belongs to a different worker owner.")
+        entrypoint = Path(os.fsdecode(argv[-2]))
+        require(entrypoint.name == "jobs.py" and entrypoint.is_absolute() and entrypoint.resolve(strict=True) == entrypoint,
+                "The service worker entrypoint must be a canonical jobs.py path.")
         require(len(argv) >= 3 and all(arg in {b"-I", b"-B", b"-s"} for arg in argv[1:-2])
                 and Path(os.fsdecode(argv[0])).is_absolute()
                 and Path(os.fsdecode(argv[0])).resolve(strict=True) == (proc / "exe").resolve(strict=True),
@@ -128,7 +131,15 @@ class SystemdWorker:
     def __exit__(self, *_failure):
         self.handles.close()
 
+    def uses_installed_helpers(self):
+        return Path(self.original["argv"][-2]) == self.root / "jobs.py"
+
+    def require_installed_helpers(self):
+        require(self.uses_installed_helpers(),
+                "The systemd unit uses a separate release entrypoint. Switch that entrypoint as part of activation.")
+
     def drain(self, timeout=30):
+        self.require_installed_helpers()
         self._verify_running(self.original, self.generation)
         with storage._open(self.root / "worker.stop", create=True, private=True, write=True) as marker:
             os.fsync(marker.fileno())
@@ -152,6 +163,7 @@ class SystemdWorker:
                 and status.get("ControlPID") == "0" and not status.get("Job"))
 
     def start(self, timeout=40):
+        self.require_installed_helpers()
         self._check_definition()
         before = self._show()
         require(self._idle_unit(before) and not self._lock_owners(),

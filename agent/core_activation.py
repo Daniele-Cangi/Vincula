@@ -36,9 +36,12 @@ def plan(source, pin, catalog, manager):
     manifest = release_manifest(source, pin)
     observed = core_upgrade._binding(catalog)
     with manager:
+        authorized = manager.authorize()
         return {**observed, "source_commit": manifest["source_commit"], "artifact_sha256": pin,
                 "unit": manager.unit, "scope": manager.scope, "generation": manager.generation,
-                "activation_authorized": manager.authorize(), "activated": False}
+                "entrypoint": manager.original["argv"][-2],
+                "uses_installed_helpers": manager.uses_installed_helpers(),
+                "activation_authorized": authorized, "activated": False}
 
 
 def activate(source, pin, catalog, directory, manager):
@@ -51,6 +54,7 @@ def activate(source, pin, catalog, directory, manager):
     operation = str(uuid4())
     directory = storage._directory(directory / ("activation-" + operation), private=True, create=True)
     with manager, core_maintenance.AdmissionFence(manager.root, directory, operation) as fence:
+        manager.require_installed_helpers()
         require(staged["rehearsal"]["worker_generation"] == manager.generation,
                 "The systemd worker changed after the rehearsal.")
         publish_record(directory / "activation-intent.json", {

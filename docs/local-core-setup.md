@@ -113,7 +113,10 @@ python -I -B agent/core_activation.py --scope user --release-dir PERCORSO_CORE -
 
 `--scope user` usa il servizio utente. `--scope system` usa il servizio
 di sistema e verifica l’autorizzazione Polkit del proprietario prima del
-passaggio. Con `--apply`, il comando attende l’uscita ordinata, pubblica
+passaggio. Il piano riporta il percorso di avvio effettivo. Per un’unità
+che punta a una directory di rilascio versionata, anche quel percorso va
+aggiornato prima di usare questa procedura sul runtime. Con `--apply`,
+il comando attende l’uscita ordinata, pubblica
 gli helper e avvia dalla stessa unità. Se systemd conferma che il
 candidato è terminato con un errore, il comando verifica e ripristina
 gli helper precedenti. Un avvio dall’esito incerto conserva l’ammissione
