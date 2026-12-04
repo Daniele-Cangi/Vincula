@@ -7,6 +7,7 @@ from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import ssl
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -278,7 +279,7 @@ class DiscoveryPresenceTests(unittest.TestCase):
         with patch.object(handoff.sys, "platform", "linux"), \
                 patch.object(handoff.local_process, "capture", side_effect=[
                     b'{"launcher":"inactive","status":"registered"}',
-                    OSError(),
+                    subprocess.CalledProcessError(1, ["vincula_discovery", "service", "install"]),
                     b'{"launcher":"inactive","status":"registered"}',
                 ]):
             self.assertEqual(handoff.start_presence(self.python, self.state), "unavailable")

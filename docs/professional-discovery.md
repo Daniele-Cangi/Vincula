@@ -59,7 +59,9 @@ il launcher Discovery dello stesso profilo per pubblicare la presenza.
 Su Linux è un’unità systemd utente. Su Windows è un’attività pianificata
 al login, avviata con `pythonw.exe`. Se il launcher sta già pubblicando,
 Core lo riusa. L’interfaccia riporta separatamente l’invio al controller
-e lo stato della presenza.
+e lo stato della presenza. Se il gestore dei servizi rifiuta l’avvio,
+il ricevente conferma comunque l’offerta già accettata e indica la
+presenza come indisponibile.
 
 Per un nuovo profilo Windows, Core assegna i permessi al SID dell’account.
 Il launcher può quindi usare i dati dell’associazione anche quando

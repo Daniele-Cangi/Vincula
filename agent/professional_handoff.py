@@ -316,7 +316,7 @@ def start_presence(python, state, *, loopback=False):
     windows = sys.platform == "win32"
     running = "running" if windows else "active"
     options = ["--role=node", f"--state-dir={state}"]
-    errors = (OSError, ValueError, local_process.CleanupUnconfirmed)
+    errors = (OSError, ValueError, subprocess.SubprocessError, local_process.CleanupUnconfirmed)
 
     def call(executable, operation, *, timeout):
         argv = [str(executable), "-I", "-B", "-m", "vincula_discovery", "service", operation, *options]
