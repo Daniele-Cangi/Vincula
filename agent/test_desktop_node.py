@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reject stale/foreign provisioning before opening a local TLS profile."""
 from copy import deepcopy
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -41,6 +43,20 @@ class NodeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     node.execute(dict(self.request, **{field: "caller-controlled"}))
                 catalog.assert_not_called()
+
+    def test_paired_command_is_scoped_to_session_node_revision_and_grant(self):
+        binding = {"session_id": self.request["session_id"], "node_id": self.local, "revision": "a" * 64}
+        grant = str(uuid4())
+        command = {"name": "engine", "argv": ["managed"]}
+        receipt = {"node_id": self.local, "revision": binding["revision"], "core_grant": grant, "command": command}
+        with patch.object(node, "home", return_value=Path("fixture")), \
+                patch.object(node, "private_read", return_value=json.dumps(receipt).encode("ascii")) as read:
+            self.assertEqual(node.paired_command(binding, grant), command)
+            self.assertEqual(read.call_args.args[0], Path("fixture/profiles") / binding["session_id"] / "paired-command.json")
+            with self.assertRaisesRegex(ValueError, "another session or grant"):
+                node.paired_command(binding, str(uuid4()))
+            with self.assertRaisesRegex(ValueError, "another session or grant"):
+                node.paired_command({**binding, "revision": "b" * 64}, grant)
 
     def test_operations_do_not_expose_arbitrary_execution(self):
         for action in ("shell", "stop", "install", "unknown", None):

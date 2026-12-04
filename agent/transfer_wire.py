@@ -143,6 +143,16 @@ def transport_packet(packet, family, *, core_bound):
     return packet
 
 
+def read_transport_packet(stream):
+    header = _exact(stream, HEADER_BYTES)
+    if HEADER.fullmatch(header) is None:
+        raise ValueError("Invalid Core binary transport header.")
+    size = int(header[:8], 16)
+    if size > MAX_FRAME_BYTES:
+        raise ValueError("Core binary transport packet exceeds its size limit.")
+    return _exact(stream, size)
+
+
 def remote_exchange(route, family, request, payload=None, *, check_cancelled=None, spool_dir=None):
     """Exchange one exact frame; cancellation never reads credentials or kills saved PIDs."""
     # Receiver-only installs need the frame API without the controller's SSH adapter.

@@ -86,6 +86,60 @@ class CoreFrameTests(unittest.TestCase):
                              {"result": {"desktop": {"state": "verified"}}})
             inspect.assert_called_once_with(info)
 
+    def test_paired_desktop_refuses_foreign_grants_states_and_unsealed_commands(self):
+        node, state, grant = [str(uuid4()) for _ in range(3)]
+        binding = {"mode": "control", "node_id": node}
+        entry = {"expected_core_state_id": state, "binding": binding}
+        prepared = {"name": "engine", "argv": ["owner-managed"]}
+        outcomes = []
+
+        def control(source, output, directory, catalog, *, mode, initial_binding, authorize):
+            self.assertEqual((mode, initial_binding), ("control", binding))
+            authorize({"action": "prepare", "plan": {"commands": [prepared]}})
+            outcomes.append("matched")
+            with self.assertRaisesRegex(ValueError, "prepared managed command"):
+                authorize({"action": "prepare", "plan": {"commands": [{"argv": ["different"]}]}})
+            outcomes.append("rejected")
+
+        def installed(path):
+            if path.name == "desktop_node.py":
+                def command(actual_binding, actual_grant):
+                    self.assertEqual((actual_binding, actual_grant), (binding, grant))
+                    return prepared
+                return {"paired_command": command}
+            return {"serve": control, "default_directory": lambda: "control",
+                    "default_registry_path": lambda **_: "catalog"}
+
+        with patch.object(jobs, "_bound_controller", return_value=str(uuid4())) as bound, \
+                patch.object(jobs, "_desktop_state_matches"), \
+                patch.object(jobs, "_core_node_info", return_value={"node_id": node}), \
+                patch.object(jobs, "_desktop_script", side_effect=lambda name: Path(name)), \
+                patch.object(jobs, "_desktop_deployment"), \
+                patch.object(jobs.runpy, "run_path", side_effect=installed) as load:
+            for pinned, key in ((None, grant), (str(uuid4()), grant), (state, None)):
+                output = io.BytesIO()
+                jobs.core_desktop_serve(io.BytesIO(self.frame(entry)), output, None, pinned, key)
+                self.assertIn(b'"ok": false', output.getvalue())
+            load.assert_not_called()
+            jobs.core_desktop_serve(io.BytesIO(self.frame(entry)), io.BytesIO(), None, state, grant)
+            self.assertEqual(outcomes, ["matched", "rejected"])
+            self.assertEqual(bound.call_count, 3)
+
+    def test_windows_binary_envelope_has_one_exact_frame(self):
+        state = str(uuid4())
+        request = {"action": "large-files", "operation": "info", "expected_core_state_id": state}
+        frame = jobs.transfer_wire.pack(request)
+        def receive(inner):
+            wire = jobs.transfer_wire.transport_packet(inner, "windows", core_bound=True)
+            out = io.BytesIO()
+            jobs.core_rpc_serve(io.BytesIO(wire), out, jobs.node_ssh.CORE_TRANSFER_COMMAND,
+                               state_id=state, wrapped_transfer=True)
+            return jobs.transfer_wire.read(io.BytesIO(out.getvalue()))[0]
+        with patch.object(jobs.large_files, "dispatch", return_value=({"verified": True}, b"")) as dispatch:
+            self.assertIn("trailing", receive(frame + b"bad")["error"])
+            dispatch.assert_not_called()
+            self.assertEqual(receive(frame), {"result": {"verified": True}})
+
     def test_owner_actions_and_non_api_commands_never_dispatch(self):
         with patch.object(jobs, 'dispatch', side_effect=AssertionError('No dispatch')):
             for action in ('init', 'worker', 'mode', 'approve', 'register', 'shutdown',
@@ -265,7 +319,7 @@ class CoreRuntimeTests(unittest.TestCase):
                     f"print(json.dumps({{'ok':True,'result':{{'node_id':{info['node_id']!r},"
                     f"'family':{info['os_family']!r},'local_path':'private fixture'}}}}))\n"
                 ).encode("ascii")
-                for path, data in ((desktop / "deployment.json", b"{}"), (desktop / "desktop_node.py", payload)):
+                for path, data in ((desktop / "deployment.json", b'{"enabled":true}'), (desktop / "desktop_node.py", payload)):
                     with jobs.transfer_storage._open(path, create=True, write=True, private=True) as stream:
                         stream.write(data)
                 self.assertEqual(jobs._core_desktop_inspect(info), {**info, "desktop": {"state": "verified"}})

@@ -104,7 +104,7 @@ def preflight(registry):
                       "File SSH presenti; autenticazione non collaudata." if configured else "Mancano file della chiave SSH o known_hosts.")
             if node.route is not None and node.route.core_state_id is not None:
                 check(node.node_id, "desktop_transport", "unverified",
-                      "Usa Verifica nodo per controllare il runtime desktop sulla rotta Core. Il gruppo richiede il canale di controllo desktop.")
+                      "Usa Verifica nodo per controllare il runtime desktop. I nodi associati usano la rotta Core anche per il controllo del gruppo.")
             else:
                 check(node.node_id, "desktop_transport", "unverified",
                       "Verificare il controllo SSH e la connessione Deskflow protetta da TLS.")

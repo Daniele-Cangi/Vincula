@@ -98,7 +98,7 @@ def inspect(request):
             "port": config["port"]}
 
 
-def provision(request):
+def provision(request, *, core_grant=None):
     managed.require(set(request) == {"action", "node_id", "session_id", "desktop", "expected_revision"},
                     "Invalid provisioning fields.")
     node_id, session = request["node_id"], request["session_id"]
@@ -138,6 +138,8 @@ def provision(request):
                                 "expected_revision": before["revision"]}, desktop_ssh.default_registry_path())
     receipt = {"node_id": node_id, "session_id": session, "desktop": request["desktop"],
                "revision": before["revision"], "pin": public["fingerprint_sha256"]}
+    if core_grant is not None:
+        receipt["core_grant"] = core_grant
     supervisor.atomic_json(profile / "provision.json", receipt)
     return {"node_id": node_id, "session_id": session, "revision": before["revision"],
             "pin": receipt["pin"], "helper_sha256": desktop_ssh.implementation_digest()}
@@ -161,7 +163,7 @@ def route_address(registry, primary):
     return ips.pop()
 
 
-def configure(request):
+def configure(request, *, core_grant=None):
     managed.require(set(request) == {"action", "node_id", "group"}, "Invalid profile fields.")
     node_id, group = request["node_id"], backend.GroupManifest.from_document(request["group"])
     before = catalog(node_id)
@@ -169,9 +171,12 @@ def configure(request):
     registry = nodes.validate(before["registry"])
     profile = home() / "profiles" / group.session_id
     receipt = desktop_ssh.decode(private_read(profile / "provision.json", 32768))
-    managed.require(receipt == {"node_id": node_id, "session_id": group.session_id,
-                               "desktop": before["registry"]["desktop"], "revision": before["revision"],
-                               "pin": dict(group.tls_pins)[node_id]}, "The group differs from the local provision receipt.")
+    expected = {"node_id": node_id, "session_id": group.session_id,
+                "desktop": before["registry"]["desktop"], "revision": before["revision"],
+                "pin": dict(group.tls_pins)[node_id]}
+    if core_grant is not None:
+        expected["core_grant"] = core_grant
+    managed.require(receipt == expected, "The group differs from the local provision receipt.")
     managed.require(group.clipboard == registry.desktop.clipboard and group.primary == registry.desktop.primary
                     and {(s.node_id, s.x, s.y) for s in group.screens}
                     == {(s.node_id, s.x, s.y) for s in registry.desktop.members}, "The desktop layout changed.")
@@ -199,15 +204,36 @@ def configure(request):
                       "state_file": str(profile / "state.conf"),
                       "binary_sha256": dict(artifact.manifest.files)[artifact.manifest.engine_file],
                       "owner_consent": True}
-    return {"node_id": node_id, "command": {"name": "engine", "argv": list(prepared.argv),
-                                             "cwd": str(profile), "managed": managed_config}}
+    command = {"name": "engine", "argv": list(prepared.argv), "cwd": str(profile), "managed": managed_config}
+    if core_grant is not None:
+        supervisor.atomic_json(profile / "paired-command.json",
+                               {"node_id": node_id, "revision": before["revision"],
+                                "core_grant": core_grant, "command": command})
+    return {"node_id": node_id, "command": command}
 
 
-def execute(request):
+def paired_command(binding, core_grant):
+    desktop_ssh.canonical_uuid(core_grant)
+    profile = home() / "profiles" / desktop_ssh.canonical_uuid(binding["session_id"])
+    sealed = desktop_ssh.decode(private_read(profile / "paired-command.json", 65536))
+    scope = {name: binding[name] for name in ("node_id", "revision")} | {"core_grant": core_grant}
+    managed.require(isinstance(sealed, dict) and sealed == {**scope, "command": sealed.get("command")}
+                    and isinstance(sealed.get("command"), dict),
+                    "The paired desktop command belongs to another session or grant.")
+    return sealed["command"]
+
+
+def execute(request, *, core_grant=None):
     managed.require(isinstance(request, dict), "Supply a desktop node request.")
     action = request.get("action")
     managed.require(action in {"inspect", "provision", "configure"}, "Unsupported desktop node operation.")
-    return {"ok": True, "result": {"inspect": inspect, "provision": provision, "configure": configure}[action](request)}
+    if action == "inspect":
+        result = inspect(request)
+    else:
+        if core_grant is not None:
+            desktop_ssh.canonical_uuid(core_grant)
+        result = (provision if action == "provision" else configure)(request, core_grant=core_grant)
+    return {"ok": True, "result": result}
 
 
 def main():

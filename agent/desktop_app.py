@@ -67,23 +67,28 @@ class NodeRequests:
 
     async def __call__(self, node_id, payload):
         node = self.catalog.get(node_id)
+        raw = json.dumps(payload, ensure_ascii=True, allow_nan=False).encode("ascii")
+        if len(raw) > 65536:
+            raise ValueError("Desktop node request too large.")
         if node_id == self.catalog.local_id:
             argv = [sys.executable, "-IB", str(Path(__file__).with_name("desktop_node.py"))]
         else:
             if node.route is None or not node.route.configured():
                 raise ValueError("A group member has no usable SSH route.")
             if node.route.core_state_id is not None:
-                raise ValueError("Configure a desktop connection for this Core-only node.")
+                command = node_ssh.CORE_DESKTOP_COMMAND
+                await asyncio.to_thread(node_ssh.require_route, node.route, "ssh", (command,))
+                raw = desktop_ssh.encode({"expected_core_state_id": node.route.core_state_id, "request": payload},
+                                         desktop_ssh.MAX_MESSAGE)
+            else:
+                command = fixed_node_command(node.family)
             argv = [str(node_ssh.executable("ssh")), "-T", *node_ssh.OPTIONS, *node.route.options,
-                    node.route.destination, fixed_node_command(node.family)]
+                    node.route.destination, command]
         process = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=node_ssh.environment(),
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
         self.children.add(process)
         try:
-            raw = json.dumps(payload, ensure_ascii=True, allow_nan=False).encode("ascii")
-            if len(raw) > 65536:
-                raise ValueError("Desktop node request too large.")
             # Installed peers emit a small bounded reply. A bounded reader also
             # rejects a broken peer instead of buffering arbitrary diagnostics.
             process.stdin.write(raw)

@@ -21,6 +21,7 @@ PROBE_TIMEOUT = 12
 CORE_RPC_COMMAND = "vincula-core-json-v1"
 CORE_WITHDRAW_COMMAND = "vincula-core-withdraw-v1"
 CORE_TRANSFER_COMMAND = "vincula-core-transfer-v1"
+CORE_DESKTOP_COMMAND = "vincula-core-desktop-v1"
 KEYS_FILE = "core-authorized-keys"
 KEYS_HEADER = b"# Vincula Core SSH authorizations v1\n"
 KEYS_LIMIT = 64 * 1024
@@ -189,7 +190,7 @@ def require_route(route, program, args):
     if route is None or not route.configured():
         raise ValueError("The registered node has no configured SSH route.")
     if route.core_state_id is not None and (program != "ssh" or tuple(args) not in (
-            (CORE_RPC_COMMAND,), (CORE_TRANSFER_COMMAND,))):
+            (CORE_RPC_COMMAND,), (CORE_TRANSFER_COMMAND,), (CORE_DESKTOP_COMMAND,))):
         raise ValueError("This operation needs a transport supported by the fixed Core route.")
     if route.discovery is not None:
         require_discovery_authorization(route.discovery)

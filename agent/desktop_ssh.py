@@ -294,10 +294,10 @@ class Helper:
             "action": "stop_session", "session_id": self.binding["session_id"]}), self.binding)
 
 
-def serve(input_stream, output_stream, directory, registry_path, mode="control"):
+def serve(input_stream, output_stream, directory, registry_path, mode="control", *, initial_binding=None, authorize=None):
     helper = Helper(directory, registry_path, mode)
     try:
-        binding = read_frame(input_stream, MAX_MESSAGE)
+        binding = initial_binding if initial_binding is not None else read_frame(input_stream, MAX_MESSAGE)
         if binding is None:
             return 1
         output_stream.write(encode(helper.bind(binding), MAX_REPLY))
@@ -306,6 +306,8 @@ def serve(input_stream, output_stream, directory, registry_path, mode="control")
             payload = read_frame(input_stream, MAX_MESSAGE)
             if payload is None:
                 return 0
+            if authorize is not None:
+                authorize(payload)
             reply = helper.call(payload)
             output_stream.write(encode(reply, MAX_REPLY))
             output_stream.flush()
@@ -414,9 +416,15 @@ class DesktopSSHTransport:
             if node.route is None or not node.route.configured():
                 raise ValueError("The desktop node has no configured pinned SSH route.")
             if node.route.core_state_id is not None:
-                raise ValueError("Configure a desktop connection for this Core-only node.")
+                command = node_ssh.CORE_DESKTOP_COMMAND
+                # Emergency operations already carry the instance and session
+                # pinned by the live channel. Keep them independent of Discovery.
+                if mode == "control":
+                    await asyncio.to_thread(node_ssh.require_route, node.route, "ssh", (command,))
+            else:
+                command = fixed_remote_command(node.family, mode)
             argv = [str(node_ssh.executable("ssh")), "-T", *node_ssh.OPTIONS, *node.route.options,
-                    node.route.destination, fixed_remote_command(node.family, mode)]
+                    node.route.destination, command]
         return await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
                 env=node_ssh.environment(), limit=MAX_REPLY + wire_framing.HEADER_BYTES,
@@ -449,7 +457,11 @@ class DesktopSSHTransport:
         try:
             if self.closed or mode == "control" and node_id in self.retired:
                 raise BridgeError(GENERIC_ERROR)
-            reply = await channel.exchange(binding)
+            route = self.registry.get(node_id).route
+            entrance = binding
+            if node_id != self.registry.local_id and route is not None and route.core_state_id is not None:
+                entrance = {"expected_core_state_id": route.core_state_id, "binding": binding}
+            reply = await channel.exchange(entrance)
             if not isinstance(reply, dict) or set(reply) != {"ok", "binding"} or reply["ok"] is not True:
                 raise BridgeError(GENERIC_ERROR)
             attested = validate_binding(reply["binding"], mode)

@@ -108,10 +108,10 @@ rotta Core già associata con l’impronta SSH e lo stato del destinatario
 attesi. Un nodo con un gruppo già attivo può risultare indisponibile
 per questa verifica.
 
-Il controllo legge la configurazione e verifica il supervisore. La
-condivisione di mouse, tastiera e appunti richiede il canale di controllo
-desktop e il consenso della sessione grafica. L’anteprima del layout
-rimanda a **Verifica nodo** per i computer associati tramite Core.
+Il controllo legge la configurazione e verifica il supervisore.
+L’anteprima del layout rimanda a **Verifica nodo** per i computer
+associati tramite Core. Il consenso della sessione grafica viene
+richiesto all’avvio del gruppo quando previsto dal sistema operativo.
 
 Il collaudo Ubuntu del 4 dicembre 2026 ha usato il pacchetto del commit
 `6590887`, Discovery e OpenSSH su loopback. Sullo stesso nodo appena
@@ -120,6 +120,27 @@ supervisore indisponibile e runtime verificato dopo l’avvio del supervisore
 reale. L’endpoint del supervisore è rimasto invariato. Il motore era un
 artefatto sintetico con manifest verificato. Il collaudo non ha avviato
 una sessione di condivisione.
+
+### Controllo del gruppo sulle rotte associate
+
+Il coordinatore usa la rotta SSH autenticata anche per la preparazione
+e il controllo desktop di un nodo Professional. Il componente desktop
+deve essere installato e abilitato dal proprietario. Il catalogo desktop
+del ricevente deve contenere i membri del gruppo e, sui client, la rotta
+verso il computer principale. Il traffico di mouse, tastiera e appunti
+continua a usare la connessione Deskflow protetta da TLS.
+
+Il canale di controllo verifica lo stato Core e la chiave associata.
+Per l’avvio accetta soltanto il comando Deskflow preparato localmente
+per lo stesso gruppo, revisione e autorizzazione. Il canale resta aperto
+durante la sessione. Lo stop e la lettura del suo esito usano canali
+separati vincolati all’istanza del supervisore e all’UUID della sessione.
+
+Sul ricevente Windows, l’autorizzazione SSH deve usare il launcher
+Core aggiornato per lo streaming. Il proprietario può aggiornare
+un’autorizzazione esistente con `receiver authorize` dopo avere installato
+la versione compatibile del worker. La procedura riusa la chiave pubblica,
+l’UUID Core e l’associazione già registrati.
 
 ### Revoca dall’origine Core
 

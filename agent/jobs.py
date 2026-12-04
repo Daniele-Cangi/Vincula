@@ -9,12 +9,14 @@ import errno
 from contextlib import ExitStack, closing, contextmanager, suppress
 from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
+import io
 import json
 import math
 from importlib.util import module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import signal
 import sqlite3
@@ -2362,22 +2364,36 @@ def _core_node_info(catalog):
             if worker is not None else None}
 
 
+def _desktop_script(name):
+    root = ROOT.parent / ("Vincula-Desktop" if WINDOWS else "vincula-desktop")
+    transfer_storage._directory(root, private=True)
+    path = root / name
+    with transfer_storage._open(path, private=True):
+        return path
+
+
+def _desktop_deployment(directory):
+    with transfer_storage._open(directory / "deployment.json", private=True) as stream:
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("Invalid desktop deployment metadata.")
+    deployment = json.loads(raw)
+    if not isinstance(deployment, dict) or deployment.get("enabled") is not True:
+        raise ValueError("Enable the optional desktop runtime on the destination.")
+
+
 def _core_desktop_inspect(info):
     """Report one optional desktop deployment using the installed owner helper."""
-    root = ROOT.parent / ("Vincula-Desktop" if WINDOWS else "vincula-desktop")
     reply = {key: info[key] for key in ("node_id", "state_id", "os_family")}
-    script = root / "desktop_node.py"
     try:
-        transfer_storage._directory(root, private=True)
-        for path in (script, root / "deployment.json"):
-            with transfer_storage._open(path, private=True):
-                pass
+        script = _desktop_script("desktop_node.py")
+        _desktop_deployment(script.parent)
     except FileNotFoundError:
         return {**reply, "desktop": {"state": "not_installed"}}
     except (OSError, ValueError):
         return {**reply, "desktop": {"state": "unavailable"}}
     try:
-        transfer_storage._directory(root / "control", private=True)
+        transfer_storage._directory(script.parent / "control", private=True)
         request = json.dumps({"action": "inspect", "node_id": info["node_id"]}).encode("ascii")
         with TemporaryFile() as output:
             completed = subprocess.run([sys.executable, "-I", "-B", str(script)], input=request, stdout=output,
@@ -2419,9 +2435,78 @@ def _withdraw_core_key(source, catalog, state_id, key_binding):
     return {**expected, "withdrawn": True}
 
 
-def large_files_serve(source, output, *, require_core_state=False, state_id=None, key_binding=None):
+def _desktop_state_matches(state_id):
+    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        if resource_policy.state_id(db) != state_id:
+            raise ValueError("The destination Core state changed.")
+
+
+def core_desktop_serve(source, output, catalog, state_id, key_binding):
+    """Enter one desktop purpose through an authorized Core state and key."""
+    limit = 64 * 1024 - 512
+    failure = {"ok": False, "error": "The fixed Core desktop request was refused."}
+    one_shot = False
+    try:
+        request = _read_core_frame(source, limit)
+        one_shot = isinstance(request, dict) and "request" in request
+        payload = request["request" if one_shot else "binding"]
+        fields = {"expected_core_state_id", "request" if one_shot else "binding"}
+        if not state_id or not key_binding or request.keys() != fields or request["expected_core_state_id"] != state_id:
+            raise ValueError("Desktop control requires the original Core state UUID.")
+
+        def authorize():
+            _bound_controller(key_binding)
+            _desktop_state_matches(state_id)
+
+        authorize()
+        if one_shot:
+            info = _core_node_info(catalog)
+            if info["node_id"] != payload["node_id"]:
+                raise ValueError("The desktop request belongs to another node.")
+            script = _desktop_script("desktop_node.py")
+            _desktop_deployment(script.parent)
+            result = runpy.run_path(str(script))["execute"](payload, core_grant=key_binding)
+            raw = json.dumps(result, ensure_ascii=True, allow_nan=False).encode("ascii")
+            if len(raw) > 65536:
+                raise ValueError("Desktop node response too large.")
+            output.write(raw)
+            output.flush()
+            return
+
+        mode = payload["mode"]
+        if mode not in ("control", "stop", "status"):
+            raise ValueError("Invalid Core desktop channel purpose.")
+        script = _desktop_script("desktop_ssh.py")
+        desktop = runpy.run_path(str(script))
+        if mode == "control":
+            if _core_node_info(catalog)["node_id"] != payload["node_id"]:
+                raise ValueError("The desktop binding belongs to another node.")
+            _desktop_deployment(script.parent)
+            node = runpy.run_path(str(_desktop_script("desktop_node.py")))
+            command = node["paired_command"](payload, key_binding)
+
+        def authorize_message(message):
+            authorize()
+            if mode == "control" and isinstance(message, dict) and message.get("action") == "prepare":
+                if message["plan"]["commands"] != [command]:
+                    raise ValueError("The desktop request differs from the prepared managed command.")
+
+        desktop["serve"](source, output, desktop["default_directory"](),
+                         desktop["default_registry_path"](configured=mode == "control"),
+                         mode=mode, initial_binding=payload, authorize=authorize_message)
+        return
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, ImportError,
+            sqlite3.Error, subprocess.SubprocessError):
+        raw = json.dumps(failure, ensure_ascii=True).encode("ascii")
+        output.write(raw if one_shot else wire_framing.pack(raw, limit))
+        output.flush()
+
+
+def large_files_serve(source, output, *, require_core_state=False, state_id=None, key_binding=None, wrapped=False):
     body = b""
     try:
+        if wrapped:
+            source = io.BytesIO(transfer_wire.read_transport_packet(source))
         header = transfer_wire.read_header(source)
         request = header["metadata"]
         if request.pop("action", None) != "large-files":
@@ -2435,6 +2520,8 @@ def large_files_serve(source, output, *, require_core_state=False, state_id=None
         elif expected is not None:
             raise ValueError("The legacy binary entrypoint does not accept a Core state binding.")
         payload = transfer_wire.read_payload(source, header)
+        if wrapped and source.read(1):
+            raise ValueError("Unexpected trailing data in the binary frame.")
         token = _EXPECTED_CORE_STATE.set(state_id)
         try:
             result, body = large_files.dispatch(LOCAL_RUNTIME, payload=payload, **request)
@@ -2448,14 +2535,18 @@ def large_files_serve(source, output, *, require_core_state=False, state_id=None
     transfer_wire.write(output, reply, body)
 
 
-def core_rpc_serve(source, output, original_command, *, catalog=None, state_id=None, key_binding=None):
+def core_rpc_serve(source, output, original_command, *, catalog=None, state_id=None, key_binding=None, wrapped_transfer=False):
     """Dispatch exactly once; a lost reply must be read/retried by original ID.
 
     Never initialize a missing runtime, approve a request, or restart a worker.
     Binary large-file blocks use a distinct fixed command and the transfer frames.
     """
     if original_command == node_ssh.CORE_TRANSFER_COMMAND:
-        large_files_serve(source, output, require_core_state=True, state_id=state_id, key_binding=key_binding)
+        large_files_serve(source, output, require_core_state=True, state_id=state_id,
+                          key_binding=key_binding, wrapped=wrapped_transfer)
+        return
+    if original_command == node_ssh.CORE_DESKTOP_COMMAND:
+        core_desktop_serve(source, output, catalog, state_id, key_binding)
         return
     try:
         if original_command == node_ssh.CORE_WITHDRAW_COMMAND:
@@ -2568,6 +2659,7 @@ def main():
     core.add_argument("--catalog", type=Path, help="Destination-local catalog for node identity and desktop inspection.")
     core.add_argument("--state-id", type=UUID, help="Bind a forced SSH authorization to this runtime state.")
     core.add_argument("--key-binding", type=UUID, help="Bind the forced SSH command to an owner-managed key.")
+    core.add_argument("--windows-transfer-envelope", action="store_true", help=argparse.SUPPRESS)
     commands.add_parser("large-files-stdin")
     commands.add_parser("copy-binding-framed-stdin")
     args = parser.parse_args()
@@ -2580,7 +2672,8 @@ def main():
     if args.command == "core-stdin":
         core_rpc_serve(sys.stdin.buffer, sys.stdout.buffer, os.environ.get("SSH_ORIGINAL_COMMAND"),
                        catalog=args.catalog, state_id=str(args.state_id) if args.state_id is not None else None,
-                       key_binding=str(args.key_binding) if args.key_binding is not None else None)
+                       key_binding=str(args.key_binding) if args.key_binding is not None else None,
+                       wrapped_transfer=args.windows_transfer_envelope)
     elif args.command == "init":
         initialize()
     elif args.command == "worker":

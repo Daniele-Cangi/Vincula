@@ -33,8 +33,17 @@ def default_host_key():
     return Path(node_ssh.environment()["PROGRAMDATA"]) / "ssh/ssh_host_ed25519_key.pub"
 
 
-def forced_command(catalog, state_id, binding=None, *, binary=True):
-    """Keep shell syntax fixed. Decode owner paths only inside PowerShell."""
+def _encode(shell, script):
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return f"{shell} -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}"
+
+
+def _literal(value):
+    encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+    return f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'))"
+
+
+def _launch_arguments(catalog, state_id, binding):
     import win32api
 
     shell = Path(win32api.GetSystemDirectory()) / "WindowsPowerShell/v1.0/powershell.exe"
@@ -42,9 +51,68 @@ def forced_command(catalog, state_id, binding=None, *, binary=True):
                          "The system Windows PowerShell executable must have a literal shell-safe path.")
     arguments = ["-I", "-B", str(jobs.ROOT / "jobs.py"), "core-stdin",
                  "--catalog", str(catalog), "--state-id", state_id]
-    guard = f"$env:SSH_ORIGINAL_COMMAND -cne '{node_ssh.CORE_RPC_COMMAND}'"
     if binding:
         arguments += ["--key-binding", binding]
+    return shell, arguments
+
+
+def forced_command(catalog, state_id, binding=None, *, binary=True, stream=True):
+    """Use a raw stdio relay for the installed Core's bounded frame parsers."""
+    if not binary or not stream:
+        return _framed_command(catalog, state_id, binding, binary=binary)
+    shell, arguments = _launch_arguments(catalog, state_id, binding)
+    arguments.append("--windows-transfer-envelope")
+    commands = [node_ssh.CORE_RPC_COMMAND, node_ssh.CORE_TRANSFER_COMMAND, node_ssh.CORE_DESKTOP_COMMAND]
+    if binding:
+        commands.append(node_ssh.CORE_WITHDRAW_COMMAND)
+    allowed = ",".join(f"'{command}'" for command in commands)
+    script = f"""$ErrorActionPreference = 'Stop'
+if ($env:SSH_ORIGINAL_COMMAND -cnotin @({allowed})) {{ exit 19 }}
+$start = [Diagnostics.ProcessStartInfo]::new()
+$start.FileName = {_literal(sys.executable)}
+$start.Arguments = {_literal(subprocess.list2cmdline(arguments))}
+$start.EnvironmentVariables['LOCALAPPDATA'] = {_literal(str(jobs.ROOT.parent))}
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+if ([Console]::InputEncoding.GetPreamble().Length) {{
+    [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+}}
+$process = [Diagnostics.Process]::Start($start)
+try {{
+    $stdout = $process.StandardOutput.BaseStream.CopyToAsync([Console]::OpenStandardOutput())
+    $stderr = $process.StandardError.BaseStream.CopyToAsync([Console]::OpenStandardError())
+    $incoming = [Console]::OpenStandardInput()
+    $destination = $process.StandardInput.BaseStream
+    $buffer = [byte[]]::new(65536)
+    $read = $incoming.ReadAsync($buffer, 0, $buffer.Length)
+    while (-not $process.WaitForExit(10)) {{
+        if ($null -eq $read -or -not $read.IsCompleted) {{ continue }}
+        $count = $read.GetAwaiter().GetResult()
+        if ($count -eq 0) {{
+            $process.StandardInput.Close()
+            $read = $null
+        }} else {{
+            $destination.Write($buffer, 0, $count)
+            $destination.Flush()
+            $read = $incoming.ReadAsync($buffer, 0, $buffer.Length)
+        }}
+    }}
+    [void]$stdout.GetAwaiter().GetResult()
+    [void]$stderr.GetAwaiter().GetResult()
+    exit $process.ExitCode
+}} finally {{ $process.Dispose() }}
+"""
+    return _encode(shell, script)
+
+
+def _framed_command(catalog, state_id, binding=None, *, binary=True):
+    """Render the earlier launcher verbatim for existing Windows key entries."""
+    shell, arguments = _launch_arguments(catalog, state_id, binding)
+    guard = f"$env:SSH_ORIGINAL_COMMAND -cne '{node_ssh.CORE_RPC_COMMAND}'"
+    if binding:
         guard = (f"$env:SSH_ORIGINAL_COMMAND -cnotin @('{node_ssh.CORE_RPC_COMMAND}',"
                  f"'{node_ssh.CORE_WITHDRAW_COMMAND}')")
     frame_limit = wire_framing.MAX_WIRE_BYTES - wire_framing.HEADER_BYTES
@@ -64,9 +132,6 @@ if ($env:SSH_ORIGINAL_COMMAND -ceq '{node_ssh.CORE_TRANSFER_COMMAND}') {{
         input_offset = "$offset"
     input_count = "$packet.Length" if not binary else "($packet.Length - $offset)"
     arguments = subprocess.list2cmdline(arguments)
-    def literal(value):
-        encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
-        return f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'))"
 
     script = f"""$ErrorActionPreference = 'Stop'
 if ({guard}) {{ exit 19 }}
@@ -89,9 +154,9 @@ $packet = [byte[]]::new($header.Length + [int]$length)
 [Array]::Copy($header, $packet, $header.Length)
 Read-Fully $incoming $packet $header.Length $length
 $start = [Diagnostics.ProcessStartInfo]::new()
-$start.FileName = {literal(sys.executable)}
-$start.Arguments = {literal(arguments)}
-$start.EnvironmentVariables['LOCALAPPDATA'] = {literal(str(jobs.ROOT.parent))}
+$start.FileName = {_literal(sys.executable)}
+$start.Arguments = {_literal(arguments)}
+$start.EnvironmentVariables['LOCALAPPDATA'] = {_literal(str(jobs.ROOT.parent))}
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.RedirectStandardInput = $true
@@ -112,8 +177,7 @@ try {{
     exit $process.ExitCode
 }} finally {{ $process.Dispose() }}
 """
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    return f"{shell} -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}"
+    return _encode(shell, script)
 
 
 def observe_installation(catalog, release, pin):
