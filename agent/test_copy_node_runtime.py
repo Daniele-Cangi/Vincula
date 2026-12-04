@@ -68,7 +68,21 @@ from pathlib import Path
 original_call = Flow.call
 
 def hold_after_rpc(self, side, action, operation, **fields):
-    result = original_call(self, side, action, operation, **fields)
+    home = Path(os.environ["VINCULA_QA_GATE"]).parent
+    before_ack = home / "copy-unacknowledged-queue-hold"
+    rpc = self.client.rpc
+    if side == "destination" and action == "large-files" and operation == "queue" and before_ack.exists():
+        def park_reply(*args, **kwargs):
+            output = rpc(*args, **kwargs)
+            before_ack.with_suffix(".entered").touch()
+            while before_ack.exists():
+                time.sleep(.025)
+            return output
+        self.client.rpc = park_reply
+    try:
+        result = original_call(self, side, action, operation, **fields)
+    finally:
+        self.client.rpc = rpc
     stage = {("destination", "block-write"): "block", ("destination", "queue"): "queue",
              ("source", "cleanup"): "cleanup"}.get((side, operation))
     if action == "large-files" and stage and (stage != "block" or fields["index"] == 0):
@@ -391,7 +405,7 @@ class CopyNodeRuntimeTests(unittest.TestCase):
         (self.roots["authority"] / "worker.stop").touch()
         self.assertEqual(original.wait(timeout=15), 0)
         self.workers.remove(("authority", original))
-        if stage in {"block", "queue", "cleanup"}:
+        if stage in {"block", "queue", "cleanup", "unacknowledged-queue"}:
             with (self.roots["authority"] / "copy_flow.py").open("a", encoding="utf-8") as helper:
                 helper.write(COPY_ACK_BARRIERS)
         authority = self.start_worker("authority", barriers=True)
@@ -528,6 +542,33 @@ class CopyNodeRuntimeTests(unittest.TestCase):
         with closing(sqlite3.connect(self.roots["destination"] / "jobs.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT job_id FROM large_file_jobs WHERE kind='commit'").fetchall(), [(job_id,)])
 
+    def test_worker_crash_recovers_a_commit_after_the_receiver_accepted_it_without_an_ack(self):
+        authority, gate, copying, _ = self.start_small_copy_with_authority_barrier("unacknowledged-queue")
+        state = jobs.copy_io_state
+        with jobs.transaction() as db:
+            original = state.calls(db, copying)
+            tail = original[-1]
+            self.assertEqual(tail["phase"], "possibly_sent")
+            self.assertFalse(tail["results"])
+            job_id = state.commit_request_job(copying, tail["descriptor"]["request"])
+            self.assertIsNotNone(job_id)
+        with closing(sqlite3.connect(self.roots["destination"] / "jobs.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT job_id FROM large_file_jobs WHERE kind='commit'").fetchall(), [(job_id,)])
+        self.restart_crashed_authority(authority, gate)
+        self.assertEqual(self.wait(lambda: self.finished(copying))["outcome"], "completed")
+        target = self.homes["destination"] / "data/received.bin"
+        self.assertEqual(sha256(target.read_bytes()).hexdigest(), self.digest)
+        with jobs.transaction() as db:
+            final = state.calls(db, copying)
+            self.assertEqual(final[:len(original) - 1], original[:-1])
+            self.assertEqual(final[len(original) - 1]["handle"], tail["handle"])
+            proof, = final[len(original) - 1]["results"]
+            self.assertEqual(proof["result"]["kind"], "commit_observed")
+            self.assertEqual(proof["result"]["result"]["job"]["id"], job_id)
+            self.assertEqual(sum(call["descriptor"]["request"]["operation"] == "queue" for call in final), 1)
+        with closing(sqlite3.connect(self.roots["destination"] / "jobs.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT job_id FROM large_file_jobs WHERE kind='commit'").fetchall(), [(job_id,)])
+
     def cleanup(self):
         try:
             (self.home / "copy-hold").unlink(missing_ok=True)
@@ -536,6 +577,7 @@ class CopyNodeRuntimeTests(unittest.TestCase):
             (self.home / "copy-block-hold").unlink(missing_ok=True)
             (self.home / "copy-queue-hold").unlink(missing_ok=True)
             (self.home / "copy-cleanup-hold").unlink(missing_ok=True)
+            (self.home / "copy-unacknowledged-queue-hold").unlink(missing_ok=True)
             for root in self.roots.values():
                 if root.exists():
                     (root / "worker.stop").touch()

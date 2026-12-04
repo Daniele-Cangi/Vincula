@@ -198,14 +198,18 @@ def _authenticated_result(db, row, result):
             break
         for call in page:
             offset = call["handle"]["sequence"]
-            if call["phase"] != "recorded" or len(call["results"]) != 1 or call["results"][0]["result"]["kind"] != "ack":
+            record = call["results"][0]["result"] if len(call["results"]) == 1 else {}
+            kind = record.get("kind")
+            if call["phase"] != "recorded" or kind not in {"ack", "commit_observed"}:
                 raise ValueError("Only fully acknowledged original calls can complete a flow.")
-            descriptor, actual = call["descriptor"], call["results"][0]["result"]["result"]
+            descriptor, actual = call["descriptor"], record["result"]
             side = next((side for side in state.SIDES if context[side]["node_id"] == descriptor["peer_node_id"]), None)
             if side is None or descriptor["peer_state_id"] != context[side]["state_id"]:
                 raise ValueError("An original ACK belongs to another endpoint history.")
             request = descriptor["request"]
             action, operation = request["action"], request["operation"]
+            if kind == "commit_observed" and (action, operation) != ("large-files", "queue"):
+                raise ValueError("A commit observation cannot replace another call acknowledgment.")
             if action == "copy-binding" and operation == "status":
                 latest_binding[side] = (offset, actual)
             elif action == "copy-binding" and operation == "bind":
@@ -223,7 +227,8 @@ def _authenticated_result(db, row, result):
             elif action == "large-files" and operation == "queue":
                 if side != "destination":
                     raise ValueError("This flow cannot enqueue source preparation.")
-                queue_ack_job = actual.get("job_id") if isinstance(actual, dict) else None
+                queue_ack_job = (state.observed_commit_job(row["run_id"], descriptor, actual) if kind == "commit_observed"
+                                 else actual.get("job_id") if isinstance(actual, dict) else None)
                 if queue_ack_job is not None:
                     plans.identity(queue_ack_job)
                 queued.append(offset)

@@ -60,11 +60,14 @@ class CopyCheckpoint:
     written: dict = field(default_factory=dict)
     commit_job_id: str | None = None
     cleaned: dict = field(default_factory=dict)
+    pending_commit: dict | None = None
 
     def seal(self):
         data = {"sequence": self.sequence, "calls_sha256": self.calls_sha256}
         if self.commit_job_id is not None:
             data["commit_job_id"] = self.commit_job_id
+        if self.pending_commit is not None:
+            data["pending_commit"] = True
         return data
 
 
@@ -390,13 +393,15 @@ def _retired_reservation(row, generation, raw, pin):
     if version == 2:
         snapshot = document["checkpoint"]
         keys = {"sequence", "calls_sha256"}
-        if isinstance(snapshot, dict) and "commit_job_id" in snapshot:
-            keys.add("commit_job_id")
+        if isinstance(snapshot, dict):
+            keys.update(set(snapshot) & {"commit_job_id", "pending_commit"})
         _fields(snapshot, keys)
         _integer(snapshot["sequence"])
         _sha(snapshot["calls_sha256"])
         if "commit_job_id" in snapshot:
             _uuid(snapshot["commit_job_id"])
+        if "pending_commit" in snapshot and (snapshot["pending_commit"] is not True or "commit_job_id" not in snapshot):
+            raise ValueError("An uncertain commit checkpoint requires its derived identity.")
         expected = dict(claim, kind="copy-io-cleanup", protocol_version=1,
                         intent_sha256=ticket["intent_sha256"], proof="guardian-tree-quiescent")
         if canonical(document["cleanup"]) != canonical(expected):
@@ -717,7 +722,12 @@ def _descriptor(db, row, sequence, value):
             extras = {"bind": {"header"}, "block-read": {"index"}, "block-write": {"index", "expected"}, "verify-block": {"index", "expected"}}
             if operation not in {"reserve", "queue", "bind", "block-read", "block-write", "verify-block", "stop", "resume", "cleanup"}:
                 raise ValueError("Unsupported endpoint operation.")
+            correlated = operation == "queue" and "commit_run_id" in request
+            if correlated:
+                fields.add("commit_run_id")
             _fields(request, fields | extras.get(operation, set()))
+            if correlated and (side != "destination" or request["commit_run_id"] != row["run_id"]):
+                raise ValueError("Correlate only the exact original destination commit.")
             required = "fence" if operation == "stop" else "cleanup" if operation == "cleanup" else "data"
             if cls != required or required == "data" and definition["purpose"] != "copy":
                 raise ValueError("Wrong call operation class or immutable purpose.")
@@ -787,6 +797,13 @@ def begin_call(db, ticket, sequence, descriptor, now=None):
     return handle
 
 
+def commit_request_job(run_id, request):
+    if (request["action"], request["operation"], request.get("commit_run_id")) != ("large-files", "queue", run_id):
+        return None
+    return plans.commit_job_id(run_id, request["request_id"], request["expected_state_id"], request["epoch"],
+                              request["binding_token"], request["binding_revision"])
+
+
 def _call(db, handle):
     _tx(db);_fields(handle, {"run_id", "sequence", "descriptor_sha256"})
     _uuid(handle["run_id"]);_integer(handle["sequence"], 1);_sha(handle["descriptor_sha256"])
@@ -804,6 +821,39 @@ def guard_call(db, ticket, handle, now=None):
     # An authenticated observation may have fenced/revised the binding while
     # this exact request waited in the WAL. Validate it again, never rewrite it.
     return _descriptor(db, row, handle["sequence"], descriptor)
+
+
+def guard_pending_commit(db, ticket, handle):
+    row = guard_poll(db, ticket)
+    descriptor, phase = _call(db, handle)
+    if (handle["run_id"] != row["run_id"] or phase != "possibly_sent"
+            or commit_request_job(row["run_id"], descriptor["request"]) is None):
+        raise ValueError("Observe only the original unsettled correlated commit.")
+    return descriptor
+
+
+def observed_commit_job(run_id, descriptor, observation):
+    request = descriptor["request"]
+    expected = commit_request_job(run_id, request)
+    job = observation.get("job") if isinstance(observation, dict) else None
+    if (expected is None or not isinstance(job, dict) or job.get("kind") != "commit" or job.get("id") != expected
+            or observation.get("id") != request["request_id"] or observation.get("epoch") != request["epoch"]):
+        raise ValueError("The destination does not confirm the derived original commit.")
+    return expected
+
+
+def record_commit_observation(db, ticket, handle, observation):
+    descriptor = guard_pending_commit(db, ticket, handle)
+    observed_commit_job(handle["run_id"], descriptor, observation)
+    learned = db.execute("SELECT header,header_sha256 FROM copy_io_content WHERE run_id=?", (handle["run_id"],)).fetchone()
+    header = files._header(observation.get("header"))
+    if not learned or tuple(learned) != (canonical(header), digest(header)):
+        raise ValueError("The observed commit does not match the originally prepared content.")
+    value = _json({"kind": "commit_observed", "result": observation})
+    db.execute("INSERT INTO copy_io_results VALUES(?,?,?,?,?,?)",
+               (handle["run_id"], handle["sequence"], 1, canonical(value), digest(value), _clock(None)))
+    db.execute("UPDATE copy_io_calls SET phase='recorded' WHERE run_id=? AND sequence=?",
+               (handle["run_id"], handle["sequence"]))
 
 
 def record_call_result(db, handle, *, result_kind, result, now=None):
@@ -881,13 +931,19 @@ def _copy_checkpoint(db, row):
             request = descriptor["request"]
             action, operation = request["action"], request["operation"]
             side = sides.get(descriptor["peer_node_id"])
-            if (item["handle"]["sequence"] != checkpoint.sequence + 1 or item["phase"] != "recorded"
-                    or len(results) != 1 or results[0]["result"]["kind"] != "ack"
+            correlated = commit_request_job(row["run_id"], request)
+            pending = item["phase"] == "possibly_sent" and not results and correlated is not None
+            result = results[0]["result"] if len(results) == 1 else {}
+            kind = result.get("kind")
+            acknowledged = item["phase"] == "recorded" and (kind == "ack" or (
+                kind == "commit_observed" and correlated is not None))
+            if (item["handle"]["sequence"] != checkpoint.sequence + 1
+                    or not (acknowledged or pending) or checkpoint.pending_commit is not None
                     or side is None or descriptor["peer_state_id"] != endpoints[side]["state_id"]
                     or not (action == "copy-binding" and operation == "status"
                             or action == "large-files" and operation in allowed)):
                 raise ValueError("A copy checkpoint requires acknowledged calls in the original endpoint scope.")
-            actual = results[0]["result"]["result"]
+            actual = result.get("result")
             if action == "large-files" and operation == "status" and side == "destination":
                 if not isinstance(actual, dict) or actual.get("id") != endpoints[side]["endpoint_id"]:
                     raise ValueError("The destination observation belongs to another request.")
@@ -910,12 +966,19 @@ def _copy_checkpoint(db, row):
                 if (queued or side != "destination" or destination_status is None or "job" not in destination_status
                         or destination_status["job"] is not None
                         or descriptor["queue"] != {"kind": "commit", "previous_job_id": None}
-                        or not isinstance(actual, dict) or actual.get("id") != endpoints[side]["endpoint_id"]
-                        or actual.get("epoch") != request.get("epoch")):
+                        or not pending and (not isinstance(actual, dict)
+                            or actual.get("id") != endpoints[side]["endpoint_id"] or actual.get("epoch") != request["epoch"])):
                     raise ValueError("Recovery requires one original, acknowledged destination commit.")
                 queued = True
-                if actual.get("job_id") is not None:
+                if pending:
+                    checkpoint.commit_job_id = correlated
+                    checkpoint.pending_commit = item["handle"]
+                elif kind == "commit_observed":
+                    checkpoint.commit_job_id = observed_commit_job(row["run_id"], descriptor, actual)
+                elif actual.get("job_id") is not None:
                     checkpoint.commit_job_id = _uuid(actual["job_id"])
+                    if correlated not in {None, checkpoint.commit_job_id}:
+                        raise ValueError("The acknowledged identity differs from the original correlated commit.")
             elif operation == "cleanup":
                 if (publication is None or side in checkpoint.cleaned or not isinstance(actual, dict)
                         or actual.get("id") != endpoints[side]["endpoint_id"] or actual.get("state") != "cleaned"

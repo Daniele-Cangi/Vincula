@@ -25,6 +25,8 @@ else:
     import transfer_state as state
     import transfer_storage as storage
 
+import large_transfer_plans as plans
+
 PROGRAM = "@file-v2"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS large_file_jobs(
@@ -173,9 +175,14 @@ def reserve(runtime, key, epoch, expected_state, binding=(None, None)):
         return dict(state.status(db, key), reservation=result)
 
 
-def queue(runtime, key, epoch, expected_state, binding=(None, None)):
+def queue(runtime, key, epoch, expected_state, binding=(None, None), commit_run_id=None):
     record = _authorize(runtime, key, epoch, expected_state=expected_state, binding=binding)
     kind = "prepare" if record["spec"]["role"] == "export" else "commit"
+    correlated = None
+    if commit_run_id is not None:
+        if kind != "commit" or None in binding:
+            raise ValueError("Commit correlation requires the original managed destination binding.")
+        correlated = plans.commit_job_id(commit_run_id, key, expected_state, epoch, *binding)
     if kind == "prepare" and record["header"] is not None or kind == "commit" and record["receipt"] is not None:
         with runtime.transaction() as db:
             return state.status(db, key)
@@ -183,11 +190,20 @@ def queue(runtime, key, epoch, expected_state, binding=(None, None)):
         _pinned(db, key, expected_state)
         state.guard(db, key, epoch, grant=_grant(db, _endpoint(record)["root"]))
         _binding_guard(runtime, db, key, epoch, binding)
+        if correlated is not None:
+            existing = db.execute("SELECT endpoint_id,epoch,kind FROM large_file_jobs WHERE job_id=?",
+                                  (correlated,)).fetchone()
+            if existing is not None:
+                if tuple(existing) != (key, epoch, kind) or _job_binding(runtime, db, correlated) != binding:
+                    raise ValueError("The original commit job belongs to another request.")
+                return dict(state.status(db, key), job_id=correlated)
         active = db.execute("SELECT j.id FROM large_file_jobs f JOIN jobs j ON j.id=f.job_id "
                             "WHERE f.endpoint_id=? AND j.state IN ('pending','queued','running','stopping')", (key,)).fetchone()
         if active:
+            if correlated is not None:
+                raise ValueError("Another job already owns the destination commit.")
             return dict(state.status(db, key), job_id=active[0])
-        job_id = str(uuid4())
+        job_id = correlated or str(uuid4())
         state.begin_attempt(db, key, epoch, job_id, kind)
         db.execute("INSERT INTO large_file_jobs VALUES(?,?,?,?)", (job_id, key, epoch, kind))
         db.execute("INSERT INTO large_file_job_bindings VALUES(?,?,?)", (job_id, *binding))
@@ -359,6 +375,7 @@ def dispatch(runtime, operation, protocol_version=2, request_id=None, payload=b"
                              if row else None)
             if result["job"] is not None:
                 result["job"]["cleanup_confirmed"] = bool(result["job"]["cleanup_confirmed"])
+            result["correlated_commit"] = True
             return result, b""
     if operation == "blocks" and set(fields) <= {"offset", "limit"} and not payload:
         with runtime.transaction() as db:
@@ -379,8 +396,10 @@ def dispatch(runtime, operation, protocol_version=2, request_id=None, payload=b"
             return state.bind_manifest(db, key, fields["header"], runtime.mode(db)), b""
     if operation == "reserve" and not fields and not payload:
         return reserve(runtime, key, epoch, expected_state, binding), b""
-    if operation == "queue" and not fields and not payload:
-        return queue(runtime, key, epoch, expected_state, binding), b""
+    if operation == "queue" and set(fields) <= {"commit_run_id"} and not payload:
+        if "commit_run_id" in fields:
+            plans.identity(fields["commit_run_id"])
+        return queue(runtime, key, epoch, expected_state, binding, **fields), b""
     if operation not in {"block-read", "block-write", "verify-block"}:
         raise ValueError("Unknown large-file operation.")
     expected_fields = {"index"} if operation == "block-read" else {"index", "expected"}

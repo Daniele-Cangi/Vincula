@@ -264,11 +264,20 @@ class Flow:
             if value["receipt"] is None:
                 raise ValueError("A completed commit needs its actual publication receipt.")
             return previous["id"]
-        acknowledgment, _ = self.data("destination", "queue", queue={"kind": "commit", "previous_job_id": None})
+        correlation = {"commit_run_id": self.row["run_id"]} if value.get("correlated_commit") is True else {}
+        acknowledgment, _ = self.data("destination", "queue", queue={"kind": "commit", "previous_job_id": None},
+                                      **correlation)
         self.endpoint("destination", acknowledgment)
         acknowledged_job = acknowledgment.get("job_id")
         if acknowledged_job is not None:
             plans.identity(acknowledged_job)
+        if correlation:
+            binding = self.bindings["destination"]
+            derived = plans.commit_job_id(correlation["commit_run_id"], value["id"],
+                                          self.context["endpoints"]["destination"]["state_id"],
+                                          binding["endpoint_epoch"], binding["token"], binding["revision"])
+            if acknowledged_job != derived:
+                raise ValueError("The receiver did not confirm the derived commit identity.")
         value = self.status("destination")
         if value["job"] is None or acknowledged_job not in {None, value["job"]["id"]}:
             raise ValueError("The acknowledged commit has no original job identity.")
@@ -368,10 +377,27 @@ class Flow:
             "endpoints": {side: {"status": self.statuses[side], "binding": self.bindings[side]} for side in SIDES},
             "endpoint_proofs": proofs}
 
+    def observe_pending_commit(self):
+        handle = self.checkpoint.pending_commit
+        if handle is None:
+            return
+        with self.runtime.transaction() as db:
+            descriptor = state.guard_pending_commit(db, self.ticket, handle)
+        endpoint = self.context["endpoints"]["destination"]
+        request = {"action": "large-files", "protocol_version": 2, "operation": "status",
+                   "request_id": endpoint["endpoint_id"], "expected_state_id": endpoint["state_id"]}
+        value, body = self.client.rpc(descriptor["peer_node_id"], request)
+        if body:
+            raise ValueError("A commit observation must be metadata only.")
+        self.endpoint("destination", value)
+        with self.runtime.transaction() as db:
+            state.record_commit_observation(db, self.ticket, handle, value)
+
 
 def execute(runtime, ticket, client, *, pause=time.sleep):
     flow = Flow(runtime, ticket, client, pause)
     try:
+        flow.observe_pending_commit()
         return flow.enroll() if flow.definition["purpose"] == "enrollment" else flow.copy()
     except BaseException as error:
         flow.fence(error)

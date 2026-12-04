@@ -188,6 +188,21 @@ class CopyIOStateTests(unittest.TestCase):
             io.recover_reservation(self.db, ticket, successor, self.now, cleanup=self.receipt(ticket))
         self.assertTrue(io.status(self.db, key)["local_slot_held"])
 
+    def test_correlated_commit_observation_cannot_substitute_another_file_job(self):
+        key, _, context, _ = self.start(copy=True)
+        endpoint = context["endpoints"]["destination"]
+        descriptor = self.descriptor(key, context, side="destination", operation="queue", cls="data", extra={
+            "epoch": endpoint["epoch"], "binding_token": endpoint["binding"]["token"],
+            "binding_revision": endpoint["binding"]["revision"], "commit_run_id": key})
+        request = descriptor["request"]
+        expected = io.commit_request_job(key, request)
+        confirmed = {"id": endpoint["endpoint_id"], "epoch": endpoint["epoch"],
+                     "job": {"id": expected, "kind": "commit"}}
+        self.assertEqual(io.observed_commit_job(key, descriptor, confirmed), expected)
+        other = dict(confirmed, job={"id": str(uuid4()), "kind": "commit"})
+        with self.assertRaisesRegex(ValueError, "does not confirm the derived original commit"):
+            io.observed_commit_job(key, descriptor, other)
+
     def test_legacy_queue_reply_needs_the_first_original_job_observation(self):
         key, _, context, ticket = self.start(copy=True)
         endpoint = context["endpoints"]["destination"]

@@ -26,6 +26,13 @@ def identity(value):
     return value
 
 
+def commit_job_id(run_id, endpoint_id, state_id, epoch, binding_token, binding_revision):
+    """Derive the supervised commit identity from the exact receiver scope."""
+    namespace = UUID(identity(run_id))
+    scope = canonical([identity(endpoint_id), identity(state_id), epoch, binding_token, binding_revision])
+    return str(uuid5(namespace, "large-file-commit:" + scope))
+
+
 def selector(value):
     if not isinstance(value, str) or SELECTOR.fullmatch(value) is None:
         raise ValueError("Use a registered node ID.")

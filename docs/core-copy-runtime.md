@@ -119,9 +119,18 @@ Le ricevute di pulizia già registrate vengono confrontate con lo stato
 corrente e riutilizzate. Le richieste con esito incerto richiedono
 riconciliazione.
 
+Se il worker cade dopo l'invio della richiesta di commit e prima di
+registrarne la risposta, un ricevente aggiornato consente una verifica
+aggiuntiva. Il job ha un UUID derivato dal run, dall'endpoint, dal suo
+stato e dal binding. Una lettura autenticata conferma l'UUID e
+l'impegno sul contenuto. Il registro conserva l'osservazione sul job
+originale e la ripresa attende quel commit. Un job assente o diverso,
+oppure un ricevente privo di questa funzione, lascia la richiesta
+senza esito confermato.
+
 ## Limiti della prima versione
 
-Restano da implementare il recupero dei run con chiamate incerte,
+Restano da implementare il recupero delle altre chiamate incerte,
 l'elezione di una nuova autorità, il rate limiter, le
 garanzie di banda e i limiti OS rigidi di CPU/RAM. Le prenotazioni remote
 dei run incerti restano in attesa di riconciliazione.
