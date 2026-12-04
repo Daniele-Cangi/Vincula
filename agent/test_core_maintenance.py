@@ -53,7 +53,9 @@ class WindowsTaskDefinitionTests(unittest.TestCase):
             <RegistrationInfo><SecurityDescriptor>acl</SecurityDescriptor><URI>worker</URI></RegistrationInfo>
             <Settings><Hidden>false</Hidden><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
             <Principals><Principal><RunLevel>LeastPrivilege</RunLevel><LogonType>S4U</LogonType></Principal></Principals>
-            <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
+            <Triggers><BootTrigger>
+              <Enabled>true</Enabled>
+            </BootTrigger></Triggers>
           </Task>
         """
         defaults = """

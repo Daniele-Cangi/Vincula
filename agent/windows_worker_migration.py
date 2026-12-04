@@ -54,13 +54,14 @@ def _xml(value, sddl=None):
         if acl is not None and acl.text == sddl:
             registration.remove(acl)  # The native descriptor is verified separately.
     for element in list(root.iter()):
+        container = len(element) or element.tag == TASK_XML + "BootTrigger"
         for name, default in DEFAULT_ELEMENTS.get(element.tag, {}).items():
             field = element.find(TASK_XML + name)
             if field is not None and not len(field) and not field.attrib and field.text == default:
                 element.remove(field)
         if element.tag in {TASK_XML + "Task", TASK_XML + "Settings"}:
             element[:] = sorted(element, key=lambda child: child.tag)
-        if len(element) and element.text and not element.text.strip():
+        if container and element.text and not element.text.strip():
             element.text = None
         if element.tail and not element.tail.strip():
             element.tail = None
