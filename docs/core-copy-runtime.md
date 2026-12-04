@@ -43,6 +43,13 @@ delle cartelle. `full` preautorizza entro questi opt-in e i permessi OS; `ask`
 mantiene le decisioni esatte sul manifest, sui file e sui binding. Nessun tool
 MCP modifica policy, approva richieste o accetta prove di cleanup dal chiamante.
 
+Un ricevente associato può preparare il binding in ingresso usando la
+propria identità nel catalogo configurato per la chiave SSH gestita.
+Questo vale anche con un catalogo che contiene il solo nodo locale. Il
+catalogo esplicito del servizio ha precedenza quando è configurato.
+Il ricevente applica le policy locali, i grant e lo stato del trasferimento
+prima di accettare il binding.
+
 `large-copy-controller.json` contiene esattamente `version: 1`, `node_id` e il
 percorso assoluto `registry_path`. Profilo e catalogo devono essere file regolari
 protetti da scritture di altri utenti, per esempio con permessi `0600`. Il Core

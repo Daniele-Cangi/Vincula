@@ -2603,6 +2603,11 @@ def _dispatch_core_request(source, original_command, catalog, state_id, key_bind
         raise ValueError("The destination Core state changed. Reverify the node before retrying.")
     binding = _EXPECTED_CORE_STATE.set(state_id if state_id is not None else expected)
     try:
+        if (key_binding is not None and state_id is not None and catalog is not None
+                and request["action"] == "copy-binding" and request.get("operation") == "prepare"):
+            request.pop("action")
+            request.pop("operation")
+            return copy_endpoint_runtime.paired_prepare(LOCAL_RUNTIME, catalog, **request)
         return dispatch(**request)
     finally:
         _EXPECTED_CORE_STATE.reset(binding)
