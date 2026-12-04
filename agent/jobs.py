@@ -58,7 +58,6 @@ def load_adapter(name):
     return module
 
 
-files = load_adapter("vincula_files")
 capabilities = load_adapter("vincula_capabilities")
 plan_journal = load_adapter("plan_journal")
 wire_framing = load_adapter("wire_framing")
@@ -69,6 +68,7 @@ execution_plans = load_adapter("execution_plans")
 transfer_state = load_adapter("transfer_state")
 transfer_storage = load_adapter("transfer_storage")
 transfer_wire = load_adapter("transfer_wire")
+files = load_adapter("vincula_files")
 large_transfer_plans = load_adapter("large_transfer_plans")
 node_registry = load_adapter("node_registry")
 large_copy_state = load_adapter("large_copy_state")
@@ -493,6 +493,11 @@ def _dispatch_files(payload):
             return files.dispatch(db, ROOT, mode(db), **payload)
     except OSError:
         raise ValueError("The file or folder is unavailable, or its filesystem refused the operation.") from None
+
+
+def file_stage_block(operation, request_id, offset, expected, *, payload=b""):
+    with transaction(read_only=operation == "read") as db:
+        return files.stage_block(db, ROOT, operation, request_id, offset, expected, payload=payload)
 
 
 def _dispatch_batch(payload):
@@ -2520,8 +2525,9 @@ def large_files_serve(source, output, *, require_core_state=False, state_id=None
             source = io.BytesIO(transfer_wire.read_transport_packet(source))
         header = transfer_wire.read_header(source)
         request = header["metadata"]
-        if request.pop("action", None) != "large-files":
-            raise ValueError("Only large-file operations are accepted by this binary entrypoint.")
+        action = request.pop("action", None)
+        if action != "large-files" and not (require_core_state and action == "file-stage"):
+            raise ValueError("This binary entrypoint does not accept that file operation.")
         expected = request.pop("expected_core_state_id", None)
         if require_core_state:
             if state_id is None or expected != state_id:
@@ -2535,12 +2541,15 @@ def large_files_serve(source, output, *, require_core_state=False, state_id=None
             raise ValueError("Unexpected trailing data in the binary frame.")
         token = _EXPECTED_CORE_STATE.set(state_id)
         try:
-            result, body = large_files.dispatch(LOCAL_RUNTIME, payload=payload, **request)
+            if action == "file-stage":
+                result, body = file_stage_block(payload=payload, **request)
+            else:
+                result, body = large_files.dispatch(LOCAL_RUNTIME, payload=payload, **request)
         finally:
             _EXPECTED_CORE_STATE.reset(token)
         reply = {"result": result}
     except OSError:
-        reply = {"error": "Large-file storage is unavailable; preserve the handle and check its status."}
+        reply = {"error": "File storage is unavailable; preserve the transfer handle and check its status."}
     except (ValueError, KeyError, TypeError, sqlite3.Error, RuntimeError) as error:
         reply = {"error": str(error)}
     transfer_wire.write(output, reply, body)
@@ -2550,7 +2559,7 @@ def core_rpc_serve(source, output, original_command, *, catalog=None, state_id=N
     """Dispatch exactly once; a lost reply must be read/retried by original ID.
 
     Never initialize a missing runtime, approve a request, or restart a worker.
-    Binary large-file blocks use a distinct fixed command and the transfer frames.
+    Binary transfer blocks use a distinct fixed command and the transfer frames.
     """
     if original_command == node_ssh.CORE_TRANSFER_COMMAND:
         large_files_serve(source, output, require_core_state=True, state_id=state_id,

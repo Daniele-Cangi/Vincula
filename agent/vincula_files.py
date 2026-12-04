@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Daniele Cangi
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Authorized file operations on one node. The transport only sees private staging paths."""
+"""Authorized file operations and staging on one node."""
 
 from codecs import getincrementaldecoder
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from hashlib import sha256
 import json
 import os
@@ -13,6 +13,9 @@ import stat
 from tempfile import NamedTemporaryFile
 import time
 from uuid import UUID
+
+import transfer_storage
+import transfer_wire
 
 FILE_LIMIT = 64 * 1024 * 1024
 READ_SIZE = 8 * 1024
@@ -187,13 +190,7 @@ def status(db, key):
 
 
 def stage_path(home, key):
-    base = home / "file-stage"
-    directory = base / key
-    for component in (base, directory):
-        component.mkdir(mode=0o700, exist_ok=True)
-        if not stat.S_ISDIR(regular_info(component).st_mode):
-            raise ValueError("Unsafe transfer staging directory.")
-    return directory / "payload"
+    return transfer_storage._directory(home / "file-stage" / key, create=True) / "payload"
 
 
 def copy_limited(source, output):
@@ -210,11 +207,17 @@ def copy_limited(source, output):
     return {"sha256": digest.hexdigest(), "size": size}
 
 
-def stage(db, home, key):
+def approved_transfer(db, key, *, operation=None):
     row = get_request(db, key)
-    if row["state"] != "approved" or row["operation"] not in {"export", "import"}:
+    allowed = {"export", "import"} if operation is None else {operation}
+    if row["state"] != "approved" or row["operation"] not in allowed:
         raise ValueError("This transfer endpoint still needs authorization.")
     path = checked_path(db, row["root"], row["relative"], write=row["operation"] == "import")
+    return row, path
+
+
+def stage(db, home, key, *, operation=None):
+    row, path = approved_transfer(db, key, operation=operation)
     payload = stage_path(home, key)
     if row["operation"] == "import":
         if os.path.lexists(payload):
@@ -238,12 +241,86 @@ def stage(db, home, key):
     return dict(receipt, path=str(payload))
 
 
+def transfer_receipt(expected):
+    if (type(expected) is not dict or set(expected) != {"size", "sha256"}
+            or type(expected["size"]) is not int or not 0 <= expected["size"] <= FILE_LIMIT
+            or type(expected["sha256"]) is not str or transfer_wire.DIGEST.fullmatch(expected["sha256"]) is None):
+        raise ValueError("Invalid ordinary file transfer size or SHA-256.")
+    return expected
+
+
+@contextmanager
+def open_stage(path, *, write=False):
+    with transfer_storage._open(path, write=write) as stream:
+        if os.fstat(stream.fileno()).st_nlink != 1:
+            raise ValueError("The ordinary transfer stage must be singly linked.")
+        yield stream
+
+
+def prepare_import(db, home, key, expected):
+    receipt = transfer_receipt(expected)
+    row, _ = approved_transfer(db, key, operation="import")
+    pinned = json.loads(row["result"]) if row["result"] else None
+    if pinned is not None and pinned != receipt:
+        raise ValueError("The approved import already has a different source receipt.")
+    path = stage_path(home, key)
+    if os.path.lexists(path):
+        with open_stage(path, write=True) as stream:
+            if stream.seek(0, os.SEEK_END) > receipt["size"]:
+                if pinned is not None:
+                    raise ValueError("The staged import exceeds the approved size.")
+                stream.truncate(0)
+    else:
+        with transfer_storage._open(path, write=True, create=True, private=True):
+            pass
+    db.execute("UPDATE file_requests SET result=? WHERE id=?", (json.dumps(receipt), key))
+    return receipt
+
+
+def stage_block(db, home, operation, request_id, offset, expected, *, payload=b""):
+    """Read or retry one block of a previously prepared ordinary transfer."""
+    if operation not in {"read", "write"}:
+        raise ValueError("Unknown ordinary transfer block operation.")
+    writing = operation == "write"
+    receipt = transfer_receipt(expected)
+    if (type(offset) is not int or not 0 <= offset < receipt["size"]
+            or offset % transfer_wire.BLOCK_BYTES):
+        raise ValueError("Invalid ordinary transfer block offset.")
+    size = min(transfer_wire.BLOCK_BYTES, receipt["size"] - offset)
+    if len(payload) != (size if writing else 0):
+        raise ValueError("Invalid ordinary transfer block length.")
+    key = str(UUID(request_id))
+    row, _ = approved_transfer(db, key, operation="import" if writing else "export")
+    if not row["result"] or json.loads(row["result"]) != receipt:
+        raise ValueError("The staged transfer does not match the original source receipt.")
+    path = home / "file-stage" / key / "payload"
+    transfer_storage._directory(path.parent)
+    with open_stage(path, write=writing) as stream:
+        existing = stream.seek(0, os.SEEK_END)
+        if existing > receipt["size"] or offset > existing or (not writing and existing != receipt["size"]):
+            raise ValueError("The staged file does not have the expected byte range.")
+        stream.seek(offset)
+        data = stream.read(size)
+        if writing:
+            # A disconnected sender can replay a block. Rewrite incomplete
+            # data before the original full-file checksum is verified at commit.
+            if data != payload:
+                stream.seek(offset)
+                if stream.write(payload) != size:
+                    raise OSError("Incomplete ordinary transfer block write.")
+        elif len(data) != size:
+            raise ValueError("The staged export ended in the middle of a block.")
+    return {"size": size}, b"" if writing else data
+
+
 def commit(db, home, key, expected):
     row = get_request(db, key)
     if row["operation"] != "import" or row["state"] not in {"approved", "completed"}:
         raise ValueError("The destination is not authorized.")
     if row["state"] == "completed":
         return json.loads(row["result"])
+    if row["result"] and json.loads(row["result"]) != expected:
+        raise ValueError("The approved import already has a different source receipt.")
     target = checked_path(db, row["root"], row["relative"], write=True)
     pending_link = target.parent / (STAGE_PREFIX + key)
     if os.path.lexists(target):
@@ -312,6 +389,11 @@ def dispatch(db, home, mode, operation, request_id=None, **fields):
         return status(db, key)
     if operation == "stage":
         return stage(db, home, key)
+    if operation == "prepare-export":
+        receipt = stage(db, home, key, operation="export")
+        return {name: receipt[name] for name in ("sha256", "size")}
+    if operation == "prepare-import":
+        return prepare_import(db, home, key, **fields)
     if operation == "commit":
         return commit(db, home, key, **fields)
     if operation == "cleanup":

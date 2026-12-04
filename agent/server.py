@@ -1314,6 +1314,72 @@ def copy_staged(source, destination, outbound, inbound, expected):
             sftp_copy(destination, inbound, payload, sending=True)
 
 
+def paired_route(node):
+    return node.route is not None and node.route.core_state_id is not None
+
+
+def remote_transfer_frame(node, request, payload):
+    reply, data = jobs.transfer_wire.remote_exchange(node.route, node.family, request, payload,
+                                                     spool_dir=jobs.ROOT)
+    if not isinstance(reply, dict) or set(reply) not in ({"result"}, {"error"}):
+        raise ValueError("Invalid binary transfer response envelope.")
+    if "error" in reply:
+        raise ToolError(str(reply["error"]))
+    return reply["result"], data
+
+
+def file_stage_block(node, request_id, offset, expected, *, payload=None):
+    writing = payload is not None
+    fields = {"operation": "write" if writing else "read", "request_id": str(request_id),
+              "offset": offset, "expected": expected}
+    if node.node_id == local_node():
+        reply, data = jobs.file_stage_block(payload=payload or b"", **fields)
+    else:
+        reply, data = remote_transfer_frame(node, {"action": "file-stage", **fields}, payload or b"")
+    size = min(jobs.transfer_wire.BLOCK_BYTES, expected["size"] - offset)
+    if (reply != {"size": size} or len(data) != (0 if writing else size)
+            or writing and len(payload) != size):
+        raise ValueError("The ordinary transfer block has an unexpected length.")
+    return data
+
+
+def copy_paired_stages(source, destination, source_id, destination_id):
+    local = local_node()
+    source_blocks = source.node_id == local or paired_route(source)
+    destination_blocks = destination.node_id == local or paired_route(destination)
+    exported = file_request(source.node_id, "prepare-export" if source_blocks else "stage", source_id)
+    expected = jobs.files.transfer_receipt({field: exported[field] for field in ("size", "sha256")})
+    block_size = jobs.transfer_wire.BLOCK_BYTES
+    offsets = range(0, expected["size"], block_size)
+    if source_blocks and destination_blocks:
+        file_request(destination.node_id, "prepare-import", destination_id, expected=expected)
+        for offset in offsets:
+            data = file_stage_block(source, source_id, offset, expected)
+            file_stage_block(destination, destination_id, offset, expected, payload=data)
+        return expected
+
+    # Only a mixed route needs a whole-file relay for the legacy SFTP endpoint.
+    with TemporaryDirectory(prefix="relay-", dir=jobs.ROOT) as directory:
+        path = Path(directory) / "payload"
+        if source_blocks:
+            with path.open("xb") as file:
+                for offset in offsets:
+                    file.write(file_stage_block(source, source_id, offset, expected))
+        else:
+            sftp_copy(source, exported["path"], path, sending=False)
+        if jobs.files.copy_limited(path, None) != expected:
+            raise ValueError("The relayed file does not match the approved export.")
+        if destination_blocks:
+            file_request(destination.node_id, "prepare-import", destination_id, expected=expected)
+            with path.open("rb") as file:
+                for offset in offsets:
+                    file_stage_block(destination, destination_id, offset, expected, payload=file.read(block_size))
+        else:
+            inbound = file_request(destination.node_id, "stage", destination_id)
+            sftp_copy(destination, inbound["path"], path, sending=True)
+    return expected
+
+
 def cleanup_transfer(source_node, source_id, dest_node, dest_id):
     for node, request_id in ((source_node, source_id), (dest_node, dest_id)):
         with suppress(ToolError):
@@ -1325,8 +1391,6 @@ def execute_transfer(transfer_id, source, destination):
     destination_node = registered_node(destination.node_id)
     if source_node.node_id == destination_node.node_id:
         raise ValueError("Choose endpoints on different registered nodes.")
-    if any(node.route and node.route.core_state_id is not None for node in (source_node, destination_node)):
-        raise ValueError("SFTP transfers require a file transport supported by both endpoints.")
     with jobs.transaction() as db:
         jobs.files.save_plan(db, str(transfer_id), {
             "source": source.model_dump(), "destination": destination.model_dump(),
@@ -1340,10 +1404,13 @@ def execute_transfer(transfer_id, source, destination):
     src = file_request(source.node_id, "request", source_id, root=source.root,
                        relative=source.path, operation_kind="export")
     if src["state"] == dest["state"] == "approved":
-        outbound = file_request(source.node_id, "stage", source_id)
-        inbound = file_request(destination.node_id, "stage", dest_id)
-        expected = {"size": outbound["size"], "sha256": outbound["sha256"]}
-        copy_staged(source_node, destination_node, outbound["path"], inbound["path"], expected)
+        if paired_route(source_node) or paired_route(destination_node):
+            expected = copy_paired_stages(source_node, destination_node, source_id, dest_id)
+        else:
+            outbound = file_request(source.node_id, "stage", source_id)
+            inbound = file_request(destination.node_id, "stage", dest_id)
+            expected = {"size": outbound["size"], "sha256": outbound["sha256"]}
+            copy_staged(source_node, destination_node, outbound["path"], inbound["path"], expected)
         file_request(destination.node_id, "commit", dest_id, expected=expected)
         dest = file_request(destination.node_id, "status", dest_id)
         cleanup_transfer(source.node_id, source_id, destination.node_id, dest_id)
@@ -1551,13 +1618,7 @@ def large_exchange(node_id, operation, *, payload=b"", request_id=None, **fields
             request.pop("action")
             result, data = jobs.large_files.dispatch(jobs.LOCAL_RUNTIME, payload=payload, **request)
         else:
-            reply, data = jobs.transfer_wire.remote_exchange(node.route, node.family, request, payload,
-                                                             spool_dir=jobs.ROOT)
-            if not isinstance(reply, dict) or set(reply) not in ({"result"}, {"error"}):
-                raise ValueError("Invalid large-file response envelope.")
-            if "error" in reply:
-                raise ToolError(str(reply["error"]))
-            result = reply["result"]
+            result, data = remote_transfer_frame(node, request, payload)
         if operation != "block-read" and data:
             raise ValueError("Unexpected binary data in a metadata response.")
         return result, data

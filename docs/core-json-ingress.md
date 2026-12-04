@@ -101,9 +101,12 @@ outcome or use the existing operation-specific idempotent retry rules. Never
 generate another execution ID just because a reply was lost or exceeded a
 response limit.
 
-## Binary large-file transfers
+<a id="binary-large-file-transfers"></a>
 
-Large-file tools use `vincula-core-transfer-v1` for paired nodes. The receiver
+## Binary file transfers
+
+Large-file tools and ordinary `transfer_file` requests use
+`vincula-core-transfer-v1` for paired nodes. The receiver
 reads one bounded `transfer_wire` frame, checks the recorded Core state UUID
 and controller-key binding, verifies the payload hash, and checks the actual
 state again inside the destination transaction. MCP and autonomous copy use
@@ -111,6 +114,14 @@ the same binary block format and existing owner policies. Copy binding
 metadata uses the JSON command. On Windows the binary request has an outer
 length prefix so the PowerShell launcher can forward the complete frame
 without waiting for EOF. Replies use the same binary frame on both systems.
+
+Ordinary transfers keep the existing export and import request UUIDs, folder
+grants, Ask/Full policy, and 64 MiB limit. The destination stages the bytes
+for the approved request and pins the source size and SHA-256. A retry with
+the original transfer UUID can replay blocks already delivered. The final
+checksum is verified before publication, and an existing destination file
+is protected against overwrite. A paired SSH key exchanges bounded blocks
+using those request IDs. SFTP remains available at legacy endpoints.
 
 After a Windows Core upgrade, activation refreshes recognized managed
 launchers once the worker is available. The refresh preserves every
@@ -144,7 +155,7 @@ configuration. Each platform's CI result is a separate qualification.
 
 Routes without `ssh.core_state_id` use the existing transport. A Core JSON
 route can handle native jobs and the JSON operations of the dispatcher.
-Generic SFTP staging and desktop features continue to use separate transports. The isolated loopback test activates a prepared fourth node with
+The isolated loopback test activates a prepared fourth node with
 real OpenSSH, finds it from two open MCP sessions with distinct authorized
 SSH keys, runs a native job from one origin and reads the same result from the
 other. An exact repeat of activation preserves the catalog revision.
@@ -160,8 +171,8 @@ Before enabling automatic association with a Core-purpose SSH identity:
   origin catalogs. The receiver can already remove the identified key and
   leave the other controllers' keys in place.
 - Qualify provisioning and reconnects on the supported destination OSes.
-- Replace generic SFTP staging with I/O bound to the existing approved file
-  request IDs, then qualify every relevant MCP tool end to end.
+- Qualify ordinary and autonomous file operations end to end for each
+  supported platform and route combination.
 
 `open_terminal` uses process protocol 3 over the same framed JSON action.
 The worker provides [PTY on Linux or ConPTY on Windows](native-process-mcp.md#native-terminals).
