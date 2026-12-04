@@ -130,6 +130,13 @@ for export approval. Both published files matched the source SHA-256.
 A repeated MCP request returned the original receipt in both directions.
 The installed OpenSSH service and its forwarding policy stayed in place.
 
+The candidate `747ba28` also passed the same exchange between physical
+Ubuntu and Kali over Wi-Fi. Each computer used an isolated Core profile.
+Kali's temporary listener accepted the Ubuntu address and a dedicated
+controller key. The upload and download matched their source SHA-256,
+required the expected Ask approval on Kali and returned the original receipt
+on retry. The listener and its test keys were retired after the exchange.
+
 After a Windows Core upgrade, activation refreshes recognized managed
 launchers once the worker is available. The refresh preserves every
 controller key and its binding. The streaming launcher removes the
