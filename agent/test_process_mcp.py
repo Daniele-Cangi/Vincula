@@ -150,8 +150,13 @@ class ProcessMCPTests(unittest.IsolatedAsyncioTestCase):
         self.cli("mode", "ask")
         params = StdioServerParameters(command=sys.executable, args=[str(self.source.with_name("server.py"))], env=self.env)
         program = """
-import os, sys, time
+import ctypes, os, sys, time
 assert os.isatty(0) and os.isatty(1) and os.isatty(2)
+console_window = ctypes.windll.kernel32.GetConsoleWindow
+console_window.restype = ctypes.c_void_p
+is_visible = ctypes.windll.user32.IsWindowVisible
+is_visible.argtypes = [ctypes.c_void_p]
+assert not is_visible(console_window())
 size = os.get_terminal_size()
 print(f'CONPTY READY {size.lines}x{size.columns}', flush=True)
 deadline = time.monotonic() + 10
@@ -160,6 +165,7 @@ while os.get_terminal_size() != (101, 42):
     time.sleep(0.025)
 line = sys.stdin.readline().rstrip()
 print(f'CONPTY RESULT {line}', flush=True)
+print('CONPTY STDERR', file=sys.stderr, flush=True)
 sys.exit(23)
 """
         key, event = str(uuid4()), str(uuid4())
@@ -185,7 +191,10 @@ sys.exit(23)
             self.assertEqual(accepted["sequence"], duplicate["sequence"])
             finished = await self.terminal(resumed, key, "completed")
             page = await self.call(resumed, "read_terminal", job_id=key, offset=first["next_offset"])
-            self.assertIn(b"CONPTY RESULT vincula interactive", base64.b64decode(page["data_base64"]))
+            data = base64.b64decode(page["data_base64"])
+            self.assertIn(b"CONPTY RESULT vincula interactive", data)
+            self.assertIn(b"CONPTY STDERR", data)
+            self.assertEqual(finished["stderr"]["text"], "")
             self.assertEqual(finished["exit_code"], 23)
             self.assertEqual(finished["outcome"]["program_exit_code"], 23)
             self.assertEqual(finished["outcome"]["reason"], "exit")

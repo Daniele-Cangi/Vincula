@@ -89,17 +89,21 @@ An approved or preauthorized process runs with the worker account's operating-sy
 
 `execute_process` uses input followed by EOF, and `read_process` polls bounded log tails. GUI automation and desktop-session consent use the desktop backend.
 
-## Linux native terminals
+<a id="linux-native-terminals"></a>
 
-Process protocol 3 runs a program on a genuine Linux PTY. It uses the owner's existing native-execution opt-in, Ask or Full policy, worker supervision, and resource admission. `get_terminal_support` reports whether the live worker supports terminals and gives its destination state UUID.
+## Native terminals
+
+Process protocol 3 connects a native program to a Linux PTY or to Windows ConPTY. It uses the owner's existing native-execution opt-in, Ask or Full policy, worker supervision, and resource admission. `get_terminal_support` reports whether the live worker supports terminals and gives its destination state UUID.
 
 - Use `open_terminal` with an explicit argv, a job UUID, and optionally an initial size, working directory, environment, timeout, and resource requirements. Ask approves the exact interactive session using the regular manifest SHA-256. Full starts the job under the worker's account.
-- Use `send_terminal_input` for base64 bytes and `resize_terminal` for rows and columns. Each call accepts a separate event UUID. Reuse an identical event UUID to check whether the control is pending, applied to the terminal, or discarded. Applied input has reached the PTY buffer. The program can consume it later.
+- Use `send_terminal_input` for base64 bytes and `resize_terminal` for rows and columns. Each call accepts a separate event UUID. Reuse an identical event UUID to check whether the control is pending, applied to the terminal, or discarded. Applied input has reached the terminal buffer. The program can consume it later.
 - Use `read_terminal` to poll the combined terminal stream. Output is base64-encoded terminal bytes, and `next_offset` is a byte offset. Keep the node, job UUID, and offset to resume from a different MCP connection. Use the existing `stop_job` to close the terminal.
 
 The worker holds the resource claim until its guardian completes process-tree cleanup. Closing an MCP client leaves the terminal running until the program exits, the owner stops it, or its timeout expires. A restarted worker discards pending input from the previous generation. New input requires the running job to retain its current destination authorization.
 
-Linux terminals require the protocol 3 worker and its terminal tables. On an existing node the activation command applies the rehearsed, additive terminal migration in the transaction that closes admission. It preserves existing definitions, data and owner policy. If the preceding worker is restored, the compatible terminal schema stays installed. Windows ConPTY remains pending. [Core activation](local-core-setup.md#collaudo-del-passaggio-fra-worker).
+Terminals require the protocol 3 worker, its terminal tables and the platform terminal API. On an existing node the activation command applies the additive terminal migration in the transaction that closes admission. It preserves existing definitions, data and owner policy. If the preceding worker is restored, the compatible terminal schema stays installed. [Core activation](local-core-setup.md#collaudo-del-passaggio-fra-worker)
+
+Windows needs the ConPTY APIs supplied by Windows 10 version 1809 or later and compatible Windows Server releases. The worker starts the console application through the existing Job Object supervisor, with keyboard input and combined output through the pseudoconsole. Windows terminal output can contain virtual terminal escape sequences. Send carriage return (`\r`) for the Windows Enter key. [Microsoft ConPTY overview](https://learn.microsoft.com/en-us/windows/console/creating-a-pseudoconsole-session)
 
 ## Verification
 
@@ -111,6 +115,8 @@ python -W error::ResourceWarning -m unittest discover -s agent -p 'test_process*
 ```
 
 They use temporary job databases, account-state directories and workers. Coverage includes default-disabled migration, digest approval, old approval rejection, ask/full, immutable retry, changed PATH, Unicode/input EOF, cwd/environment, native exit codes, launch failure, timeout and deliberately delayed exit observation, process-tree stop, legacy outcome reconciliation and actual MCP stdio calls. Linux also exercises worker SIGKILL, restart and no reexecution. Native Windows tests exercise JobObject containment, an open ready file during child exit, and the native Python UTF-8 helper command with accented text, emoji and responses above 256 KiB.
+
+The Windows-only ConPTY integration tests exercise real console streams, Ask, reconnect by UUID, resize, input retry, native exit status, and Full stop of a descendant. Run them with `python -m unittest discover -s agent -p "test_process_mcp.py" -k windows_terminal -v` or dispatch the GitHub Actions **Functional tests** workflow with `windows_terminal_only=true`.
 
 ## Windows SSH transport verified on real hardware
 

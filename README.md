@@ -50,14 +50,14 @@ agent asks MCP to operate rather than managing SSH keys itself.
 use any compatible installed CLI or programmatic interface within the worker account's permissions. New command variants do not require a
 Vincula source change, program preregistration or an adapter.
 
-Adapters remain useful for reusable, versioned capabilities. They are optional. Native jobs are currently noninteractive; PTY/ConPTY and
-general interactive application control remain separate work. Installed software, OS permissions and client approval policies still
-determine what an agent can actually use.
+Adapters remain useful for reusable, versioned capabilities. They are optional. An updated worker can also open a native terminal using
+Linux PTY or Windows ConPTY. Applications run with the worker account's OS permissions and the destination's access policy.
 
 | Capability | Interface and guide |
 | --- | --- |
 | Discover nodes, OS, CPU, memory, availability and installed commands | `list_nodes`, `get_node_status`, `discover_tools` — [MCP](docs/agent-mcp.md), [sessions](docs/sessioni-mcp.md) |
 | Execute new native commands; retain output, status and exit codes; stop work | `execute_process`, `read_process`, `stop_job` — [Native execution](docs/native-process-mcp.md), [jobs](docs/lavori-mcp.md) |
+| Run an interactive program, send keyboard input, resize, and resume reading after disconnect | `get_terminal_support`, `open_terminal`, `read_terminal`, `send_terminal_input`, `resize_terminal` — [Native terminals](docs/native-process-mcp.md#native-terminals) |
 | Browse, read and transfer files through configured roots | `list_file_roots`, `request_file`, `transfer_file` — [Files](docs/file-mcp.md) |
 | Run independent parts and recover existing jobs or plans | `submit_batch`, `get_batch` — [Batches](docs/calcolo-distribuito.md), [recovery](docs/recupero-runtime.md) |
 | Place prepared native commands using fresh resources and local admission | `get_node_resources`, `submit_execution_plan`, `get_execution_plan`, `stop_execution_plan` — [Resource plans](docs/resource-scheduling.md) |
@@ -237,7 +237,7 @@ The [multi-node plan](docs/piano-infrastruttura-multinodo.md) orders the remaini
    public contract adaptable and Discovery/Mobile repositories independent.
 3. Make newly associated, ready nodes available without reconfiguring every MCP client.
 4. Remove repetitive credential, runtime and capability setup for authorized agents.
-5. Add PTY/ConPTY to native execution.
+5. Qualify interactive PTY/ConPTY on the installed workers.
 6. Qualify operation independently of graphical login.
 7. Consolidate updates, transfers, recovery and data-aware heterogeneous computing.
 

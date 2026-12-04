@@ -135,7 +135,8 @@ Before enabling automatic association with a Core-purpose SSH identity:
 - Replace generic SFTP staging with I/O bound to the existing approved file
   request IDs, then qualify every relevant MCP tool end to end.
 
-OS PTY/ConPTY support remains separate work: the existing `open_shell` API is a
-durable session for registered commands, not a native interactive terminal.
+`open_terminal` uses process protocol 3 over the same framed JSON action.
+The worker provides [PTY on Linux or ConPTY on Windows](native-process-mcp.md#native-terminals).
+`open_shell` remains the durable session API for individual commands.
 Discovery integration remains optional and evolving; this change neither
 modifies its repository nor treats a presence address as authenticated SSH trust.
