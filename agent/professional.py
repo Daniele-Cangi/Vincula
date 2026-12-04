@@ -6,6 +6,7 @@
 import argparse
 from contextlib import closing
 from hashlib import sha256
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import time
 from uuid import UUID, uuid4
 
 import local_process
@@ -359,6 +361,70 @@ def _probe_destination(entry, pin_content):
     identity(worker.get("generation"))
     return {"node_id": entry["id"], "os_family": entry["family"], "state_id": route.core_state_id,
             "mode": "full", "native_execution_enabled": True, "worker_generation": worker["generation"]}
+
+
+def observed_address(row):
+    """Return one current authenticated presence address for an SSH identity check."""
+    presence, endpoint = row.get("presence"), row.get("endpoint")
+    if (row.get("authorization") != "associated" or not isinstance(presence, dict)
+            or presence.get("state") != "available" or type(presence.get("expires_at")) is not int
+            or presence["expires_at"] <= time() or not isinstance(endpoint, dict)
+            or endpoint.get("source") != "authenticated_discovery_connection"
+            or endpoint.get("usable_for_execution") is not False or not isinstance(endpoint.get("address"), str)):
+        return None
+    try:
+        address = ip_address(endpoint["address"])
+    except ValueError:
+        return None
+    if (endpoint.get("family") != address.version or address.is_multicast or address.is_unspecified
+            or str(address) == "255.255.255.255"
+            or address.version == 6 and (address.is_link_local or address.scope_id is not None)):
+        return None
+    return address
+
+
+def refresh_route(catalog, origin, entry, route, address, stopped):
+    """Publish a new host only after proving the previously paired Core identity."""
+    if str(address) == route.destination or not route.configured():
+        return
+    if address.is_loopback and route.destination not in {"localhost", "::1"}:
+        try:
+            if not ip_address(route.destination).is_loopback:
+                return
+        except ValueError:
+            return
+    pin_path = route.required_files[1]
+    pin_content = node_enrollment._pin_bytes(pin_path)
+    if pin_content is None:
+        return
+    try:
+        node_ssh.core_node_info(route, entry["id"], entry["family"])
+    except (OSError, subprocess.SubprocessError):
+        pass  # The configured route failed at the transport, before a trusted response.
+    else:
+        return
+    if stopped():
+        return
+    link = route.discovery
+    candidate_ssh = {**entry["ssh"], "host": str(address)}
+    with TemporaryDirectory(prefix="vincula-professional-route-") as directory:
+        pin = Path(directory).resolve() / "known_hosts"
+        pin.write_bytes(pin_content)
+        candidate = node_registry.ssh_route({**candidate_ssh, "known_hosts_file": str(pin)},
+                                            node_ssh.EMPTY_CONFIG, entry["id"])
+        node_ssh.core_node_info(candidate, entry["id"], entry["family"])
+    observation = Discovery(link.python, link.state_directory).node(link.node_id)
+    if observation["controller_id"] != link.controller_id or observed_address(observation["node"]) != address:
+        return
+    with nodes.edit_lock(catalog):
+        current = nodes.snapshot(catalog)["registry"]
+        if stopped() or current is None or current["local"] != origin:
+            return
+        current_entry = nodes.selected_node(current, entry["id"])
+        if current_entry != entry or node_enrollment._pin_bytes(pin_path) != pin_content:
+            return
+        current_entry["ssh"] = candidate_ssh
+        nodes.save(catalog, current)
 
 
 def update_mirror(client, path):

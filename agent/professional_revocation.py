@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Daniele Cangi
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Deliver and record withdrawals for the origin's revoked Professional routes."""
+"""Maintain authorized Professional routes and deliver key withdrawals."""
 
 from hashlib import sha256
 import json
@@ -13,7 +13,7 @@ from uuid import uuid4
 import node_registry
 import node_ssh
 import nodes
-from professional import Discovery, require
+from professional import Discovery, observed_address, refresh_route, require
 import transfer_storage as storage
 
 
@@ -115,11 +115,12 @@ def revoke_route(catalog, node_id):
 
 
 def reconcile(catalog, stopped=lambda: False):
-    """Observe revocations already recorded by Discovery, then retry their delivery."""
+    """Process withdrawals first, then recover unreachable paired routes."""
     registry = nodes.snapshot(catalog)["registry"]
     if registry is None:
         return
     providers = {}
+    refresh = []
     for entry in registry["nodes"]:
         if stopped():
             return
@@ -129,20 +130,33 @@ def reconcile(catalog, stopped=lambda: False):
         link = route.discovery
         provider = (link.controller_id, link.python, link.state_directory)
         if provider not in providers:
-            providers[provider] = _revoked_nodes(*provider)
-        if link.node_id not in providers[provider]:
+            providers[provider] = _observed_nodes(*provider)
+        observation = providers[provider].get(link.node_id)
+        if observation is None:
             continue
         try:
-            _attempt(catalog, registry["local"], entry, route, stopped=stopped)
+            if observation["authorization"] == "revoked":
+                _attempt(catalog, registry["local"], entry, route, stopped=stopped)
+            elif (address := observed_address(observation)) is not None and str(address) != route.destination:
+                refresh.append((entry, route, address))
+        except RECOVERABLE:
+            continue
+    for entry, route, address in refresh:
+        if stopped():
+            return
+        try:
+            refresh_route(catalog, registry["local"], entry, route, address, stopped)
         except RECOVERABLE:
             continue
 
 
-def _revoked_nodes(controller, python, state):
+def _observed_nodes(controller, python, state):
     try:
         view = Discovery(python, state).read_snapshot()
         if view["controller_id"] == controller:
-            return {row["node_id"] for row in view["nodes"] if row["authorization"] == "revoked"}
+            rows = {row["node_id"]: row for row in view["nodes"]}
+            if len(rows) == len(view["nodes"]):
+                return rows
     except RECOVERABLE:
         pass
-    return set()
+    return {}
