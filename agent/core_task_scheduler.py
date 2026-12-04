@@ -27,6 +27,13 @@ READY, RUNNING = 3, 4
 WAIT_OBJECT_0, WAIT_TIMEOUT = 0, 258
 
 
+def _free(pointer):
+    release = ctypes.WinDLL("kernel32", use_last_error=True).LocalFree
+    release.argtypes = [wintypes.HLOCAL]
+    release.restype = wintypes.HLOCAL
+    release(ctypes.cast(pointer, wintypes.HLOCAL))
+
+
 def _arguments(text):
     parser = ctypes.WinDLL("shell32", use_last_error=True).CommandLineToArgvW
     parser.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
@@ -38,14 +45,47 @@ def _arguments(text):
     try:
         return [vector[index] for index in range(count.value)]
     finally:
-        release = ctypes.WinDLL("kernel32", use_last_error=True).LocalFree
-        release.argtypes = [wintypes.HLOCAL]
-        release.restype = wintypes.HLOCAL
-        release(ctypes.cast(vector, wintypes.HLOCAL))
+        _free(vector)
 
 
 def _norm(path):
     return ntpath.normcase(ntpath.normpath(path))
+
+
+def _can_run(sddl):
+    import ntsecuritycon as access
+    import win32api
+    import win32security as security
+
+    dword, boolean = wintypes.DWORD, wintypes.BOOL
+    mapping = (dword * 4)(access.FILE_GENERIC_READ, access.FILE_GENERIC_WRITE,
+                          access.FILE_GENERIC_EXECUTE, access.FILE_ALL_ACCESS)
+    api = ctypes.WinDLL("advapi32", use_last_error=True)
+    parse = api.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    parse.argtypes = [wintypes.LPCWSTR, dword, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(dword)]
+    parse.restype = boolean
+    check = api.AccessCheck
+    check.argtypes = [ctypes.c_void_p, wintypes.HANDLE, dword, ctypes.POINTER(dword), ctypes.c_void_p,
+                      ctypes.POINTER(dword), ctypes.POINTER(dword), ctypes.POINTER(boolean)]
+    check.restype = boolean
+    # AccessCheck requires an impersonation token and the file access mapping
+    # already expanded. The token is queried without impersonating the caller.
+    with ExitStack() as handles:
+        descriptor = ctypes.c_void_p()
+        if not parse(sddl, 1, ctypes.byref(descriptor), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        handles.callback(_free, descriptor)
+        primary = security.OpenProcessToken(win32api.GetCurrentProcess(), access.TOKEN_QUERY | access.TOKEN_DUPLICATE)
+        handles.callback(primary.Close)
+        token = security.DuplicateTokenEx(primary, security.SecurityIdentification, access.TOKEN_QUERY,
+                                          security.TokenImpersonation, None)
+        handles.callback(token.Close)
+        privileges = ctypes.create_string_buffer(1024)
+        length, granted, allowed = dword(len(privileges)), dword(), boolean()
+        if not check(descriptor, int(token), access.FILE_EXECUTE, mapping, privileges, ctypes.byref(length),
+                     ctypes.byref(granted), ctypes.byref(allowed)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return bool(allowed.value and granted.value & access.FILE_EXECUTE)
 
 
 def _same_arguments(actual, expected):
@@ -136,9 +176,8 @@ class TaskSchedulerWorker:
         try:
             if not hasattr(self, "folder"):
                 self._connect()
-            self._task()
-            return True
-        except (ValueError, pywintypes.com_error):
+            return _can_run(self._task().GetSecurityDescriptor(7))  # Owner, group and DACL.
+        except (OSError, ValueError, pywintypes.error, pywintypes.com_error):
             return False
 
     def _command(self, task):
@@ -243,6 +282,7 @@ class TaskSchedulerWorker:
 
     def drain(self, timeout=30):
         self._verify_processes(self.original)
+        require(self.authorize(), "The caller cannot start the selected Windows task.")
         with storage._open(self.root / "worker.stop", create=True, private=True, write=True) as marker:
             os.fsync(marker.fileno())
         storage._sync_directory(self.root)
@@ -265,6 +305,7 @@ class TaskSchedulerWorker:
         task = self._task()
         require(task.State == READY and task.GetInstances(0).Count == 0 and not self._lock_held(),
                 "A Windows task instance or worker lock is still active.")
+        require(_can_run(task.GetSecurityDescriptor(7)), "The caller cannot start the selected Windows task.")
         request = task.Run(None)
         guid = str(UUID(request.InstanceGuid))
         require(guid != self.original["invocation"], "Task Scheduler reused the original invocation.")

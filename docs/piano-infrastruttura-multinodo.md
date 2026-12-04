@@ -78,9 +78,11 @@ ha verificato passaggio al candidato e ripristino su unità systemd isolate
 in Ubuntu e su task isolati nel Lenovo. In entrambi i casi il database
 mantiene la propria identità e il nuovo worker riapre l’ammissione.
 
-Il precontrollo del Lenovo ha rilevato che il token corrente non può
-ricreare i descrittori di sicurezza di cinque helper già installati
-(errore Windows 1307). L’unità di Kali usa un percorso di rilascio
+Il precontrollo del Lenovo ha rilevato cinque helper di proprietà del
+gruppo Administrators. Il token corrente può leggerli, ma Windows gli
+nega la ricreazione dei descrittori esistenti (errore 1307) e l’avvio
+su richiesta del task di produzione.
+L’unità di Kali usa un percorso di rilascio
 versionato. Prima della distribuzione reale va prevista la sostituzione
 del riferimento a quella versione e va risolto il blocco dei descrittori
 sul Lenovo. Il task Windows verificato richiede ancora una sessione

@@ -38,14 +38,14 @@ def plan(source, pin, catalog, manager, *, probe=False):
     manifest = release_manifest(source, pin)
     observed = core_upgrade._binding(catalog)
     with manager:
-        authorized = manager.authorize()
+        can_start = manager.authorize()
         protection = core_publication.probe_protection(manager.root, manifest) if probe else None
-        if protection is not None:
-            authorized = authorized and not protection["blocked"]
+        installed = manager.uses_installed_helpers()
+        authorized = can_start and installed and (protection is None or not protection["blocked"])
         return {**observed, "source_commit": manifest["source_commit"], "artifact_sha256": pin,
                 "unit": manager.unit, "scope": manager.scope, "generation": manager.generation,
                 "entrypoint": manager.original["argv"][-2],
-                "uses_installed_helpers": manager.uses_installed_helpers(),
+                "uses_installed_helpers": installed, "manager_start_authorized": can_start,
                 "activation_authorized": authorized, "activated": False, "helper_protection": protection}
 
 
@@ -66,6 +66,7 @@ def activate(source, pin, catalog, directory, manager):
         publish_record(directory / "helper-protection.json", protection)
         require(not protection["blocked"],
                 "The worker was left running because its helper protection could not be preserved. See helper-protection.json.")
+        require(manager.authorize(), "The caller can no longer start the selected Core worker.")
         publish_record(directory / "activation-intent.json", {
             "operation_id": operation, "unit": manager.unit, "scope": manager.scope,
             "definition_sha256": manager.definition, "original_invocation": manager.original["invocation"],

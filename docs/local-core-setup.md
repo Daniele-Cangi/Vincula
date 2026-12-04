@@ -128,7 +128,8 @@ ripristino con unità utente transitorie e database isolati.
 Su Windows, `--scope task` usa il task interattivo esistente
 `Vincula Agent Worker`. Collega il worker alla singola istanza di
 Utilità di pianificazione, verifica l’identità dei processi e del lock,
-e attende il ritiro ordinato prima di pubblicare i file. Il ripristino
+e controlla il diritto di avviare il task prima del ritiro ordinato.
+Il ripristino
 richiede che l’istanza del candidato sia stata osservata e sia terminata
 con un errore.
 

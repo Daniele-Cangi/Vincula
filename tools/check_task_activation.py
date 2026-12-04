@@ -110,6 +110,9 @@ def main():
     scheduler = win32com.client.Dispatch("Schedule.Service")
     scheduler.Connect()
     folder = scheduler.GetFolder("\\")
+    owner = storage._windows_account()[1]
+    denied = f"O:{owner}G:{owner}D:P(D;;0x20;;;{owner})(A;;FA;;;{owner})"
+    assert not core_task_scheduler._can_run(denied)
     reports = []
     for fail in (False, True):
         with TemporaryDirectory(prefix="vincula-task-qa-") as directory:
