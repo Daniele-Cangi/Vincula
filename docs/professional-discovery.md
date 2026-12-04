@@ -133,6 +133,24 @@ prova. Il ricevente ha restituito `offer_submitted` con
 nodo come attivo. L’avvio della presenza dopo un riavvio e la prova
 sulle installazioni fisiche restano da verificare.
 
+### Collaudo da due origini
+
+Il 4 dicembre 2026 la prova Ubuntu in loopback ha usato Core `b93fb25`,
+Discovery 0.13.0 e OpenSSH. Due controller avevano cataloghi, UUID,
+profili Discovery e chiavi SSH distinti. Entrambe le sessioni MCP erano
+già aperte. Dopo la propria associazione, ciascuna ha visto lo stesso
+quarto nodo con lo stesso UUID Core, database e generazione del worker.
+La seconda origine ha letto il log e il codice di uscita 7 del lavoro
+avviato dalla prima.
+
+La revoca della prima associazione ha rimosso la sua chiave dal
+ricevente. La seconda origine ha eseguito un nuovo lavoro Full con
+codice di uscita 7 e l’accesso SSH preesistente è rimasto disponibile.
+La prova ha usato un profilo temporaneo con avvio della presenza
+persistente disabilitato. Ogni ticket ha avuto la propria conferma del
+proprietario. La pubblicazione automatica a un gruppo di origini già
+autorizzate e il collaudo sui PC fisici restano da completare.
+
 ### Verifica del desktop
 
 Dopo l’associazione, seleziona il computer nel catalogo e apri
