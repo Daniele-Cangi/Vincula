@@ -74,12 +74,15 @@ def main(argv=None):
     parser.add_argument('--python', type=Path)
     parser.add_argument('--worker-path')
     parser.add_argument('--discovery-node-id')
+    parser.add_argument('--link-openssh', action='store_true')
     args = parser.parse_args(argv)
     if args.action in ('prepare', 'prepare-sdk') and os.geteuid() == 0:
         parser.error('Run preparation as the selected owner, without sudo.')
     if args.action == 'install' and (not args.owner or args.python is not None
             or args.worker_path is not None or args.discovery_node_id is not None):
         parser.error('Install requires --owner and --profile; prepare options cannot change the original intent.')
+    if args.link_openssh and args.action != 'install':
+        parser.error('OpenSSH configuration is part of the administrative installation.')
     if args.action == 'prepare' and args.owner is not None:
         parser.error('Prepare uses the current worker owner; omit --owner.')
     if args.action in ('prepare', 'install') and (args.profile is None or args.catalog is not None):
@@ -110,6 +113,8 @@ def main(argv=None):
                     forwarded += ['--' + name.replace('_', '-'), str(value)]
         else:
             forwarded += ['--owner', args.owner]
+            if args.link_openssh:
+                forwarded.append('--link-openssh')
         return linux_install.main(forwarded)
     except (OSError, ValueError, KeyError, TypeError, ImportError):
         print(json.dumps({'ok': False, 'ready': False, 'error': 'package-validation-or-runtime-unavailable'}),

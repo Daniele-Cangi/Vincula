@@ -83,6 +83,21 @@ La fase amministrativa resta esplicita, con lo stesso profilo:
 sudo /usr/bin/vincula-core install --owner nomeutente --profile full
 ```
 
+Per predisporre un ricevente Professional, l’installer può collegare
+anche il file OpenSSH gestito all’account del worker durante la stessa
+operazione amministrativa.
+
+```bash
+sudo /usr/bin/vincula-core install --owner nomeutente --profile full --link-openssh
+```
+
+Il controllo preliminare usa il parser del server OpenSSH e conserva i
+file di autorizzazione esistenti. Dopo aver verificato il worker,
+l’installer pubblica l’estensione del solo account e conserva il backup
+della configurazione precedente. La nuova configurazione viene letta al
+successivo avvio o ricaricamento del listener. L’associazione verifica poi
+la connessione reale. [Regole `Match` di OpenSSH](https://man.openbsd.org/sshd_config#Match)
+
 Il wrapper non esegue `sudo` o `pkexec` e non produce popup. Il pin incorporato
 deve coincidere con quello dell'intento originale del proprietario. Dopo un
 aggiornamento del pacchetto il pin può cambiare: questa composizione non è un
@@ -100,8 +115,9 @@ processo amministrativo. Il worker continua a operare con l'account scelto.
 
 Questo incremento chiude il requisito di packaging dell'entrypoint OS;
 preparazione del worker e installazione del servizio restano due fasi.
-Non configura SSH, firewall, chiavi o rotte; non interpreta una presenza
-Discovery come accesso Core. Il ruolo controller opzionale usa
+La fase `install` può collegare il file gestito OpenSSH all’account.
+L’associazione gestisce le chiavi e verifica le rotte. Il firewall resta
+di competenza dell’installazione di rete. Il ruolo controller opzionale usa
 `vincula-core prepare-sdk` e il comando stabile `vincula-core mcp-serve`: vedere
 [SDK del controller](controller-sdk.md). Il bootstrap autenticato dei trasporti
 resta un passo successivo.

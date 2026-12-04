@@ -30,6 +30,7 @@ else:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core_service
+import openssh_install
 import professional
 import transfer_storage as STORE
 
@@ -348,12 +349,14 @@ def prepare(release_directory, approved_sha256, profile, *, python=None, worker_
 def trusted_operator():
     # This check is an additional precondition, not a way to make running an
     # untrusted Python entrypoint as root safe. Packaging must protect it first.
-    for module in (sys.modules[__name__], core_service, professional, STORE, professional.local_process):
+    for module in (sys.modules[__name__], core_service, openssh_install, professional, STORE,
+                   professional.local_process):
         core_service.root_owned(Path(module.__file__).absolute())
     core_service.root_caches(Path(__file__).parent)
 
 
-def install(owner, approved_sha256, profile, *, _account=None, _service_factory=core_service.Installer):
+def install(owner, approved_sha256, profile, *, link_openssh=False, _account=None,
+            _service_factory=core_service.Installer, _openssh_factory=openssh_install.Installer):
     """Elevated phase for a trusted OS launcher; never imports owner release code."""
     core_service.linux_only()
     require(os.geteuid() == 0, 'Install requires one explicit local root authorization; no elevation is attempted.')
@@ -376,8 +379,20 @@ def install(owner, approved_sha256, profile, *, _account=None, _service_factory=
     prepared = observe_prepared(private_read(directory / PREPARED_NAME, account), root, catalog, release, request, account)
     settings = core_service.Settings(owner, release, service_pin, profile, 'enable', Path(request['python']),
                                      worker_path=core_service.valid_worker_path(request['worker_path']))
+    ssh = None
+    if link_openssh:
+        require(account.pw_uid != 0, 'OpenSSH enrollment requires a non-root worker owner.')
+        ssh = _openssh_factory(owner, root / 'core-authorized-keys')
+        ssh.plan()
     service = _service_factory(settings).install()
-    return result({**intent, 'service_manifest_sha256': service_pin}, prepared, release, service)
+    response = result({**intent, 'service_manifest_sha256': service_pin}, prepared, release, service)
+    if ssh is not None and response['ok'] and response['worker_ready']:
+        try:
+            response['ssh_configuration'] = ssh.install()
+        except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+            response.update(ok=False, state='ssh_configuration_incomplete',
+                            ssh_configuration={'configured': False, 'error': type(error).__name__})
+    return response
 
 
 def main(argv=None):
@@ -390,17 +405,20 @@ def main(argv=None):
     parser.add_argument('--python', type=Path)
     parser.add_argument('--worker-path')
     parser.add_argument('--discovery-node-id')
+    parser.add_argument('--link-openssh', action='store_true',
+                        help='Install the Core key file reference for the worker account.')
     args = parser.parse_args(argv)
     try:
         if args.action == 'prepare':
-            require(args.release_dir is not None and args.owner is None, 'Prepare requires a release and runs as the current owner.')
+            require(args.release_dir is not None and args.owner is None and not args.link_openssh,
+                    'Prepare requires a release and runs as the current owner.')
             response = prepare(args.release_dir, args.manifest_sha256, args.profile,
                                python=args.python, worker_path=args.worker_path, discovery_node_id=args.discovery_node_id)
         else:
             require(args.owner is not None and args.release_dir is None and args.python is None
                     and args.worker_path is None and args.discovery_node_id is None,
                     'Install selects only the prepared owner, profile and approved pin.')
-            response = install(args.owner, args.manifest_sha256, args.profile)
+            response = install(args.owner, args.manifest_sha256, args.profile, link_openssh=args.link_openssh)
     except (ValueError, KeyError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
         response = {'ok': False, 'ready': False, 'error': type(error).__name__,
                     'message': 'Local installation not confirmed; inspect the original owner intent and OS state.'}

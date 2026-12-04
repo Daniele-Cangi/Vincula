@@ -63,10 +63,11 @@ Exact repeats of a submitted offer are accepted within the session. The
 controller removes its private ticket when the operation finishes.
 
 The combined loopback qualification uses real HTTPS, Discovery and OpenSSH,
-a fresh receiver runtime and an MCP session opened before pairing. The
-listener in that fixture already points to Vincula's managed key file.
-Desktop presentation of the Core ticket and platform service installation
-are separate product steps. [Python TLS API](https://docs.python.org/3/library/ssl.html)
+a fresh receiver runtime and an MCP session opened before pairing. The Linux
+installer links Vincula's managed key file before the fixture starts the
+listener. The fixture verifies that an authorization from the original key
+file still works. Desktop presentation of the Core ticket remains a product
+step. [Python TLS API](https://docs.python.org/3/library/ssl.html)
 
 ## Linux receiver preparation
 
@@ -79,8 +80,9 @@ with the invitation and state UUID for the controller. Transfer that object
 through the authenticated enrollment handoff. The rest of the response is
 for the local installer.
 
-The Linux OpenSSH installation can include the managed file in its
-`AuthorizedKeysFile` list. Each entry uses `restrict` and fixes the command
+The Linux installer can link the managed file with `install --link-openssh`.
+It verifies the configuration and leaves listener lifecycle to the OS or
+operator. Each managed key uses `restrict` and fixes the command
 to the Core receiver with that runtime's state UUID. The owner can revoke a
 specific key and leave other controller entries in place. The managed file
 is separate from personal SSH authorization files. The foreground
@@ -119,8 +121,8 @@ other. An exact repeat of activation preserves the catalog revision.
 
 Before enabling automatic association with a Core-purpose SSH identity:
 
-- Expose the Core ticket in the add-node UI and wire receiver preparation
-  into the installer so OpenSSH loads the managed file automatically.
+- Expose the Core ticket in the add-node UI and qualify activation on
+  already-running platform listeners.
 - Recover a partially completed association after process restart and renew
   the endpoint without changing the paired node identity.
 - Wire Discovery revocation to selective receiver-key removal and update the

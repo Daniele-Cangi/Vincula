@@ -250,6 +250,13 @@ class CoreDebBoundaryTests(unittest.TestCase):
             self.assertEqual(namespace['main'](['install', '--profile', 'ask', '--owner', 'receiver']), 0)
         fake.main.assert_called_once_with(['install', '--profile', 'ask', '--manifest-sha256', 'a' * 64,
                                           '--owner', 'receiver'])
+        fake.main.reset_mock()
+        with patch.object(os, 'geteuid', return_value=0), patch.object(sys, 'path', list(sys.path)), \
+                patch.dict(sys.modules, {'linux_install': fake}):
+            self.assertEqual(namespace['main'](['install', '--profile', 'full', '--owner', 'receiver',
+                                                '--link-openssh']), 0)
+        fake.main.assert_called_once_with(['install', '--profile', 'full', '--manifest-sha256', 'a' * 64,
+                                          '--owner', 'receiver', '--link-openssh'])
 
     def test_sdk_wrapper_uses_package_pin_and_no_receiver_profile(self):
         namespace = self.wrapper()
@@ -269,7 +276,8 @@ class CoreDebBoundaryTests(unittest.TestCase):
         check = Mock(side_effect=AssertionError('No package imports before owner choice'))
         namespace['_verified_source'] = check
         for argv in (['prepare', '--profile', 'full'], ['install', '--profile', 'ask'],
-                     ['install', '--profile', 'full', '--owner', 'receiver', '--python', '/tmp/foreign']):
+                     ['install', '--profile', 'full', '--owner', 'receiver', '--python', '/tmp/foreign'],
+                     ['mcp-serve', '--link-openssh']):
             with self.subTest(argv=argv), patch.object(os, 'geteuid', return_value=0), redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as failure:
                     namespace['main'](argv)
