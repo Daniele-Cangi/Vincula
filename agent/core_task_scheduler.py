@@ -27,6 +27,7 @@ READY, RUNNING = 3, 4
 PASSWORD_LOGON, S4U_LOGON, INTERACTIVE_LOGON = 1, 2, 3
 LOGON_TYPES = {PASSWORD_LOGON: "password", S4U_LOGON: "s4u", INTERACTIVE_LOGON: "interactive"}
 ENUM_HIDDEN = 1
+TASK_NOT_RUNNING = 0x8004130B
 WAIT_OBJECT_0, WAIT_TIMEOUT = 0, 258
 
 
@@ -61,12 +62,21 @@ def task_instances(scheduler, task):
         return [running.Item(index) for index in range(1, running.Count + 1)]
     # GetInstances omits hidden tasks on Windows. Enumerate with the
     # explicit flag and retain only this task's full scheduler path.
+    import pywintypes
+
     running = scheduler.GetRunningTasks(ENUM_HIDDEN)
     owner_path = _norm(task.Path)
     matches = []
     for index in range(1, running.Count + 1):
         instance = running.Item(index)
-        if _norm(instance.Path) == owner_path:
+        try:
+            path = _norm(instance.Path)
+        except pywintypes.com_error as error:
+            code = error.excepinfo[5] if error.excepinfo else error.hresult
+            if code & 0xFFFFFFFF != TASK_NOT_RUNNING:
+                raise
+            continue
+        if path == owner_path:
             matches.append(instance)
     return matches
 

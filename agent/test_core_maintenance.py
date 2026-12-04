@@ -27,16 +27,33 @@ import transfer_storage as storage
 
 class WindowsTaskDefinitionTests(unittest.TestCase):
     def test_hidden_instances_are_filtered_by_full_scheduler_path(self):
+        class ComError(Exception):
+            def __init__(self, code):
+                self.hresult = -2147352567
+                self.excepinfo = (0, None, None, None, 0, code)
+
+        class ExpiredInstance:
+            code = -2147216629  # SCHED_E_TASK_NOT_RUNNING.
+
+            @property
+            def Path(self):
+                raise ComError(self.code)
+
         target = SimpleNamespace(Path=r"\Vincula\worker")
         other = SimpleNamespace(Path=r"\Other\worker")
-        instances = (other, target)
+        expired = ExpiredInstance()
+        instances = (expired, other, target)
         task = SimpleNamespace(Path=r"\vincula\Worker",
                                Definition=SimpleNamespace(Settings=SimpleNamespace(Hidden=True)))
         scheduler = SimpleNamespace(GetRunningTasks=lambda _flags:
                                    SimpleNamespace(Count=len(instances), Item=lambda index: instances[index - 1]))
-        with patch.object(scheduler, "GetRunningTasks", wraps=scheduler.GetRunningTasks) as running:
+        with patch.dict(sys.modules, {"pywintypes": SimpleNamespace(com_error=ComError)}), \
+                patch.object(scheduler, "GetRunningTasks", wraps=scheduler.GetRunningTasks) as running:
             self.assertEqual(core_task_scheduler.task_instances(scheduler, task), [target])
             running.assert_called_once_with(core_task_scheduler.ENUM_HIDDEN)
+            expired.code = -2147024891  # E_ACCESSDENIED.
+            with self.assertRaises(ComError):
+                core_task_scheduler.task_instances(scheduler, task)
 
     def test_owner_logons_preserve_least_privilege_and_task_limits(self):
         manager = core_task_scheduler.TaskSchedulerWorker(Path("fixture"))
