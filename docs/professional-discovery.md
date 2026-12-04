@@ -63,6 +63,16 @@ e lo stato della presenza. Se il gestore dei servizi rifiuta l’avvio,
 il ricevente conferma comunque l’offerta già accettata e indica la
 presenza come indisponibile.
 
+Lo stesso ricevente può associarsi a più controller. Per un ticket
+ricevuto dall’azione **Associa questo PC**, Core crea un profilo Discovery
+privato per l’UUID del controller. Ogni associazione confermata dal
+proprietario aggiunge la chiave pubblica di quella origine allo stesso
+worker e rende disponibile lo stesso UUID Core nel catalogo dell’origine.
+I due controller possono revocare le rispettive associazioni in modo
+indipendente. Un percorso indicato esplicitamente con `--discovery-state`
+e un’identità Discovery fissata nell’intento di installazione continuano
+a usare il profilo selezionato.
+
 Per un nuovo profilo Windows, Core assegna i permessi al SID dell’account.
 Il launcher può quindi usare i dati dell’associazione anche quando
 l’installazione avviene con un token elevato e l’attività gira con

@@ -259,7 +259,7 @@ def require_installed_worker(installed):
     return info
 
 
-def join(args, catalog, endpoints, host_key):
+def join(args, catalog, endpoints, host_key, *, use_controller_profile=False):
     """Apply the local owner's Core invitation and offer the prepared receiver."""
     from ipaddress import ip_address
     import professional
@@ -276,6 +276,11 @@ def join(args, catalog, endpoints, host_key):
     ticket = handoff.validate_ticket(handoff.decode(sys.stdin.buffer.read(handoff.MAX_BODY + 1)))
     discovery_python = Path(args.discovery_python).absolute()
     state = Path(args.discovery_state).resolve()
+    if installed and use_controller_profile and installed.discovery_node_id is None:
+        # Discovery binds each state directory to a single controller.
+        # Only the Discovery profile changes; both keys name this Core state.
+        profiles = transfer_storage._directory(state / "core-receiver-profiles", create=True, private=True)
+        state = transfer_storage._directory(profiles / ticket["controller_id"], create=True, private=True)
     loopback = ip_address(ticket["host"]).is_loopback
     if endpoints is None:
         with handoff.pinned_connection(ticket) as connection:
@@ -358,6 +363,7 @@ def main(argv=None):
     parser.add_argument("--installed", action="store_true", help="Reuse an already installed Full Core worker.")
     parser.add_argument("--ssh-port", type=int, help="Override the default port for the installed listener.")
     args = parser.parse_args(argv)
+    use_controller_profile = args.installed and args.discovery_state is None
     try:
         owner_only()
         require(not args.installed or (args.action == "join" and (jobs.WINDOWS or not args.catalog)
@@ -394,7 +400,7 @@ def main(argv=None):
             require(args.host_key and args.discovery_python and args.discovery_state and (args.release_dir or args.installed)
                     and not any((args.controller, args.public_key, args.profile, args.state_id)),
                     "Join reads the owner-approved Core ticket through stdin and uses the installed listener.")
-            return join(args, catalog, endpoints, host_key)
+            return join(args, catalog, endpoints, host_key, use_controller_profile=use_controller_profile)
         require(args.controller and args.public_key and not any((args.discovery_python, args.discovery_state,
                                                                   args.release_dir)),
                 "Select the original controller and its public key for local authorization.")

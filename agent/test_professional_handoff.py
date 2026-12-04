@@ -201,11 +201,12 @@ class CoreHandoffTests(unittest.TestCase):
             self.discovery.state = "associated"
             args = SimpleNamespace(installed=True, discovery_python=root / "python", discovery_state=root / "d9")
             installed = SimpleNamespace(catalog=root / "catalog", release=root, pin="a" * 64,
-                                        state_id=self.receiver["state_id"], discovery_node_id=self.discovery.node)
+                                        state_id=self.receiver["state_id"], discovery_node_id=None)
+            profile = args.discovery_state / "core-receiver-profiles" / ticket["controller_id"]
 
             def presence(python, state, *, loopback):
                 self.assertEqual(python, args.discovery_python)
-                self.assertEqual(state, args.discovery_state)
+                self.assertEqual(state, profile)
                 self.assertTrue(loopback)
                 self.assertEqual(exchange.receiver, {"node_id": self.discovery.node, **self.receiver})
                 return "unavailable"
@@ -219,9 +220,12 @@ class CoreHandoffTests(unittest.TestCase):
             stack.enter_context(patch.object(receiver.node_enrollment, "create_invitation",
                                              return_value=self.receiver["invitation"]))
             stack.enter_context(patch.object(receiver.subprocess, "run", return_value=SimpleNamespace(returncode=0)))
-            stack.enter_context(patch.object(handoff, "join_discovery", return_value=self.discovery.node))
+            enroll = stack.enter_context(patch.object(handoff, "join_discovery", return_value=self.discovery.node))
             stack.enter_context(patch.object(handoff, "start_presence", side_effect=presence))
-            self.assertEqual(receiver.join(args, None, self.receiver["invitation"]["endpoints"], self.public), 0)
+            self.assertEqual(receiver.join(args, None, self.receiver["invitation"]["endpoints"], self.public,
+                                           use_controller_profile=True), 0)
+            enroll.assert_called_once_with(ticket, args.discovery_python, profile, loopback=True)
+            self.assertTrue(profile.is_dir())
             self.assertEqual(json.loads(output.getvalue())["discovery_presence"], "unavailable")
 
 
