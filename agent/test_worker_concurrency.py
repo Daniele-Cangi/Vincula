@@ -111,7 +111,7 @@ class WorkerConcurrencyTests(unittest.TestCase):
             value = dict(jobs.resource_policy.DEFAULT_POLICY, **overrides)
             jobs.resource_policy.set_policy(db, value)
 
-    def start_worker(self, slow_marker=None, slow_gate=None):
+    def start_worker(self, slow_marker=None, slow_gate=None, observation_gate=None):
         code = ("import runpy,time\nfrom pathlib import Path\nfrom contextlib import contextmanager\n"
                 "m=runpy.run_path(" + repr(str(self.root / "jobs.py")) + ",run_name='owned_worker_fixture')\n"
                 "g=m['work'].__globals__\n")
@@ -155,6 +155,17 @@ class WorkerConcurrencyTests(unittest.TestCase):
                      "  Path(" + repr(str(slow_marker)) + ").touch()\n"
                      "  while not Path(" + repr(str(slow_gate)) + ").exists():time.sleep(.025)\n"
                      " with original(argv,*a,**kw) as p:yield p\ng['program_process']=slow\n")
+        if observation_gate is not None:
+            self.launch_gates.append(observation_gate)
+            code += (
+                "observation_gate=Path(" + repr(str(observation_gate)) + ")\n"
+                "original_observe=g['worker_resources'].observe\n"
+                "def blocked_observation():\n"
+                " observation_gate.with_suffix('.entered').touch()\n"
+                " while not observation_gate.exists():time.sleep(.025)\n"
+                " return original_observe()\n"
+                "g['worker_resources'].observe=blocked_observation\n"
+            )
         code += "m['work']()\n"
         stream = (self.home / ("worker-" + uuid4().hex + ".log")).open("wb")
         self.streams.append(stream)
@@ -311,6 +322,30 @@ class WorkerConcurrencyTests(unittest.TestCase):
                 release.touch()
                 gate_a.touch()
         self.wait(lambda: jobs.rpc("read", first)["state"] == "completed")
+
+    def test_slow_resource_sample_does_not_block_worker_heartbeat_or_jobs(self):
+        key, marker, job_gate = self.registered("while_sampling")
+        observation_gate = self.home / "observe.release"
+        self.start_worker(observation_gate=observation_gate)
+        try:
+            self.wait(observation_gate.with_suffix(".entered").exists)
+
+            def worker_status():
+                with jobs.transaction(read_only=True) as db:
+                    return jobs.resource_policy.worker_status(db)
+
+            before = worker_status()
+            self.assertIsNone(before["observation"])
+            self.wait(marker.exists)
+            job_gate.touch()
+            self.wait(lambda: jobs.rpc("read", key)["state"] == "completed")
+            current = worker_status()
+            self.assertGreater(current["heartbeat_at"], before["heartbeat_at"])
+            self.assertTrue(current["fresh"])
+            self.assertIsNone(current["observation"])
+        finally:
+            observation_gate.touch()
+        self.wait(self.worker_ready)
 
     def test_crash_two_guardians_reconciles_only_scoped_receipts_and_never_relaunches(self):
         self.policy(max_jobs=2, legacy_defaults=ZERO)

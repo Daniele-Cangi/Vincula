@@ -59,16 +59,18 @@ class ProcessMCPTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect((self.root / "jobs.sqlite3").as_uri() + "?mode=rw", uri=True)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
         self.node = "windows" if jobs.WINDOWS else "ubuntu"
-        self.worker = subprocess.Popen([sys.executable, str(self.source), "worker"], env=self.env,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.worker_log = self.home / "worker.log"
+        with self.worker_log.open("wb") as stream:
+            self.worker = subprocess.Popen([sys.executable, str(self.source), "worker"], env=self.env,
+                                           stdout=stream, stderr=stream)
         self.addCleanup(self.stop_worker)
         deadline = time.monotonic() + 8
         while True:
             with closing(sqlite3.connect(self.root / "jobs.sqlite3")) as db:
                 if db.execute("SELECT 1 FROM worker_environment").fetchone():
                     break
-            if time.monotonic() > deadline:
-                self.fail("The private worker did not start.")
+            if self.worker.poll() is not None or time.monotonic() > deadline:
+                self.fail(f"The private worker did not start. {self.worker_diagnostics()}")
             time.sleep(0.025)
 
     def cli(self, *args):
@@ -81,6 +83,15 @@ class ProcessMCPTests(unittest.IsolatedAsyncioTestCase):
         if self.worker.poll() is None:
             self.worker.terminate()
             self.worker.wait(timeout=10)
+
+    def worker_diagnostics(self):
+        try:
+            with self.worker_log.open("rb") as stream:
+                stream.seek(max(0, os.fstat(stream.fileno()).st_size - 4096))
+                stderr = stream.read(4096).decode("utf-8", "replace")
+        except OSError as error:
+            stderr = repr(error)
+        return {"worker_exit_code": self.worker.poll(), "worker_log": stderr}
 
     async def call(self, client, tool, **values):
         reply = await client.call_tool(tool, dict(node_id=self.node, **values))
@@ -172,7 +183,8 @@ sys.exit(23)
         payload = base64.b64encode(b"vincula interactive\r").decode("ascii")
         async with Client(params, read_timeout_seconds=20) as client:
             support = await self.call(client, "get_terminal_support")
-            self.assertTrue(support["interactive"])
+            if not support["interactive"]:
+                self.fail(str({"terminal": support, **self.worker_diagnostics()}))
             request = {"job_id": key, "argv": [sys.executable, "-c", program], "rows": 21, "columns": 90,
                        "expected_state_id": support["destination_state_id"]}
             pending = await self.call(client, "open_terminal", **request)
@@ -220,6 +232,8 @@ time.sleep(90)
 """
         async with Client(params, read_timeout_seconds=20) as client:
             support = await self.call(client, "get_terminal_support")
+            if not support["interactive"]:
+                self.fail(str({"terminal": support, **self.worker_diagnostics()}))
             key = str(uuid4())
             launched = await self.call(client, "open_terminal", job_id=key, argv=[sys.executable, "-c", program],
                                        rows=24, columns=80, expected_state_id=support["destination_state_id"])

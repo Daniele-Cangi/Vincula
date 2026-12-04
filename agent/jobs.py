@@ -2132,12 +2132,14 @@ def work():
         # Threads persist for the entire owner lifetime. Linux PDEATHSIG follows
         # the spawning thread, so do not retire it before its guardian's cleanup.
         pool = ThreadPoolExecutor(max_workers=resource_policy.MAX_JOBS, thread_name_prefix="vincula-job")
+        sampler = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vincula-resources")
         io_pool = None
         try:
             if not WINDOWS:
                 io_pool = copy_io_worker.Runtime(LOCAL_RUNTIME, ownership.fileno(), generation,
                                                  copy_controller.helper_digest(LOCAL_RUNTIME))
             active, next_observation, latest_observation, scan = {}, 0.0, None, {}
+            pending_observation = None
             while active or not shutdown.exists():
                 for job_id, future in list(active.items()):
                     if future.done():
@@ -2145,9 +2147,13 @@ def work():
                             future.result()
                         del active[job_id]
                 reconcile_cleanup(set(active))
-                if time.monotonic() >= next_observation:
-                    latest_observation = worker_resources.observe()  # Bounded OS I/O, outside SQLite.
+                if pending_observation is not None and pending_observation.done():
+                    latest_observation = pending_observation.result()
+                    pending_observation = None
                     next_observation = time.monotonic() + 1.0
+                if pending_observation is None and not shutdown.exists() and time.monotonic() >= next_observation:
+                    # Sampling can block on OS I/O. Only publish completed, timestamped samples.
+                    pending_observation = sampler.submit(worker_resources.observe)
                 with transaction() as db:
                     resource_policy.heartbeat(db, generation, observation=latest_observation)
                     transfer_state.worker_seen(db, generation)
@@ -2174,6 +2180,7 @@ def work():
                 # Drain the original CPU executor even if I/O custody remains
                 # unknown. Neither executor's failure may skip the other's join.
                 pool.shutdown(wait=True)
+                sampler.shutdown(wait=True)
                 reconcile_cleanup(set())
                 if io_pool is None or io_pool.closed:
                     with transaction() as db:
