@@ -82,11 +82,16 @@ Il precontrollo del Lenovo ha rilevato cinque helper di proprietà del
 gruppo Administrators. Il token corrente può leggerli, ma Windows gli
 nega la ricreazione dei descrittori esistenti (errore 1307) e l’avvio
 su richiesta del task di produzione.
-L’unità di Kali usa un percorso di rilascio
-versionato. Prima della distribuzione reale va prevista la sostituzione
-del riferimento a quella versione e va risolto il blocco dei descrittori
-sul Lenovo. Il task Windows verificato richiede ancora una sessione
-interattiva. L’avvio headless su Windows rimane un collaudo distinto.
+Il task Windows verificato richiede ancora una sessione interattiva.
+
+Su Kali, il rilascio `437f828` ha superato sei casi nativi in unità utente
+isolate. La suite ha verificato il passaggio a un rilascio versionato,
+il ripristino sia del riferimento iniziale sia di un rilascio già
+selezionato, e la validazione della sintassi dell’override systemd.
+Il precontrollo del servizio di sistema ha preparato il candidato e
+l’anteprima del suo `ExecStart`, senza intervenire sul worker attivo.
+Sul servizio reale restano da collegare il selettore e autorizzare l’avvio
+su richiesta. [Procedura e collaudo riproducibile](local-core-setup.md#collaudo-del-passaggio-fra-worker).
 
 ## Stato al 29 novembre 2026
 
