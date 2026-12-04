@@ -376,6 +376,7 @@ def dispatch(runtime, operation, protocol_version=2, request_id=None, payload=b"
             if result["job"] is not None:
                 result["job"]["cleanup_confirmed"] = bool(result["job"]["cleanup_confirmed"])
             result["correlated_commit"] = True
+            result["block_checkpoint_probe"] = True
             return result, b""
     if operation == "blocks" and set(fields) <= {"offset", "limit"} and not payload:
         with runtime.transaction() as db:

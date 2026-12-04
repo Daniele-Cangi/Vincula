@@ -70,13 +70,24 @@ original_call = Flow.call
 def hold_after_rpc(self, side, action, operation, **fields):
     home = Path(os.environ["VINCULA_QA_GATE"]).parent
     before_ack = home / "copy-unacknowledged-queue-hold"
+    before_send = None
+    first_block = operation == "block-write" and fields["index"] == 0
+    if first_block:
+        before_ack = home / "copy-unacknowledged-block-hold"
+        before_send = home / "copy-unsent-block-hold"
     rpc = self.client.rpc
-    if side == "destination" and action == "large-files" and operation == "queue" and before_ack.exists():
-        def park_reply(*args, **kwargs):
-            output = rpc(*args, **kwargs)
-            before_ack.with_suffix(".entered").touch()
-            while before_ack.exists():
+    if side == "destination" and action == "large-files" and (operation == "queue" or first_block) and (
+            before_ack.exists() or before_send is not None and before_send.exists()):
+        def park(gate):
+            gate.with_suffix(".entered").touch()
+            while gate.exists():
                 time.sleep(.025)
+        def park_reply(*args, **kwargs):
+            if before_send is not None and before_send.exists():
+                park(before_send)
+            output = rpc(*args, **kwargs)
+            if before_ack.exists():
+                park(before_ack)
             return output
         self.client.rpc = park_reply
     try:
@@ -405,7 +416,7 @@ class CopyNodeRuntimeTests(unittest.TestCase):
         (self.roots["authority"] / "worker.stop").touch()
         self.assertEqual(original.wait(timeout=15), 0)
         self.workers.remove(("authority", original))
-        if stage in {"block", "queue", "cleanup", "unacknowledged-queue"}:
+        if stage in {"block", "queue", "cleanup", "unacknowledged-queue", "unacknowledged-block", "unsent-block"}:
             with (self.roots["authority"] / "copy_flow.py").open("a", encoding="utf-8") as helper:
                 helper.write(COPY_ACK_BARRIERS)
         authority = self.start_worker("authority", barriers=True)
@@ -569,6 +580,40 @@ class CopyNodeRuntimeTests(unittest.TestCase):
         with closing(sqlite3.connect(self.roots["destination"] / "jobs.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT job_id FROM large_file_jobs WHERE kind='commit'").fetchall(), [(job_id,)])
 
+    def recover_unsettled_block(self, stage, *, present):
+        authority, gate, copying, _ = self.start_small_copy_with_authority_barrier(stage)
+        state = jobs.copy_io_state
+        with jobs.transaction() as db:
+            original = state.calls(db, copying)
+            tail = original[-1]
+            self.assertEqual(tail["phase"], "possibly_sent")
+            self.assertEqual(tail["descriptor"]["request"]["operation"], "block-write")
+            self.assertFalse(tail["results"])
+        target = self.rpc("destination", "status", request_id=self.endpoints["destination"]["id"],
+                          expected_state_id=self.states["destination"])
+        self.assertEqual(target["verified_blocks"], int(present))
+        self.restart_crashed_authority(authority, gate)
+        self.assertEqual(self.wait(lambda: self.finished(copying))["outcome"], "completed")
+        target_file = self.homes["destination"] / "data/received.bin"
+        self.assertEqual(sha256(target_file.read_bytes()).hexdigest(), self.digest)
+        with jobs.transaction() as db:
+            final = state.calls(db, copying)
+            self.assertEqual(final[:len(original) - 1], original[:-1])
+            self.assertEqual(final[len(original) - 1]["handle"], tail["handle"])
+            proof, = final[len(original) - 1]["results"]
+            self.assertEqual(proof["result"], {"kind": "block_observed",
+                "result": {"block": tail["descriptor"]["body"]["block"], "valid": present}})
+            requests = [item["descriptor"]["request"] for item in final]
+            self.assertEqual([request["index"] for request in requests if request["operation"] == "block-write"],
+                             [0, 1] if present else [0, 0, 1])
+            self.assertEqual(sum(request["operation"] == "queue" for request in requests), 1)
+
+    def test_worker_crash_verifies_a_written_block_without_resending_it(self):
+        self.recover_unsettled_block("unacknowledged-block", present=True)
+
+    def test_worker_crash_verifies_a_missing_block_before_sending_it(self):
+        self.recover_unsettled_block("unsent-block", present=False)
+
     def cleanup(self):
         try:
             (self.home / "copy-hold").unlink(missing_ok=True)
@@ -578,6 +623,8 @@ class CopyNodeRuntimeTests(unittest.TestCase):
             (self.home / "copy-queue-hold").unlink(missing_ok=True)
             (self.home / "copy-cleanup-hold").unlink(missing_ok=True)
             (self.home / "copy-unacknowledged-queue-hold").unlink(missing_ok=True)
+            (self.home / "copy-unacknowledged-block-hold").unlink(missing_ok=True)
+            (self.home / "copy-unsent-block-hold").unlink(missing_ok=True)
             for root in self.roots.values():
                 if root.exists():
                     (root / "worker.stop").touch()

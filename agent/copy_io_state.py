@@ -61,6 +61,7 @@ class CopyCheckpoint:
     commit_job_id: str | None = None
     cleaned: dict = field(default_factory=dict)
     pending_commit: dict | None = None
+    pending_block: dict | None = None
 
     def seal(self):
         data = {"sequence": self.sequence, "calls_sha256": self.calls_sha256}
@@ -68,6 +69,8 @@ class CopyCheckpoint:
             data["commit_job_id"] = self.commit_job_id
         if self.pending_commit is not None:
             data["pending_commit"] = True
+        if self.pending_block is not None:
+            data["pending_block"] = True
         return data
 
 
@@ -394,7 +397,7 @@ def _retired_reservation(row, generation, raw, pin):
         snapshot = document["checkpoint"]
         keys = {"sequence", "calls_sha256"}
         if isinstance(snapshot, dict):
-            keys.update(set(snapshot) & {"commit_job_id", "pending_commit"})
+            keys.update(set(snapshot) & {"commit_job_id", "pending_commit", "pending_block"})
         _fields(snapshot, keys)
         _integer(snapshot["sequence"])
         _sha(snapshot["calls_sha256"])
@@ -402,6 +405,8 @@ def _retired_reservation(row, generation, raw, pin):
             _uuid(snapshot["commit_job_id"])
         if "pending_commit" in snapshot and (snapshot["pending_commit"] is not True or "commit_job_id" not in snapshot):
             raise ValueError("An uncertain commit checkpoint requires its derived identity.")
+        if "pending_block" in snapshot and (snapshot["pending_block"] is not True or "commit_job_id" in snapshot):
+            raise ValueError("An uncertain block checkpoint must precede the commit.")
         expected = dict(claim, kind="copy-io-cleanup", protocol_version=1,
                         intent_sha256=ticket["intent_sha256"], proof="guardian-tree-quiescent")
         if canonical(document["cleanup"]) != canonical(expected):
@@ -832,6 +837,26 @@ def guard_pending_commit(db, ticket, handle):
     return descriptor
 
 
+def guard_pending_block(db, ticket, handle):
+    row = guard_run(db, ticket)
+    descriptor, phase = _call(db, handle)
+    request = descriptor["request"]
+    if (handle["run_id"] != row["run_id"] or phase != "possibly_sent"
+            or (request["action"], request["operation"]) != ("large-files", "block-write")):
+        raise ValueError("Verify only the original unsettled block write.")
+    return _descriptor(db, row, handle["sequence"], descriptor)
+
+
+def observed_block_present(descriptor, observation):
+    request = descriptor["request"]
+    _fields(observation, {"block", "valid"})
+    if ((request["action"], request["operation"]) != ("large-files", "block-write")
+            or type(observation["valid"]) is not bool
+            or canonical(observation["block"]) != canonical(descriptor["body"]["block"])):
+        raise ValueError("Block verification must describe the exact unsettled write.")
+    return observation["valid"]
+
+
 def observed_commit_job(run_id, descriptor, observation):
     request = descriptor["request"]
     expected = commit_request_job(run_id, request)
@@ -849,7 +874,17 @@ def record_commit_observation(db, ticket, handle, observation):
     header = files._header(observation.get("header"))
     if not learned or tuple(learned) != (canonical(header), digest(header)):
         raise ValueError("The observed commit does not match the originally prepared content.")
-    value = _json({"kind": "commit_observed", "result": observation})
+    _record_recovery_observation(db, handle, "commit_observed", observation)
+
+
+def record_block_observation(db, ticket, handle, observation):
+    descriptor = guard_pending_block(db, ticket, handle)
+    observed_block_present(descriptor, observation)
+    _record_recovery_observation(db, handle, "block_observed", observation)
+
+
+def _record_recovery_observation(db, handle, kind, observation):
+    value = _json({"kind": kind, "result": observation})
     db.execute("INSERT INTO copy_io_results VALUES(?,?,?,?,?,?)",
                (handle["run_id"], handle["sequence"], 1, canonical(value), digest(value), _clock(None)))
     db.execute("UPDATE copy_io_calls SET phase='recorded' WHERE run_id=? AND sequence=?",
@@ -932,13 +967,18 @@ def _copy_checkpoint(db, row):
             action, operation = request["action"], request["operation"]
             side = sides.get(descriptor["peer_node_id"])
             correlated = commit_request_job(row["run_id"], request)
-            pending = item["phase"] == "possibly_sent" and not results and correlated is not None
+            unsettled = item["phase"] == "possibly_sent" and not results
+            pending_commit = unsettled and correlated is not None
+            pending_block = (unsettled and (action, operation) == ("large-files", "block-write")
+                             and destination_status is not None and destination_status.get("block_checkpoint_probe") is True)
             result = results[0]["result"] if len(results) == 1 else {}
             kind = result.get("kind")
-            acknowledged = item["phase"] == "recorded" and (kind == "ack" or (
-                kind == "commit_observed" and correlated is not None))
+            acknowledged = item["phase"] == "recorded" and (kind == "ack"
+                or kind == "commit_observed" and correlated is not None
+                or kind == "block_observed" and (action, operation) == ("large-files", "block-write"))
             if (item["handle"]["sequence"] != checkpoint.sequence + 1
-                    or not (acknowledged or pending) or checkpoint.pending_commit is not None
+                    or not (acknowledged or pending_commit or pending_block)
+                    or checkpoint.pending_commit is not None or checkpoint.pending_block is not None
                     or side is None or descriptor["peer_state_id"] != endpoints[side]["state_id"]
                     or not (action == "copy-binding" and operation == "status"
                             or action == "large-files" and operation in allowed)):
@@ -966,11 +1006,11 @@ def _copy_checkpoint(db, row):
                 if (queued or side != "destination" or destination_status is None or "job" not in destination_status
                         or destination_status["job"] is not None
                         or descriptor["queue"] != {"kind": "commit", "previous_job_id": None}
-                        or not pending and (not isinstance(actual, dict)
+                        or not pending_commit and (not isinstance(actual, dict)
                             or actual.get("id") != endpoints[side]["endpoint_id"] or actual.get("epoch") != request["epoch"])):
                     raise ValueError("Recovery requires one original, acknowledged destination commit.")
                 queued = True
-                if pending:
+                if pending_commit:
                     checkpoint.commit_job_id = correlated
                     checkpoint.pending_commit = item["handle"]
                 elif kind == "commit_observed":
@@ -1000,10 +1040,17 @@ def _copy_checkpoint(db, row):
                         raise ValueError("The checkpoint has an invalid or repeated block verification.")
                     checkpoint.checked[index] = (block, actual["valid"])
                 else:
-                    if (index in checkpoint.written or checkpoint.checked.get(index) != (block, False)
-                            or actual != {"block": block}):
-                        raise ValueError("The checkpoint lacks the unique original block write acknowledgment.")
-                    checkpoint.written[index] = block
+                    if index in checkpoint.written or checkpoint.checked.get(index) != (block, False):
+                        raise ValueError("The checkpoint cannot write a different or already confirmed block.")
+                    if pending_block:
+                        checkpoint.pending_block = item["handle"]
+                    elif kind == "block_observed":
+                        if observed_block_present(descriptor, actual):
+                            checkpoint.written[index] = block
+                    elif actual == {"block": block}:
+                        checkpoint.written[index] = block
+                    else:
+                        raise ValueError("The checkpoint lacks the original block acknowledgment.")
             checkpoint.sequence += 1
             hasher.update((canonical(item) + "\n").encode("ascii"))
     if queued and checkpoint.commit_job_id is None:

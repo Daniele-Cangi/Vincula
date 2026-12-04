@@ -200,7 +200,7 @@ def _authenticated_result(db, row, result):
             offset = call["handle"]["sequence"]
             record = call["results"][0]["result"] if len(call["results"]) == 1 else {}
             kind = record.get("kind")
-            if call["phase"] != "recorded" or kind not in {"ack", "commit_observed"}:
+            if call["phase"] != "recorded" or kind not in {"ack", "commit_observed", "block_observed"}:
                 raise ValueError("Only fully acknowledged original calls can complete a flow.")
             descriptor, actual = call["descriptor"], record["result"]
             side = next((side for side in state.SIDES if context[side]["node_id"] == descriptor["peer_node_id"]), None)
@@ -210,6 +210,8 @@ def _authenticated_result(db, row, result):
             action, operation = request["action"], request["operation"]
             if kind == "commit_observed" and (action, operation) != ("large-files", "queue"):
                 raise ValueError("A commit observation cannot replace another call acknowledgment.")
+            if kind == "block_observed" and (action, operation) != ("large-files", "block-write"):
+                raise ValueError("A block observation cannot replace another call acknowledgment.")
             if action == "copy-binding" and operation == "status":
                 latest_binding[side] = (offset, actual)
             elif action == "copy-binding" and operation == "bind":
@@ -242,7 +244,12 @@ def _authenticated_result(db, row, result):
                         raise ValueError("The original block checks differ from the flow progress.")
                     checked.add(index)
                 else:
-                    if actual != {"block": reference} or index in copied:
+                    if kind == "block_observed":
+                        if not state.observed_block_present(descriptor, actual):
+                            continue
+                    elif actual != {"block": reference}:
+                        raise ValueError("The original block write ACK differs.")
+                    if index in copied:
                         raise ValueError("The original block write ACK differs.")
                     copied.add(index);copied_bytes += reference["size"]
     expected_progress = {"blocks_checked": len(checked), "blocks_copied": len(copied), "bytes_copied": copied_bytes}

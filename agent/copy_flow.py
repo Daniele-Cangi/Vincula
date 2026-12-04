@@ -393,11 +393,30 @@ class Flow:
         with self.runtime.transaction() as db:
             state.record_commit_observation(db, self.ticket, handle, value)
 
+    def observe_pending_block(self):
+        handle = self.checkpoint.pending_block
+        if handle is None:
+            return
+        with self.runtime.transaction() as db:
+            descriptor = state.guard_pending_block(db, self.ticket, handle)
+        request = dict(descriptor["request"], operation="verify-block")
+        observed, body = self.client.rpc(descriptor["peer_node_id"], request)
+        if body or not isinstance(observed, dict) or set(observed) != {"valid"} or type(observed["valid"]) is not bool:
+            raise ValueError("The receiver did not confirm the original block verification.")
+        block = descriptor["body"]["block"]
+        with self.runtime.transaction() as db:
+            state.record_block_observation(db, self.ticket, handle, {"block": block, "valid": observed["valid"]})
+        if observed["valid"]:
+            self.checkpoint.written[block["index"]] = block
+            self.progress["blocks_copied"] += 1
+            self.progress["bytes_copied"] += block["size"]
+
 
 def execute(runtime, ticket, client, *, pause=time.sleep):
     flow = Flow(runtime, ticket, client, pause)
     try:
         flow.observe_pending_commit()
+        flow.observe_pending_block()
         return flow.enroll() if flow.definition["purpose"] == "enrollment" else flow.copy()
     except BaseException as error:
         flow.fence(error)

@@ -128,6 +128,14 @@ originale e la ripresa attende quel commit. Un job assente o diverso,
 oppure un ricevente privo di questa funzione, lascia la richiesta
 senza esito confermato.
 
+Se manca la risposta a una scrittura di blocco, il successore chiede
+al ricevente di verificare lo stesso blocco, con il binding originale
+e il checksum già registrato. Il ricevente usa il lock dell'endpoint:
+un blocco valido viene riusato, anche quando occorre ripristinarne
+la registrazione locale. Un esito negativo consente di inviare di
+nuovo gli stessi byte. La verifica resta nel registro della scrittura
+originale e la ripresa procede sullo stesso UUID.
+
 ## Limiti della prima versione
 
 Restano da implementare il recupero delle altre chiamate incerte,
@@ -234,6 +242,12 @@ Il collaudo della pubblicazione invia `SIGKILL` all'autorità due volte,
 prima dopo la risposta all'accodamento e poi dopo la ricevuta di
 pulizia del sorgente. Il trasferimento termina con un unico job di
 commit, una pulizia per endpoint e lo SHA-256 atteso.
+
+Due collaudi interrompono il worker durante la prima scrittura.
+Nel primo il ricevente ha salvato il blocco prima dell'interruzione,
+nel secondo la richiesta è rimasta nel registro del mittente. Il
+successore verifica rispettivamente la presenza e l'assenza del blocco.
+Entrambi i trasferimenti pubblicano un solo file con lo SHA-256 atteso.
 
 La suite completa precedente agli ultimi due fix del pool passa 841 test,
 con 21 esclusioni di piattaforma; la ricevuta distingue questa baseline dalla
