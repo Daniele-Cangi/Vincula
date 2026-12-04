@@ -1622,6 +1622,9 @@ def start_conpty_program(kernel, pseudoconsole, spec):
             raise ctypes.WinError(ctypes.get_last_error())
         startup, process = StartupInfoEx(), ProcessInfo()
         startup.startup.cb = ctypes.sizeof(startup)
+        # Explicit NULL standard handles let ConPTY attach all three streams.
+        # Otherwise Windows can duplicate the launcher's redirected streams.
+        startup.startup.flags = subprocess.STARTF_USESTDHANDLES
         startup.attributes = ctypes.addressof(attributes)
         command = ctypes.create_unicode_buffer(subprocess.list2cmdline(spec["argv"]))
         # Windows expects a sorted, double-NUL-terminated Unicode environment block.
