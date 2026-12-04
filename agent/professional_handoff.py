@@ -5,6 +5,7 @@
 
 import base64
 from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hmac import compare_digest
 from http.client import HTTPSConnection
@@ -14,7 +15,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import socket
 import ssl
 import subprocess
 import sys
@@ -50,6 +50,13 @@ class PairingCancelled(Exception):
 
 class ActivationPending(ValueError):
     """The accepted offer is saved for controller recovery."""
+
+
+@dataclass(frozen=True)
+class DiscoveryPeer:
+    controller_id: str
+    node_id: str
+    address: str
 
 
 def decode(raw):
@@ -255,6 +262,7 @@ class Handler(BaseHTTPRequestHandler):
 @contextmanager
 def listen(discovery, bind, origin_id, public_key, release, approved_digest, *, cancelled=None, save_offer=None):
     address = _handoff_address(bind)
+    require(address.version == 4, "Select an IPv4 address advertised by Discovery for the Core handoff.")
     require(professional.RELEASE.fullmatch(release) and professional.DIGEST.fullmatch(approved_digest),
             "Specify the approved Core release and digest.")
     professional.identity(origin_id)
@@ -263,8 +271,6 @@ def listen(discovery, bind, origin_id, public_key, release, approved_digest, *, 
         context, certificate = tls_context(address, Path(directory))
 
         class Server(HTTPServer):
-            address_family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
-
             def get_request(self):
                 client, remote = super().get_request()
                 client.settimeout(4)
@@ -311,28 +317,28 @@ def listen(discovery, bind, origin_id, public_key, release, approved_digest, *, 
 
 
 @contextmanager
-def pinned_connection(ticket):
-    # Validate immediately before opening the socket, including any direct
-    # callers. A successful TLS check precedes all HTTP requests and tokens.
+def pinned_connection(ticket, peer):
     ticket = validate_ticket(ticket)
+    require(peer.controller_id == ticket["controller_id"] and peer.address == ticket["host"],
+            "The authenticated Discovery peer differs from the Core ticket.")
     certificate = base64.b64decode(ticket["certificate"], validate=True)
     context = ssl.create_default_context(cadata=ssl.DER_cert_to_PEM_cert(certificate))
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    with closing(HTTPSConnection(ticket["host"], ticket["port"], timeout=20, context=context)) as connection:
+    with closing(HTTPSConnection(peer.address, ticket["port"], timeout=20, context=context)) as connection:
         connection.connect()
         require(compare_digest(connection.sock.getpeercert(binary_form=True), certificate),
                 "The Core pairing certificate differs from the ticket.")
         yield connection
 
 
-def request(ticket, action, node_id, **extra):
+def request(ticket, action, peer, **extra):
     ticket = validate_ticket(ticket)
     require(action in ("/controller", "/offer"), "Unknown Core handoff operation.")
     fields(extra, {"receiver_offer"} if action == "/offer" else set())
-    value = {"session_id": ticket["session_id"], "node_id": professional.identity(node_id), **extra}
+    value = {"session_id": ticket["session_id"], "node_id": professional.identity(peer.node_id), **extra}
     packet = json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode("ascii")
     require(len(packet) <= MAX_BODY, "Core handoff request exceeds its bound.")
-    with pinned_connection(ticket) as connection:
+    with pinned_connection(ticket, peer) as connection:
         connection.request("POST", action, packet,
                            {"Authorization": "Bearer " + ticket["token"], "Content-Type": "application/json"})
         with connection.getresponse() as response:
@@ -351,21 +357,24 @@ def prepare_discovery_directory(state):
 
 def join_discovery(ticket, python, state, *, loopback=False):
     ticket = validate_ticket(ticket)
-    with pinned_connection(ticket):
-        pass  # Confirm the handoff transport before using the D9 code.
+    require(_handoff_address(ticket["host"]).version == 4,
+            "Select an IPv4 address advertised by Discovery for the Core handoff.")
     state = Path(state).resolve()
     prepare_discovery_directory(state)
-    command = [str(python), "-I", "-B", "-m", "vincula_discovery", "setup",
-               f"--state-dir={state}", "--activation-stdin", "--no-service"]
+    helper = Path(__file__).with_name("discovery_handoff_peer.py").resolve()
+    command = [str(python), "-I", "-B", str(helper), str(state)]
     if loopback:
         command.append("--loopback")
-    result = subprocess.run(command, input=(ticket["d9"] + "\n").encode("ascii"),
+    payload = json.dumps([ticket["host"], ticket["d9"]], ensure_ascii=True).encode("ascii")
+    result = subprocess.run(command, input=payload,
                             capture_output=True, timeout=30,
                             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-    require(result.returncode == 0, "Discovery did not complete the association.")
+    require(result.returncode == 0, "Discovery did not authenticate the controller at the approved address.")
     joined = decode(result.stdout)
-    require(joined.get("status") == "associated", "Discovery did not confirm the receiver.")
-    return professional.identity(joined["node_id"])
+    fields(joined, {"controller_id", "node_id", "address"})
+    require(joined["controller_id"] == ticket["controller_id"] and joined["address"] == ticket["host"],
+            "Discovery returned a different controller or address.")
+    return DiscoveryPeer(joined["controller_id"], professional.identity(joined["node_id"]), joined["address"])
 
 
 def start_presence(python, state, *, loopback=False):

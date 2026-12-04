@@ -311,15 +311,16 @@ def _join_ticket(args, catalog, endpoints, host_key, installed, release, ticket,
         profiles = transfer_storage._directory(state / "core-receiver-profiles", create=True, private=True)
         state = transfer_storage._directory(profiles / ticket["controller_id"], create=True, private=True)
     loopback = ip_address(ticket["host"]).is_loopback
+    peer = handoff.join_discovery(ticket, discovery_python, state, loopback=loopback)
+    node_id = peer.node_id
+    require(installed is None or installed.discovery_node_id in (None, node_id),
+            "Discovery returned a different identity than the one recorded during installation.")
     if endpoints is None:
-        with handoff.pinned_connection(ticket) as connection:
+        with handoff.pinned_connection(ticket, peer) as connection:
             address = ip_address(connection.sock.getsockname()[0])
         endpoints = node_enrollment._endpoints([{"host": str(address), "port": args.ssh_port or 22,
             "network": "Vincula Core", "user": account_name()}])
-    node_id = handoff.join_discovery(ticket, discovery_python, state, loopback=loopback)
-    require(installed is None or installed.discovery_node_id in (None, node_id),
-            "Discovery returned a different identity than the one recorded during installation.")
-    controller = handoff.request(ticket, "/controller", node_id)
+    controller = handoff.request(ticket, "/controller", peer)
     handoff.fields(controller, {"origin_id", "public_key", "profile", "release", "artifact_sha256"})
     require(controller["profile"] == "full", "The Professional Core invitation must select Full.")
     if installed:
@@ -357,7 +358,7 @@ def _join_ticket(args, catalog, endpoints, host_key, installed, release, ticket,
                                     f"--state-dir={state}"], capture_output=True, timeout=15,
                                    creationflags=subprocess.CREATE_NO_WINDOW if jobs.WINDOWS else 0)
         require(refreshed.returncode == 0, "Discovery did not refresh the associated receiver.")
-        require(handoff.request(ticket, "/offer", node_id, receiver_offer=receiver) == {"accepted": True},
+        require(handoff.request(ticket, "/offer", peer, receiver_offer=receiver) == {"accepted": True},
                 "The controller did not accept the receiver offer.")
         result = {"ok": True, "status": "offer_submitted", "discovery_node_id": node_id,
                   "receiver_offer": receiver}

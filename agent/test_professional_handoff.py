@@ -3,6 +3,7 @@
 
 import base64
 from contextlib import ExitStack, redirect_stdout
+from dataclasses import replace
 from io import BytesIO, StringIO
 import json
 from pathlib import Path
@@ -56,10 +57,13 @@ class CoreHandoffTests(unittest.TestCase):
         return handoff.listen(discovery or self.discovery, "127.0.0.1", self.origin, self.public,
                               "1.0", "a" * 64)
 
+    def peer(self):
+        return handoff.DiscoveryPeer(str(self.discovery.controller), self.discovery.node, "127.0.0.1")
+
     def test_requires_association_and_accepts_only_the_same_offer_on_retry(self):
         with self.listen() as (ticket, exchange):
             with self.assertRaisesRegex(ValueError, "rejected"):
-                handoff.request(ticket, "/controller", self.discovery.node)
+                handoff.request(ticket, "/controller", self.peer())
             self.discovery.state = "associated"
             for candidate, node in (
                 ({**ticket, "token": "0" * 64}, self.discovery.node),
@@ -67,20 +71,20 @@ class CoreHandoffTests(unittest.TestCase):
                 ({**ticket, "session_id": str(uuid4())}, self.discovery.node),
             ):
                 with self.assertRaisesRegex(ValueError, "rejected"):
-                    handoff.request(candidate, "/controller", node)
-            controller = handoff.request(ticket, "/controller", self.discovery.node)
+                    handoff.request(candidate, "/controller", replace(self.peer(), node_id=node))
+            controller = handoff.request(ticket, "/controller", self.peer())
             self.assertEqual(controller["public_key"], f"ssh-ed25519 {self.encoded}")
             self.assertEqual(controller["profile"], "full")
             for _ in range(2):
-                reply = handoff.request(ticket, "/offer", self.discovery.node, receiver_offer=self.receiver)
+                reply = handoff.request(ticket, "/offer", self.peer(), receiver_offer=self.receiver)
                 self.assertEqual(reply, {"accepted": True})
             self.assertEqual(exchange.wait(), {"node_id": self.discovery.node, **self.receiver})
             different = {**self.receiver, "state_id": str(uuid4())}
             with self.assertRaisesRegex(ValueError, "rejected"):
-                handoff.request(ticket, "/offer", self.discovery.node, receiver_offer=different)
+                handoff.request(ticket, "/offer", self.peer(), receiver_offer=different)
             self.discovery.state = "revoked"
             with self.assertRaisesRegex(ValueError, "rejected"):
-                handoff.request(ticket, "/offer", self.discovery.node, receiver_offer=self.receiver)
+                handoff.request(ticket, "/offer", self.peer(), receiver_offer=self.receiver)
 
     def test_group_ticket_lists_all_valid_controllers_before_association(self):
         other = DiscoveryFixture()
@@ -105,11 +109,11 @@ class CoreHandoffTests(unittest.TestCase):
                             "1.0", "a" * 64, save_offer=save) as (ticket, exchange):
             self.discovery.state = "associated"
             with self.assertRaisesRegex(ValueError, "rejected"):
-                handoff.request(ticket, "/offer", self.discovery.node, receiver_offer=self.receiver)
+                handoff.request(ticket, "/offer", self.peer(), receiver_offer=self.receiver)
             self.assertIsNone(exchange.receiver)
             self.assertFalse(exchange.ready.is_set())
             for _ in range(2):
-                reply = handoff.request(ticket, "/offer", self.discovery.node, receiver_offer=self.receiver)
+                reply = handoff.request(ticket, "/offer", self.peer(), receiver_offer=self.receiver)
                 self.assertEqual(reply, {"accepted": True})
             self.assertEqual(saved, [None, exchange.wait()])
 
@@ -173,7 +177,7 @@ class CoreHandoffTests(unittest.TestCase):
         with self.listen() as (ticket, _), self.listen(DiscoveryFixture()) as (other, _):
             substituted = {**ticket, "certificate": other["certificate"]}
             with self.assertRaises(ssl.SSLCertVerificationError):
-                handoff.request(substituted, "/controller", self.discovery.node)
+                handoff.request(substituted, "/controller", self.peer())
         self.assertEqual(self.discovery.state, "cancelled")
 
     def test_pinned_connection_rejects_invalid_endpoints_before_any_socket(self):
@@ -181,8 +185,35 @@ class CoreHandoffTests(unittest.TestCase):
             for fields in ({"host": "look-up.invalid"}, {"host": "::ffff:0:0"}, {"host": "255.255.255.255"},
                            {"host": "::ffff:e000:1"}, {"host": "127.0.0.2"}, {"port": 65536}):
                 with self.subTest(fields=fields), self.assertRaises(ValueError):
-                    with handoff.pinned_connection({**ticket, **fields}):
+                    with handoff.pinned_connection({**ticket, **fields}, self.peer()):
                         self.fail("An invalid ticket reached HTTP.")
+            connector.assert_not_called()
+
+    def test_pinned_connection_requires_the_discovery_controller_and_address(self):
+        with self.listen() as (ticket, _), patch.object(handoff, "HTTPSConnection") as connector:
+            for peer in (replace(self.peer(), address="127.0.0.2"),
+                         replace(self.peer(), controller_id=str(uuid4()))):
+                with self.assertRaisesRegex(ValueError, "Discovery peer"):
+                    with handoff.pinned_connection(ticket, peer):
+                        self.fail("A different Discovery peer reached HTTP.")
+            connector.assert_not_called()
+
+    def test_join_discovery_never_connects_to_the_core_endpoint(self):
+        with (TemporaryDirectory() as directory, self.listen() as (ticket, _),
+              patch.object(handoff, "HTTPSConnection") as connector,
+              patch.object(handoff.subprocess, "run") as invoke):
+            proof = {"controller_id": str(self.discovery.controller), "node_id": self.discovery.node,
+                     "address": "127.0.0.1"}
+            invoke.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(proof).encode())
+            python, state = Path(directory) / "python", Path(directory) / "state"
+            self.assertEqual(handoff.join_discovery(ticket, python, state, loopback=True), self.peer())
+            args = invoke.call_args.args[0]
+            self.assertEqual(args[-2:], [str(state.resolve()), "--loopback"])
+            self.assertEqual(json.loads(invoke.call_args.kwargs["input"]), [ticket["host"], ticket["d9"]])
+            self.assertNotIn(ticket["d9"], args)
+            invoke.return_value.stdout = json.dumps({**proof, "address": "127.0.0.2"}).encode()
+            with self.assertRaisesRegex(ValueError, "different controller or address"):
+                handoff.join_discovery(ticket, python, state, loopback=True)
             connector.assert_not_called()
 
     def test_operator_cancel_removes_the_ticket_and_cancels_unused_discovery_pairing(self):
@@ -239,7 +270,7 @@ class CoreHandoffTests(unittest.TestCase):
             stack.enter_context(patch.object(receiver.node_enrollment, "create_invitation",
                                              return_value=self.receiver["invitation"]))
             stack.enter_context(patch.object(receiver.subprocess, "run", return_value=SimpleNamespace(returncode=0)))
-            enroll = stack.enter_context(patch.object(handoff, "join_discovery", return_value=self.discovery.node))
+            enroll = stack.enter_context(patch.object(handoff, "join_discovery", return_value=self.peer()))
             stack.enter_context(patch.object(handoff, "start_presence", side_effect=presence))
             self.assertEqual(receiver.join(args, None, self.receiver["invitation"]["endpoints"], self.public,
                                            use_controller_profile=True), 0)

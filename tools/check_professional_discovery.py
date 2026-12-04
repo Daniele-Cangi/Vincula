@@ -5,6 +5,7 @@
 
 import argparse
 from hashlib import sha256
+from ipaddress import ip_address
 import json
 from pathlib import Path
 import subprocess
@@ -18,7 +19,7 @@ CORE = Path(__file__).resolve().parents[1] / "agent" / "professional.py"
 sys.path.insert(0, str(CORE.parent))
 from node_registry import DiscoveryLink
 from node_ssh import DiscoveryAuthorizationError, require_discovery_authorization
-from professional_handoff import prepare_discovery_directory, start_presence
+from professional_handoff import join_discovery, prepare_discovery_directory, start_presence, tls_context
 
 HIDDEN = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
@@ -56,6 +57,31 @@ def check_native_presence(python, discovery, controller, node):
             raise RuntimeError("Could not remove the isolated Discovery launcher.")
 
 
+def check_handoff_peer(python, root, node, pairing):
+    def ticket_for(address):
+        private = root / ("tls-" + address)
+        private.mkdir(mode=0o700)
+        _, certificate = tls_context(ip_address(address), private)
+        return {"version": 1, "host": address, "port": 12345, "certificate": certificate,
+                "token": "0" * 64, "session_id": pairing["session_id"],
+                "controller_id": pairing["controller_id"], "d9": pairing["activation"]["qr_text"]}
+
+    try:
+        join_discovery(ticket_for("127.0.0.2"), python, node, loopback=True)
+    except ValueError as error:
+        if "at the approved address" not in str(error):
+            raise
+    else:
+        raise RuntimeError("Discovery confirmed an address absent from its advertisement.")
+    correct = ticket_for("127.0.0.1")
+    peer = join_discovery(correct, python, node, loopback=True)
+    if peer.controller_id != pairing["controller_id"] or peer.address != "127.0.0.1":
+        raise RuntimeError("Core received different authenticated Discovery peer details.")
+    if join_discovery(correct, python, node, loopback=True) != peer:
+        raise RuntimeError("Discovery did not reuse the authenticated profile on retry.")
+    return peer.node_id
+
+
 def trial(python, root, *, native_presence=False):
     controller, node = root / "controller", root / "node"
     prepare_discovery_directory(node)
@@ -83,11 +109,10 @@ def trial(python, root, *, native_presence=False):
             pairing = run([*core, "pair-start"])
             session = pairing["session_id"]
             assert run([*core, "pair-status", "--session", session])["state"] == "waiting"
-            handoff = run([*discovery, "setup", "--loopback", "--activation-stdin", "--no-service",
-                           "--state-dir", str(node)], secret=pairing["activation"]["qr_text"] + "\n")
+            receiver = check_handoff_peer(python, root, node, pairing)
             paired = run([*core, "pair-status", "--session", session])
             node_id = paired["node_id"]
-            assert paired["state"] == "associated" and node_id == handoff["node_id"]
+            assert paired["state"] == "associated" and node_id == receiver
             elapsed = time.monotonic() - start
             if native_presence:
                 check_native_presence(python, discovery, controller, node)
@@ -136,7 +161,9 @@ def trial(python, root, *, native_presence=False):
             if server.poll() is None:
                 server.terminate()
             server.wait(timeout=10)
-    return {"association_seconds": round(elapsed, 2), "endpoint_changed_same_uuid": True,
+    return {"association_seconds": round(elapsed, 2), "handoff_address_authenticated": True,
+            "unadvertised_address_rejected": True, "existing_discovery_profile_reused": True,
+            "endpoint_changed_same_uuid": True,
             "mirror_event_duplicates": 0, "same_provisioning_receipt": True,
             "revoked_provisioning_denied": True, "revoked_core_route_denied": True,
             "fixture_catalog_unchanged": True, **({"native_presence_renewed": True} if native_presence else {})}

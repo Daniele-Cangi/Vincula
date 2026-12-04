@@ -66,6 +66,13 @@ proprietario. Un’installazione con percorsi personalizzati può fornire
 Il ricevente usa lo stesso rilascio Core approvato. Le sessioni MCP che
 usano questo catalogo vedono il nodo appena è verificato e pubblicato.
 
+Il ricevente autentica il controller con Discovery prima di aprire la
+connessione HTTPS di Core. L’indirizzo IPv4 scelto deve corrispondere
+a quello pubblicato da Discovery sulla rete selezionata o a quello già
+configurato in un profilo Discovery gestito. Il certificato TLS di Core
+viene verificato separatamente prima dell’invio del token. Se si cambia
+rete, genera il ticket selezionando l’indirizzo della nuova rete.
+
 Quando il controller accetta i dati del ricevente installato, Core usa
 il launcher Discovery dello stesso profilo per pubblicare la presenza.
 Su Linux è un’unità systemd utente. Su Windows è un’attività pianificata
