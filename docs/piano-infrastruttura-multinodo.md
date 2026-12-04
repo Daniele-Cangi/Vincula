@@ -121,6 +121,27 @@ prova dello schema ha confermato le aggiunte su Kali e l’assenza di
 aggiunte su Ubuntu e Lenovo. Il Lenovo ha completato la preparazione in
 sessione 0 attraverso il collegamento Wi-Fi da Kali.
 
+#### Attivazione su Ubuntu e verifica dei profili MCP
+
+Su Ubuntu, la revisione `03b5224` ha superato il controllo dei permessi
+degli helper ed è stata attivata dall’unità utente. Il nuovo worker
+ha mantenuto lo stato del database e ha riaperto l’ammissione. Una nuova
+sessione MCP ha avviato un programma nativo, osservato il suo output
+una sola volta e letto il codice di uscita di prova `7`.
+Una sessione su Kali ha recuperato lo stesso UUID e lo stesso esito
+dal worker aggiornato, senza duplicare l’esecuzione.
+
+I profili MCP salvati sui tre PC puntano al candidato e le nuove
+sessioni espongono 46 strumenti. La modifica ha riguardato il solo
+argomento che seleziona l’entrypoint di Vincula, con ricevuta e copia
+di ripristino. Le sessioni già aperte possono ricaricare il proprio
+server a parte. Da Kali sono raggiungibili tutti e tre i nodi.
+Da Ubuntu e dal Lenovo, il collegamento diretto fra i due PC resta
+irraggiungibile. Sul Lenovo Windows conserva `192.168.77.2/24` per
+`Ethernet 4`, che al momento non compare fra gli adattatori rilevati.
+L’accesso al Lenovo via SSH da Kali ha consentito il cambio del profilo
+e il collaudo senza avviare finestre sul desktop.
+
 Il rilascio candidato è stato preparato sui tre PC. Il collaudo ha letto lo
 stato MCP nelle nove combinazioni origine–destinazione. La prova
 [di attivazione](local-core-setup.md#collaudo-del-passaggio-fra-worker)

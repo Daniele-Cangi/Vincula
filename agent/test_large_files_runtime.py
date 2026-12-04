@@ -99,8 +99,16 @@ class LargeFilesRuntimeTests(unittest.TestCase):
         worker = subprocess.Popen([sys.executable, "-I", "-B", "-c", code], cwd=self.root,
                                   stdout=output, stderr=output, **options)
         self.workers.append(worker)
-        self.wait(lambda: self.rpc("info")[0]["file_worker_fresh"])
+        self.wait(self.worker_ready)
         return worker
+
+    def worker_ready(self):
+        # File heartbeats can arrive before the first resource sample. Real
+        # protocol 2 jobs require both attestations before they can be admitted.
+        with self.read_database() as db:
+            worker = jobs.resource_policy.worker_status(db)
+            return (jobs.transfer_state.info(db)["file_worker_fresh"]
+                    and worker is not None and worker["fresh"] and worker["observation_fresh"])
 
     def wait(self, predicate, seconds=20):
         deadline = time.monotonic() + seconds
@@ -113,13 +121,21 @@ class LargeFilesRuntimeTests(unittest.TestCase):
                 raise
             if result:
                 return result
-            time.sleep(.025)
-        with jobs.transaction() as db:
+            time.sleep(.1)
+        with self.read_database() as db:
             rows = [dict(row) for row in db.execute("SELECT " + jobs.SUMMARY + " FROM jobs")]
+            resources = jobs.resource_policy.status(db)
+            file_worker = jobs.transfer_state.info(db)
+            for row in rows:
+                if row["state"] == "queued":
+                    demand = jobs.resource_policy.request_for_job(db, row["id"])
+                    if demand is not None:
+                        row["admission"] = jobs.resource_policy.evaluate(resources, demand)["reason"]
         for row in rows:
             row["stderr"] = jobs.tail(row["id"], "err")
         logs = self.worker_logs()
-        self.fail("Private file worker timed out: " + json.dumps({"jobs": rows, "logs": logs}))
+        self.fail("Private file worker timed out: " + json.dumps({"jobs": rows, "logs": logs,
+            "worker": resources["worker"], "file_worker_fresh": file_worker["file_worker_fresh"]}))
 
     def worker_logs(self):
         logs = {}

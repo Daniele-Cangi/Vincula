@@ -70,12 +70,16 @@ jobs:
           python -B tools/check_task_activation.py --background
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B tools/check_task_activation.py --migration
-      - name: Test native Windows Core SSH launcher and ordinary file transfers
+      - name: Test native Windows Core SSH launcher and file transfers
         if: inputs.windows_receiver_only
         run: |
           python -m unittest discover -s agent -p "test_windows_receiver.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s agent -p "test_file_access.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s agent -p "test_large_files_runtime.py" -k test_ask_real_worker_requires_exact_intent_and_content_approvals -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s agent -p "test_large_file_checkpoint.py" -k test_replaced_history_after_verification_cannot_receive_a_checkpoint -v
       - name: Test runtime, permissions, registry and files
         if: ${{ !inputs.windows_terminal_only && !inputs.windows_background_only && !inputs.windows_receiver_only }}
         run: python -m unittest discover -s agent -p "test_*.py" -v
