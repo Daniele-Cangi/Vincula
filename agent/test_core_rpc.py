@@ -102,7 +102,7 @@ class CoreFrameTests(unittest.TestCase):
             outcomes.append("rejected")
 
         def installed(path):
-            if path.name == "desktop_node.py":
+            if Path(path).name == "desktop_node.py":
                 def command(actual_binding, actual_grant):
                     self.assertEqual((actual_binding, actual_grant), (binding, grant))
                     return prepared
