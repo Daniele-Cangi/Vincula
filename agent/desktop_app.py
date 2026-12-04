@@ -33,6 +33,29 @@ import nodes
 class _StopRequested(Exception):
     """The owner's Stop event, distinct from cancellation by an async caller."""
 
+GROUP_UNAVAILABLE = "Gruppo non disponibile. Verifica layout, runtime desktop e collegamenti dei nodi."
+
+
+def group_failure_message(catalog, report):
+    for node in report["members"]:
+        observation = report["nodes"][node]
+        error = observation["error"]
+        if error is None:
+            continue
+        reason = (observation["status"] or {}).get("reason")
+        kind = error["kind"]
+        if kind in {"timeout", "transport"}:
+            detail = "il canale di controllo non risponde"
+        elif reason == "expired":
+            detail = "è scaduta la sessione desktop"
+        elif kind == "readiness" or reason == "failed: managed component lost readiness":
+            detail = "il motore desktop ha perso la disponibilità"
+        else:
+            detail = "il nodo non ha confermato la condivisione"
+        label = " ".join(catalog.get(node).label.split())[:60]
+        return f"Gruppo interrotto su {label}. {detail.capitalize()}."
+    return GROUP_UNAVAILABLE
+
 
 def registry(document):
     # Explicit registries need no MCP dependencies. Retain the original Windows
@@ -252,14 +275,18 @@ async def run(stopped, output):
                 break
             await asyncio.sleep(0.05)
         if not stopped.is_set():
-            await startup
+            report = await startup
             pending.discard(startup)
+            if report["state"] == "failed":
+                failure_message = group_failure_message(catalog, report)
+                raise ValueError(failure_message)
         while not stopped.is_set():
             report = await controller.heartbeat()
             if stopped.is_set():
                 break
             if report["state"] in {"failed", "stopped", "stopping"}:
-                raise ValueError("A desktop member lost its connection, backend grant or fresh attestation.")
+                failure_message = group_failure_message(catalog, report)
+                raise ValueError(failure_message)
             output.send("ready" if report["ready"] else "waiting_ready",
                         ("Gruppo attivo: mouse, tastiera e appunti verificati." if catalog.desktop.clipboard
                          else "Gruppo attivo: mouse e tastiera verificati.") if report["ready"]
@@ -271,7 +298,7 @@ async def run(stopped, output):
     except _StopRequested:
         pass
     except (OSError, ValueError, KeyError, TypeError, asyncio.TimeoutError):
-        failure_message = "Gruppo non disponibile. Verifica layout, runtime desktop e collegamenti dei nodi."
+        failure_message = failure_message or GROUP_UNAVAILABLE
         output.send("failed", failure_message)
     finally:
         output.send("stopping", "Arresto del gruppo in corso…")

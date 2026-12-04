@@ -69,7 +69,8 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.gate = asyncio.Event()
         self.release = asyncio.Event()
 
-    def patches(self, stack, *, block_heartbeat=False, inspect_failure=False, delay_terminal=False):
+    def patches(self, stack, *, block_heartbeat=False, inspect_failure=False, delay_terminal=False,
+                lost_desktop=None):
         owner = self
         class Requests:
             def __init__(self, catalog):
@@ -101,6 +102,11 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
                     self.gates[(owner.ids[0], "heartbeat")] = owner.gate, owner.release
 
             async def __call__(self, node, request):
+                if (lost_desktop and node == owner.ids[2] and request["action"] == "heartbeat"
+                        and any(state == "ready" for state, _, _ in owner.output.events)):
+                    if lost_desktop == "timeout":
+                        raise asyncio.TimeoutError("Synthetic private transport detail.")
+                    self.ready[node] = False
                 response = await super().__call__(node, request)
                 state = response["session"]
                 state["desktop_ready_remaining"] = 1.5 if state.get("desktop_ready") else 0
@@ -139,6 +145,21 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.output.events[-1][2])
         self.assertEqual(self.output.events[-1][0], "failed")
         self.assertIn("Gruppo non disponibile", self.output.events[-1][1])
+
+    async def test_group_reports_the_node_that_lost_control_or_readiness(self):
+        self.document["nodes"][2]["label"] = "Kali di prova"
+        for failure, detail in (("timeout", "canale di controllo"), ("readiness", "motore desktop")):
+            with self.subTest(failure=failure), ExitStack() as stack:
+                self.stopped, self.output = Event(), Output()
+                self.patches(stack, lost_desktop=failure)
+                await asyncio.wait_for(app.run(self.stopped, self.output), 3)
+                state, message, complete = self.output.events[-1]
+                self.assertEqual(state, "failed")
+                self.assertIn("Kali di prova", message)
+                self.assertIn(detail, message)
+                self.assertNotIn("Synthetic private", message)
+                self.assertTrue(complete)
+                self.assertTrue(any(event[0] == "ready" for event in self.output.events))
 
     async def test_stop_is_independent_of_pending_heartbeat_and_waits_for_terminal_cleanup(self):
         with ExitStack() as stack:

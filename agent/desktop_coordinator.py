@@ -194,11 +194,11 @@ class DesktopCoordinator:
                 raise ValueError(str(detail)[:1000] if detail else "Invalid or rejected supervisor reply.")
             return self._validate(node, action, reply.get("session"), started), None
         except asyncio.TimeoutError:
-            return None, "Control timeout; the request may already have taken effect."
+            return None, ("timeout", "Control timeout; the request may already have taken effect.")
         except ValueError as error:
-            return None, str(error)
+            return None, ("rejected", str(error))
         except Exception as error:
-            return None, "Control transport failed (" + type(error).__name__ + "); effects may be unconfirmed."
+            return None, ("transport", "Control transport failed (" + type(error).__name__ + "); effects may be unconfirmed.")
 
     async def _fanout(self, action, targets=None):
         async def exchange(node, timeout):
@@ -207,7 +207,9 @@ class DesktopCoordinator:
             result, error = await self._call(node, action, timeout)
             record = self._records[node]
             if error:
-                record["stop_error" if action == "stop_session" else "error"] = {"phase": action, "message": error}
+                kind, message = error
+                record["stop_error" if action == "stop_session" else "error"] = {
+                    "phase": action, "kind": kind, "message": message}
                 return False
             status, instance, deadline, ready_deadline = result
             record.update(status=status, instance=instance, lease_deadline=deadline, ready_deadline=ready_deadline)
@@ -239,7 +241,8 @@ class DesktopCoordinator:
             except asyncio.TimeoutError:
                 # No remote snapshot is applied for an operation that never
                 # acquired its turn. The queue timeout remains an explicit error.
-                self._records[node]["error"] = {"phase": action, "message": "Control queue timeout; the request was not sent."}
+                self._records[node]["error"] = {"phase": action, "kind": "timeout",
+                                                "message": "Control queue timeout; the request was not sent."}
                 return False
             finally:
                 if acquired:
@@ -264,14 +267,18 @@ class DesktopCoordinator:
         for node, record in self._records.items():
             status = record["status"]
             if status is None or status["state"] not in {"starting", "running"} or record["lease_deadline"] is None or record["lease_deadline"] <= self.clock():
-                record["error"] = {"phase": "status", "message": "The committed desktop session is no longer live."}
+                record["error"] = {"phase": "status", "kind": "inactive",
+                                   "message": "The committed desktop session is no longer live."}
                 await self._fail()
                 return
         ready = self._cache_ready()
         if self._was_ready and not ready:
+            now = self.clock()
             for record in self._records.values():
-                if record["status"]["state"] != "running" or record["status"]["desktop_ready"] is not True:
-                    record["error"] = {"phase": "status", "message": "Desktop readiness was lost; a new explicit session is required."}
+                if (record["status"]["state"] != "running" or record["status"]["desktop_ready"] is not True
+                        or record["ready_deadline"] is None or record["ready_deadline"] <= now):
+                    record["error"] = {"phase": "status", "kind": "readiness",
+                                       "message": "Desktop readiness was lost; a new explicit session is required."}
             await self._fail()
         else:
             self._phase = "ready" if ready else "waiting_ready"
