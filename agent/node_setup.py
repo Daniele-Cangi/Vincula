@@ -83,16 +83,6 @@ def _configuration(profile, roots, family):
     return {"profile": profile, "authorized_roots": result}
 
 
-def _entry(path, invitation, endpoint_index, local_connection):
-    pin = path.parent / "enrollment-known-hosts" / (invitation["node"]["id"] + ".known_hosts")
-    entry = {**invitation["node"], "aliases": [],
-             "ssh": {**invitation["endpoints"][endpoint_index], **local_connection,
-                     "known_hosts_file": str(pin)}}
-    content = (f"vincula-{invitation['node']['id']} ssh-ed25519 "
-               f"{invitation['ssh_host_key']['key']}\n").encode("ascii")
-    return entry, pin, content
-
-
 def _inputs(path, *, operation_id, expected_revision, invitation, expected_fingerprint,
             endpoint_index, local_connection, requested_profile, authorized_roots):
     _uuid(operation_id)
@@ -141,7 +131,7 @@ def plan(path, *, operation_id, expected_revision, invitation, expected_fingerpr
         raise enrollment.EnrollmentConflict("The origin registry changed. Prepare a fresh setup plan.")
     body["origin_id"] = before["registry"]["local"]
     _require(body["node_id"] != body["origin_id"], "A setup invitation cannot replace this origin.")
-    entry, pin, content = _entry(path, body["invitation"], endpoint_index, body["local_connection"])
+    entry, pin, content = enrollment.invitation_entry(path, body["invitation"], endpoint_index, body["local_connection"])
     existing = next((node for node in before["registry"]["nodes"] if node["id"] == body["node_id"]), None)
     if existing is not None and existing != entry:
         raise enrollment.EnrollmentConflict("This node already has a different origin-local route or identity.")
@@ -160,7 +150,8 @@ def plan(path, *, operation_id, expected_revision, invitation, expected_fingerpr
             "stages": _stages(), "remaining_steps": _remaining()}
 
 
-def _reviewed(path, value, expected_sha256):
+def reviewed_plan(path, value, expected_sha256):
+    """Validate the immutable plan for this origin without performing the import."""
     _require(type(value) is dict and set(value) == _FIELDS, "Exact node setup plan fields required.")
     _require(type(expected_sha256) is str and _DIGEST.fullmatch(expected_sha256), "An explicit setup plan SHA256 is required.")
     raw = _canonical(value)
@@ -188,7 +179,7 @@ def apply(path, *, plan, expected_plan_sha256):
     rule. It cannot rotate trust, rewrite a route, apply policy, or start a job.
     """
     path = Path(path).resolve()
-    body = _reviewed(path, plan, expected_plan_sha256)
+    body = reviewed_plan(path, plan, expected_plan_sha256)
     before = nodes.snapshot(path)
     if before["registry"] is None or before["registry"]["local"] != body["origin_id"]:
         raise enrollment.EnrollmentConflict("The setup origin changed. Prepare a fresh plan.")

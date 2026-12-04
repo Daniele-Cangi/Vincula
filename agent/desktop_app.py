@@ -72,6 +72,8 @@ class NodeRequests:
         else:
             if node.route is None or not node.route.configured():
                 raise ValueError("A group member has no usable SSH route.")
+            if node.route.core_state_id is not None:
+                raise ValueError("Configure a desktop connection for this Core-only node.")
             argv = [str(node_ssh.executable("ssh")), "-T", *node_ssh.OPTIONS, *node.route.options,
                     node.route.destination, fixed_node_command(node.family)]
         process = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE,

@@ -1,16 +1,23 @@
 # SPDX-FileCopyrightText: 2026 Daniele Cangi
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import base64
+from hashlib import sha256
+import json
 from pathlib import Path
+import sqlite3
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
-import sqlite3
-import sys
-import json
-from hashlib import sha256
 
+import node_enrollment
+import node_setup
+import node_ssh
+import nodes
+import resource_policy
+import wire_framing
 from professional import CORE, Discovery, update_mirror, verify_runtime_artifact
 
 
@@ -151,3 +158,94 @@ class ProfessionalTests(TestCase):
                 with self.assertRaisesRegex(ValueError, "approved hash"):
                     client.runtime(str(uuid4()), "test", artifact.parent, "0" * 64)
             request.assert_not_called()
+
+
+class ProfessionalDestinationTests(TestCase):
+    def setUp(self):
+        private = TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        root = Path(private.name).resolve()
+        self.catalog = root / "nodes.json"
+        self.client = Discovery(sys.executable, root / "discovery")
+        origin, self.core_id, self.state_id, self.session, controller_id, discovery_id, operation_id = (
+            str(uuid4()) for _ in range(7))
+        family = "windows" if sys.platform == "win32" else "linux"
+        nodes.execute({"action": "add", "local": True,
+                       "node": {"id": origin, "label": "Origin", "family": family}}, self.catalog)
+        wire = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(range(32))
+        host_key = node_enrollment._host_key(base64.b64encode(wire).decode("ascii"))
+        invitation = {"format": "vincula-node-invitation", "version": 1,
+                      "node": {"id": self.core_id, "label": "Peer", "family": family},
+                      "endpoints": [{"host": "192.0.2.44", "user": "worker", "port": 22, "network": "Test"}],
+                      "ssh_host_key": host_key}
+        self.before = nodes.snapshot(self.catalog)
+        self.plan = node_setup.plan(
+            self.catalog, operation_id=operation_id, expected_revision=self.before["revision"],
+            invitation=invitation, expected_fingerprint=host_key["fingerprint"], endpoint_index=0,
+            local_connection={"identity_file": str(root / "identity")}, requested_profile="full",
+            authorized_roots=[])
+        self.release = {"release": "1.0", "release_directory": root, "approved_digest": "0" * 64,
+                        "grant": root / "grant.json"}
+        self.associated = {"state": "associated", "controller_id": controller_id, "node_id": discovery_id}
+        self.receipt = {"controller_id": controller_id, "artifact_sha256": self.release["approved_digest"]}
+        self.info = {"protocol_version": 1, "node_id": self.core_id, "os_family": family,
+                     "state_id": self.state_id, "mode": "full", "native_execution_enabled": True,
+                     "worker": {"generation": str(uuid4()), "protocol_version": resource_policy.PROTOCOL_VERSION,
+                                "fresh": True}}
+
+    def verify(self, *, activate=False):
+        return self.client.verify_destination(self.catalog, self.plan["plan"], self.plan["plan_sha256"],
+                                              session=self.session, state_id=self.state_id, activate=activate,
+                                              **self.release)
+
+    def test_consumes_existing_grant_for_the_paired_node_and_probes_the_pinned_route(self):
+        def ssh(route, command, *, input_data, output_limit):
+            self.assertEqual(route.destination, "192.0.2.44")
+            self.assertEqual(command, node_ssh.CORE_RPC_COMMAND)
+            self.assertEqual(input_data, wire_framing.pack(b'{"action":"node-info"}', 4096))
+            self.assertEqual(output_limit, 4096)
+            self.assertIn(self.core_id, route.required_files[1].read_text())
+            return {"result": self.info}
+
+        with patch.object(self.client, "pairing", return_value=self.associated) as pairing, \
+                patch.object(self.client, "runtime", return_value=self.receipt) as runtime, \
+                patch.object(node_ssh, "json_command", side_effect=ssh) as probe:
+            result = self.verify()
+        self.assertEqual(result["status"], "worker_verified")
+        self.assertEqual(result["discovery_node_id"], self.associated["node_id"])
+        self.assertEqual(result["node_info"]["node_id"], self.core_id)
+        self.assertEqual(result["operation_id"], self.plan["operation_id"])
+        runtime.assert_called_once_with(self.associated["node_id"], self.release["release"],
+                                        self.release["release_directory"], self.release["approved_digest"],
+                                        grant=self.release["grant"], operation=self.plan["operation_id"])
+        self.assertEqual(pairing.call_count, 2)
+        probe.assert_called_once()
+        self.assertEqual(nodes.snapshot(self.catalog), self.before)
+
+    def test_rejects_mismatched_runtime_and_revocation_during_observation(self):
+        for update in ({"state_id": str(uuid4())}, {"mode": "ask"},
+                       {"native_execution_enabled": False}, {"worker": None}):
+            with self.subTest(update=update), patch.object(self.client, "pairing", return_value=self.associated), \
+                    patch.object(self.client, "runtime", return_value=self.receipt), \
+                    patch.object(node_ssh, "json_command", return_value={"result": {**self.info, **update}}):
+                with self.assertRaises(ValueError):
+                    self.verify(activate=True)
+        with patch.object(self.client, "pairing", side_effect=[self.associated, {"state": "revoked"}]), \
+                patch.object(self.client, "runtime", return_value=self.receipt), \
+                patch.object(node_ssh, "json_command", return_value={"result": self.info}):
+            with self.assertRaisesRegex(ValueError, "association changed"):
+                self.verify(activate=True)
+        self.assertEqual(nodes.snapshot(self.catalog), self.before)
+
+    def test_publishes_the_verified_state_and_retries_the_exact_entry(self):
+        with patch.object(self.client, "pairing", return_value=self.associated), \
+                patch.object(self.client, "runtime", return_value=self.receipt), \
+                patch.object(node_ssh, "json_command", return_value={"result": self.info}):
+            result = self.verify(activate=True)
+            self.assertEqual(result["status"], "active")
+            published = nodes.snapshot(self.catalog)
+            peer = published["registry"]["nodes"][1]
+            self.assertEqual(peer["ssh"]["core_state_id"], self.state_id)
+            self.assertEqual(peer["id"], self.core_id)
+            self.assertEqual(self.verify(activate=True), result)
+            self.assertEqual(nodes.snapshot(self.catalog), published)

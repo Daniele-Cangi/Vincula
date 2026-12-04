@@ -183,6 +183,8 @@ class Client:
             return _unwrap(_json_reply(_encode({"result": result}), None), b"", None)
         if node.route is None or not node.route.configured():
             raise ValueError("The registered peer has no available explicit SSH route.")
+        if node.route.core_state_id is not None:
+            raise ValueError("The autonomous copy worker requires a binary-capable peer connection.")
         command = transfer_wire.fixed_command(node.family) if action == "large-files" else binding_command(node.family)
         argv = [str(node_ssh.executable("ssh")), "-T", *node_ssh.OPTIONS, *node.route.options,
                 node.route.destination, command]

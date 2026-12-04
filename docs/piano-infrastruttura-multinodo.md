@@ -7,9 +7,10 @@ Il piano parte da `main` dopo la PR #8, commit `b470517`. I collaudi su ASUS Ubu
 ## Priorità prodotto: ambiente operativo multinodo a zero attrito
 
 L'aggiornamento del mandato del 29 novembre mette al primo posto professionisti,
-piccoli team e software house. Il criterio finale è aggiungere un computer,
-associarlo, autorizzarlo e permettere a un agente di usarlo senza ulteriori
-istruzioni manuali per IP, SSH, credenziali, runtime o registrazione dei programmi.
+piccoli team e software house. Il percorso di Vincula Professional è **Installa
+→ Rileva → Associa → Utilizza**. Durante l’associazione il proprietario conferma
+l’identità del controller e concede l’accesso Full in un unico passaggio. Full
+permette l’esecuzione nativa con i permessi OS dell’account del worker.
 
 L'ordine di lavoro è:
 
@@ -25,21 +26,46 @@ L'ordine di lavoro è:
 7. Consolidare aggiornamenti, trasferimenti e calcolo distribuito sulla base
    delle misure e dei collaudi reali.
 
-Ask e Full restano le scelte del proprietario. Non si aggiungono sandbox,
-orchestratori obbligatori o registrazioni preventive dei programmi. Le API
-rimangono generiche; una skill dedicata guiderà soprattutto il comportamento
-degli agenti. Si riutilizzano registro, SSH, identità gestite, worker e gestori
-OS esistenti. Discovery e Mobile non vengono modificati, e le prove non devono
-interrompere gli altri agenti.
+I flussi di configurazione generici conservano Ask e Full. Professional usa
+le API generiche per eseguire programmi nativi già disponibili sul nodo.
+Una skill dedicata guiderà il comportamento degli agenti. Il provisioning riusa
+registro, SSH, identità gestite, worker e gestori di servizi OS.
 
-La prima base del [bridge Discovery](discovery-core-bridge.md) osserva il
-contratto corrente senza renderlo una dipendenza obbligatoria. L'associazione
-Discovery e il collegamento D8 non installano ancora un nuovo Core: il passo
-successivo deve legare automaticamente identità associata, endpoint e chiavi
-pubbliche SSH, profilo Ask/Full e worker verificato. La sola presenza in rete
-non equivale all'autorizzazione a eseguire lavori.
+Il [bridge Discovery](discovery-core-bridge.md) e l’[ingresso Core su SSH](core-json-ingress.md)
+sono basi distinte. L’integrazione Professional deve legare l’identità associata
+all’endpoint SSH e alle chiavi pubbliche verificate. Dopo «Associa con accesso
+Full», Vincula deve gestire internamente il grant di provisioning, configurare
+SSH, attivare il worker e verificarne l’identità, il profilo e la disponibilità.
+Gli agenti già configurati vedono il nodo come utilizzabile dopo queste
+verifiche. Se una fase fallisce, l’operatore vede quale fase riprovare e
+l’operazione riprende dalla stessa associazione finché il consenso è valido.
 
-## Stato corrente: 29 novembre 2026
+## Lavoro ancora aperto
+
+L’obiettivo operativo è partire da un computer appena installato. Una sola
+associazione con accesso Full deve renderlo utilizzabile da un agente MCP
+già configurato. La qualifica parte dal quarto nodo virtuale, comprende
+recupero dopo un’interruzione e cambio di indirizzo, e si ripete su un nuovo
+PC quando disponibile. Le priorità successive sono operatività senza login,
+terminali nativi, affidabilità dei trasferimenti e aggiornamenti, calcolo
+distribuito e stabilità del desktop.
+
+L’ultima base collaudata su Ubuntu, Windows e Kali espone 40 strumenti MCP.
+Le nove combinazioni origine–destinazione hanno eseguito programmi nativi.
+La PR #52 aggiunge l’ingresso JSON dedicato e la PR #53 il pacchetto con
+Discovery e Mobile. [Collaudo sui tre PC](collaudo-core27-mcp40-20261202.md),
+[pacchetto Mobile](professional-mobile-package.md).
+
+| Priorità | Lavoro e criterio di completamento |
+| --- | --- |
+| 1. Associazione Professional | Il quarto nodo virtuale già predisposto si associa, viene pubblicato e accetta un lavoro dalla sessione MCP già aperta. Restano il passaggio autenticato delle chiavi e dell’identità Core, il bootstrap automatico del worker, la revoca operativa e il recupero del collegamento dopo cambio IP. |
+| 2. Operatività senza login | Completare il servizio di sistema Ubuntu, il worker e l’identità di servizio Windows. Qualificare ricezione e partenze delle connessioni dopo boot e sblocco del disco, senza login grafico. Kali è già stato collaudato come destinatario. |
+| 3. Terminali nativi | Collegare PTY su Linux e ConPTY su Windows. Verificare input e output progressivi, ridimensionamento, stop e riconnessione per Ask e Full. |
+| 4. Trasferimenti e aggiornamenti | Portare blocchi binari e staging sul canale Core, qualificare la copia autonoma end to end e chiudere per piattaforma aggiornamento, ripresa e rollback. |
+| 5. Calcolo distribuito | Usare località dei dati e costo di trasferimento nella scelta dei nodi. Misurare il vantaggio rispetto alla CPU locale in parallelo su carichi rappresentativi. |
+| 6. Desktop e rilascio | Verificare la stabilità prolungata del gruppo Windows–Ubuntu–Kali e i consensi Wayland. Collaudare su un quarto PC reale appena disponibile e completare la distribuzione firmata prevista dal pacchetto Mobile. |
+
+## Stato al 29 novembre 2026
 
 Le sezioni cronologiche successive conservano gli esiti delle singole revisioni;
 questa tabella distingue ciò che è disponibile dai requisiti ancora aperti.
@@ -106,6 +132,27 @@ Vincula Desktop aggiunge facoltativamente sessione grafica, condivisione di inpu
 Le fasi 2 e 3 condividono schema e interfacce. Il recupero del runtime e la CI possono procedere in parallelo alla progettazione del desktop. Le misure della fase 7 guidano i valori iniziali dello scheduler e le priorità dei trasferimenti.
 
 ## Aggiungere un nodo
+
+### Collaudo Professional
+
+1. Preparare un quarto nodo virtuale con identità e stato nuovi. Aprire una
+   sessione MCP su un catalogo di prova con tre nodi e mantenerla aperta.
+2. Far rilevare il quarto nodo via Discovery e verificare che una macchina
+   soltanto rilevata non possa ricevere lavori.
+3. Associare con accesso Full una volta e osservare il provisioning fino alla
+   disponibilità del worker. Ripetere dopo un’interruzione intermedia e
+   verificare che l’UUID del nodo e l’associazione vengano riutilizzati.
+4. Dalla stessa sessione MCP e da un’altra origine autorizzata, trovare il
+   nodo ed eseguire un programma nativo senza registrarlo. Verificare log,
+   codice di uscita e continuità dopo un cambio di indirizzo verificato.
+5. Ripetere il flusso su un computer appena installato. Verificare dopo
+   l’avvio del sistema che il worker sia disponibile prima del login grafico.
+
+Il collaudo virtuale usa registri, identità e stato indipendenti dalle
+installazioni in uso. Per il collaudo integrato va fissata la revisione del
+contratto Discovery effettivamente usata.
+
+### Configurazione generica
 
 Il flusso operativo parte da «Aggiungi nodo» nelle app oppure dal comando locale di configurazione per installazioni headless. L’operatore inserisce o importa UUID, nome, famiglia del sistema e coordinate di rete. Il runtime locale verifica i campi e mostra l’identità SSH da confermare mediante un dato ottenuto sul nuovo computer. Le chiavi private rimangono sulla loro origine.
 

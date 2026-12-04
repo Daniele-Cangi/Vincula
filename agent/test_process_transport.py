@@ -21,6 +21,21 @@ import server
 
 
 class ProcessTransportTests(unittest.TestCase):
+    def test_core_route_sends_a_fixed_command_and_fences_the_destination_state(self):
+        state = str(uuid4())
+        route = node_registry.Route("peer", (), core_state_id=state)
+        node = node_registry.Node(str(uuid4()), "peer", "linux", route=route)
+        request = {"action": "process", "operation": "info", "protocol_version": 1}
+        with patch.object(node_ssh, "json_command", return_value={"result": {}}) as execute:
+            server.remote_request(node, request)
+        args, options = execute.call_args
+        self.assertEqual(args, (route, node_ssh.CORE_RPC_COMMAND))
+        self.assertEqual(json.loads(options["input_data"][9:]), {**request, "expected_core_state_id": state})
+        with patch.object(subprocess, "run") as process:
+            with self.assertRaisesRegex(ValueError, "fixed Core JSON route"):
+                node_ssh.run(route, "sftp", ("-q",), (), subprocess.DEVNULL, timeout=1)
+            process.assert_not_called()
+
     def test_one_mib_response_bound_accepts_complete_json_and_rejects_oversize(self):
         route = node_registry.Route("peer", ())
         limit = 1024 * 1024

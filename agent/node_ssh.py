@@ -15,6 +15,7 @@ from tempfile import NamedTemporaryFile, TemporaryFile
 WINDOWS = sys.platform == "win32"
 EMPTY_CONFIG = "NUL" if WINDOWS else "/dev/null"
 PROBE_TIMEOUT = 12
+CORE_RPC_COMMAND = "vincula-core-json-v1"
 OPTIONS = (
     "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
     "-o", "ConnectTimeout=6", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
@@ -51,6 +52,8 @@ def environment():
 def run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
     if route is None or not route.configured():
         raise ValueError("The registered node has no configured SSH route.")
+    if route.core_state_id is not None and (program != "ssh" or tuple(args) != (CORE_RPC_COMMAND,)):
+        raise ValueError("This operation needs a transport other than the fixed Core JSON route.")
     # Use regular files for Windows OpenSSH, which can leave a captured pipe open.
     with TemporaryFile() as stderr:
         subprocess.run([executable(program), *flags, *OPTIONS, *route.options, route.destination, *args],
@@ -81,6 +84,28 @@ def json_command(route, command, *, input_data=None, output_limit=256 * 1024, ti
         if len(raw) > output_limit:
             raise ValueError("SSH JSON response exceeds its limit.")
         return json.loads(raw)
+
+
+def core_json(route, request, *, output_limit=256 * 1024):
+    import wire_framing
+
+    if route.core_state_id is not None and request["action"] != "node-info":
+        request = {**request, "expected_core_state_id": route.core_state_id}
+    raw = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    packet = wire_framing.pack(raw, wire_framing.MAX_WIRE_BYTES)
+    return json_command(route, CORE_RPC_COMMAND, input_data=packet, output_limit=output_limit)
+
+
+def core_node_info(route, node_id, family):
+    reply = core_json(route, {"action": "node-info"}, output_limit=4096)
+    if not isinstance(reply, dict) or set(reply) != {"result"} or not isinstance(reply["result"], dict):
+        raise ValueError("The destination did not return Core node information.")
+    info = reply["result"]
+    if (type(info.get("protocol_version")) is not int or info["protocol_version"] != 1
+            or info.get("node_id") != node_id or info.get("os_family") != family
+            or info.get("state_id") != route.core_state_id):
+        raise ValueError("The destination Core identity or protocol differs.")
+    return info
 
 
 def copy(route, command, directory):

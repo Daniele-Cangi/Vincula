@@ -413,6 +413,8 @@ class DesktopSSHTransport:
         else:
             if node.route is None or not node.route.configured():
                 raise ValueError("The desktop node has no configured pinned SSH route.")
+            if node.route.core_state_id is not None:
+                raise ValueError("Configure a desktop connection for this Core-only node.")
             argv = [str(node_ssh.executable("ssh")), "-T", *node_ssh.OPTIONS, *node.route.options,
                     node.route.destination, fixed_remote_command(node.family, mode)]
         return await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE,

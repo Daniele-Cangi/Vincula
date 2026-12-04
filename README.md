@@ -227,8 +227,10 @@ packaging](docs/catalogo-gui.md). Remote-display support and the managed input g
 
 ## Roadmap
 
-The target experience is **install → associate → authorize → use**, for professionals, individuals and small teams. The [multi-node
-plan](docs/piano-infrastruttura-multinodo.md) orders the remaining work:
+The target Vincula Professional experience is **install → discover → associate → use**. The owner confirms the controller identity and
+grants Full access together when associating the computer. Full allows native execution with the worker account's OS permissions.
+Core then provisions and verifies the connection and worker and makes the ready node available to already configured MCP agents.
+The [multi-node plan](docs/piano-infrastruttura-multinodo.md) orders the remaining work:
 
 1. Complete fresh-node setup with minimal operator intervention.
 2. Evolve the Discovery bridge into verified pairing and Core provisioning, keeping its
@@ -239,9 +241,9 @@ plan](docs/piano-infrastruttura-multinodo.md) orders the remaining work:
 6. Qualify operation independently of graphical login.
 7. Consolidate updates, transfers, recovery and data-aware heterogeneous computing.
 
-The decisive **future** test is to add an unprepared fourth computer, authorize it once, then execute a real task from a new agent project
-and another authorized origin, including a later endpoint change. A coordination skill may guide agents; no mandatory orchestrator, program
-catalog or additional OS sandbox is part of this product requirement.
+The acceptance test starts with a fresh fourth node and an already configured MCP session. After the owner associates the node once, the
+agent should see it and run a native task. The test should also cover a second authorized origin and a later endpoint change. An isolated
+virtual node can exercise the software flow before qualification on a new computer. An optional coordination skill can guide agents.
 
 ## Development and documentation
 

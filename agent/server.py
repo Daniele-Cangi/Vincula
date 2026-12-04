@@ -250,6 +250,11 @@ def node_status(node):
     if not is_local and (node.route is None or not node.route.configured()):
         return NodeStatus(**metadata, availability="not_configured", metrics=None)
     try:
+        if not is_local and node.route.core_state_id is not None:
+            worker = node_ssh.core_node_info(node.route, node.node_id, node.family).get("worker")
+            available = (isinstance(worker, dict) and worker.get("fresh") is True
+                         and worker.get("protocol_version") == jobs.resource_policy.PROTOCOL_VERSION)
+            return NodeStatus(**metadata, availability="available" if available else "unavailable", metrics=None)
         metrics = read_metrics(node, is_local)
     except (windows_ssh.LinkError, OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
         # Keep private paths, account names and SSH diagnostics off the MCP connection.
@@ -359,6 +364,8 @@ def windows_framed_command(command):
 
 
 def remote_request(node, request):
+    if node.route is not None and node.route.core_state_id is not None:
+        return node_ssh.core_json(node.route, request, output_limit=jobs.direct_execution.MAX_RESPONSE_BYTES)
     raw = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if request.get("action") == "process":
         if len(raw) > jobs.direct_execution.MAX_TRANSPORT_BYTES:
@@ -1128,6 +1135,8 @@ def execute_transfer(transfer_id, source, destination):
     destination_node = registered_node(destination.node_id)
     if source_node.node_id == destination_node.node_id:
         raise ValueError("Choose endpoints on different registered nodes.")
+    if any(node.route and node.route.core_state_id is not None for node in (source_node, destination_node)):
+        raise ValueError("SFTP transfers require a file transport supported by both endpoints.")
     with jobs.transaction() as db:
         jobs.files.save_plan(db, str(transfer_id), {
             "source": source.model_dump(), "destination": destination.model_dump(),

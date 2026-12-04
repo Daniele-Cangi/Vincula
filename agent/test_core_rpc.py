@@ -83,7 +83,7 @@ class CoreFrameTests(unittest.TestCase):
                 self.assertIn('original request ID', self.serve(packet)['error'])
 
     def test_every_existing_json_action_reaches_the_same_dispatcher(self):
-        for action in jobs.CORE_RPC_ACTIONS:
+        for action in jobs.CORE_RPC_ACTIONS - {'node-info'}:
             with self.subTest(action=action), patch.object(jobs, 'dispatch', return_value={}) as dispatch:
                 self.serve(self.frame({'action': action}))
                 dispatch.assert_called_once_with(action=action)
@@ -104,6 +104,14 @@ class CoreFrameTests(unittest.TestCase):
                     self.assertEqual(limit, len(raw))
                 else:
                     self.assertIn('original request ID', answer['error'])
+
+    def test_node_info_accepts_only_the_destination_catalog_binding(self):
+        with patch.object(jobs, '_core_node_info', side_effect=AssertionError('No node read')):
+            for fields in ({'catalog': '/other/catalog.json'}, {'node_id': str(uuid4())}, {'mode': 'full'}):
+                with self.subTest(fields=fields):
+                    self.assertIn('error', self.serve(self.frame({'action': 'node-info', **fields})))
+            self.assertIn('error', self.serve(self.frame({'action': 'node-info'}), 'python3 -'))
+        self.assertIn('error', self.serve(self.frame({'action': 'node-info'})))
 
 
 class CoreRuntimeTests(unittest.TestCase):
@@ -152,16 +160,17 @@ class CoreRuntimeTests(unittest.TestCase):
         self.assertEqual(0, prepared.returncode,
             'Private runtime preparation failed: ' +
             (prepared.stdout + prepared.stderr).decode('utf-8', 'replace')[:8192])
-        state = json.loads(prepared.stdout)['state_id']
+        identity = json.loads(prepared.stdout)
+        state = identity['state_id']
         helper = root / 'jobs.py'
 
         def cli(*args):
             return subprocess.run([sys.executable, '-I', '-B', str(helper), *args],
                 env=environment, capture_output=True, check=True, timeout=30)
 
-        def rpc(request):
+        def rpc(request, *options):
             data = self.frame(request)
-            answer = subprocess.run([sys.executable, '-I', '-B', str(helper), 'core-stdin'],
+            answer = subprocess.run([sys.executable, '-I', '-B', str(helper), 'core-stdin', *options],
                 env=environment, input=data, capture_output=True, check=True, timeout=15)
             self.assertEqual(b'', answer.stderr)
             return json.loads(answer.stdout)
@@ -169,6 +178,15 @@ class CoreRuntimeTests(unittest.TestCase):
         def policy():
             with closing(sqlite3.connect((root / 'jobs.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
                 return db.execute('SELECT mode FROM policy').fetchone()[0]
+
+        node_info = {'action': 'node-info'}
+        options = ('--catalog', str(catalog))
+        expected_info = {'protocol_version': 1, 'node_id': identity['node_id'], 'state_id': state,
+                         'os_family': 'windows' if jobs.WINDOWS else 'linux', 'mode': mode,
+                         'native_execution_enabled': True, 'worker': None}
+        self.assertEqual({'result': expected_info}, rpc(node_info, *options))
+        self.assertIn('error', rpc(node_info, '--catalog', 'relative.json'))
+        self.assertIn('error', rpc(node_info, '--catalog', str(home / 'missing.json')))
 
         worker = subprocess.Popen([sys.executable, '-I', '-B', str(helper), 'worker'],
             env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -181,6 +199,8 @@ class CoreRuntimeTests(unittest.TestCase):
                     break
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(.05)
+            observation = {field: info['worker'][field] for field in ('generation', 'protocol_version', 'fresh')}
+            self.assertEqual({'result': dict(expected_info, worker=observation)}, rpc(node_info, *options))
             marker = 'CORE_JSON_' + uuid4().hex
             request = {'action': 'process', 'operation': 'execute', 'protocol_version': 2,
                 'job_id': str(uuid4()), 'argv': [sys.executable, '-c',
@@ -191,7 +211,11 @@ class CoreRuntimeTests(unittest.TestCase):
             for invalid in (dict(request, operation='approve'), dict(request, approval_mode='full'),
                             dict(request, action='mode'), dict(request, python_source='print(1)')):
                 self.assertIn('error', rpc(invalid))
-            answer = rpc(request)
+            refused = rpc(dict(request, expected_core_state_id=str(uuid4())))
+            self.assertIn('Core state changed', refused['error'])
+            with closing(sqlite3.connect((root / 'jobs.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
+                self.assertIsNone(db.execute('SELECT id FROM jobs WHERE id=?', (request['job_id'],)).fetchone())
+            answer = rpc(dict(request, expected_core_state_id=state))
             self.assertIn('result', answer, answer)
             answer = answer['result']
             read = {'action': 'process', 'operation': 'read', 'protocol_version': 2,
@@ -216,6 +240,10 @@ class CoreRuntimeTests(unittest.TestCase):
             self.assertIn('error', rpc(dict(request, argv=[sys.executable, '-c', 'raise SystemExit(0)'])))
             self.assertEqual(value, rpc(read)['result'])
             self.assertEqual(mode, policy())
+            cli('shutdown')
+            self.assertEqual(0, worker.wait(timeout=15))
+            self.assertEqual({'result': dict(expected_info, worker=dict(observation, fresh=False))},
+                             rpc(node_info, *options))
         finally:
             if worker.poll() is None:
                 # Only this test's original child; no service or external PID.

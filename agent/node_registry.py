@@ -129,6 +129,7 @@ class Route:
     options: tuple[str, ...]
     required_files: tuple[Path, ...] = ()
     network: str | None = None
+    core_state_id: str | None = None
 
     def configured(self):
         return all(path.is_file() for path in self.required_files)
@@ -211,6 +212,7 @@ def identity_agent_options(value, identity):
 def ssh_route(data, empty_config, node_id):
     if not isinstance(data, dict) or data.keys() - {
         "host", "user", "port", "identity_file", "identity_agent", "known_hosts_file", "bind_address", "network",
+        "core_state_id",
     }:
         raise ValueError("Invalid SSH route fields.")
     host = host_address(data.get("host"))
@@ -224,6 +226,9 @@ def ssh_route(data, empty_config, node_id):
     network = data.get("network")
     if network is not None and (not isinstance(network, str) or not 1 <= len(network) <= 72):
         raise ValueError("The route network label must contain 1 to 72 characters.")
+    state_id = data.get("core_state_id")
+    if "core_state_id" in data and (not isinstance(state_id, str) or str(UUID(state_id)) != state_id):
+        raise ValueError("Use a canonical destination state UUID for the Core route.")
     options = ["-F", empty_config, "-i", str(identity), "-o", f"User={user}", "-o", f"Port={port}",
                "-o", f'UserKnownHostsFile="{known}"', "-o", f"GlobalKnownHostsFile={empty_config}",
                "-o", f"HostKeyAlias=vincula-{node_id}",
@@ -232,7 +237,7 @@ def ssh_route(data, empty_config, node_id):
         options += identity_agent_options(data["identity_agent"], identity)
     if data.get("bind_address") is not None:
         options += ["-o", f"BindAddress={ip_address(data['bind_address'])}"]
-    return Route(host, tuple(options), (identity, known), network)
+    return Route(host, tuple(options), (identity, known), network, state_id)
 
 
 def configured_route(entry, legacy, empty_config, node_id, family):

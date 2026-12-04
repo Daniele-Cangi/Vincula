@@ -6,6 +6,7 @@
 import argparse
 import base64
 from contextlib import ExitStack, closing, contextmanager, suppress
+from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
 import json
 import math
@@ -34,6 +35,7 @@ PAGE_LIMIT = 50
 SUMMARY = "id, program, state, exit_code, created, finished"
 ACTIVE = ("pending", "queued", "running", "stopping")
 LAUNCH_ACK_BYTES = 8192
+_EXPECTED_CORE_STATE = ContextVar("expected_core_state_id", default=None)
 
 def load_adapter(name):
     # The SSH entry point runs with Python -I, so load the installed adapter by absolute path.
@@ -262,6 +264,9 @@ def transaction():
     with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=rw", uri=True, timeout=5)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
+        expected = _EXPECTED_CORE_STATE.get()
+        if expected is not None and resource_policy.state_id(db) != expected:
+            raise ValueError("The destination Core state changed. Reverify the node before retrying.")
         yield db
 
 
@@ -1931,11 +1936,11 @@ def binding_frame_request(stream):
     return request
 
 
-CORE_RPC_COMMAND = "vincula-core-json-v1"
+CORE_RPC_COMMAND = node_ssh.CORE_RPC_COMMAND
 CORE_RPC_ACTIONS = frozenset({
     "list", "start", "status", "read", "stop", "batch", "resources", "process",
     "plan", "capability", "files", "discover", "shell", "large-files",
-    "copy-runtime", "copy-binding", "copy-metadata",
+    "copy-runtime", "copy-binding", "copy-metadata", "node-info",
 })
 
 
@@ -1976,17 +1981,54 @@ def core_rpc_request(stream, original_command):
     if (not isinstance(request, dict) or type(request.get("action")) is not str
             or request["action"] not in CORE_RPC_ACTIONS):
         raise ValueError("Unknown Core request action.")
+    if request["action"] == "node-info" and len(request) != 1:
+        raise ValueError("Core node information accepts no parameters.")
+    if "expected_core_state_id" in request:
+        expected = request["expected_core_state_id"]
+        if not isinstance(expected, str) or str(UUID(expected)) != expected:
+            raise ValueError("Use a canonical expected Core state UUID.")
     return request
 
 
-def core_rpc_serve(source, output, original_command):
+def _core_node_info(catalog):
+    if catalog is None or not catalog.is_absolute():
+        raise ValueError("Core node information requires a destination catalog.")
+    family = "windows" if WINDOWS else "linux"
+    try:
+        registry = node_registry.load_service(catalog, family, "NUL" if WINDOWS else "/dev/null")
+        # A deferred read transaction keeps the identity and worker observation
+        # on one database snapshot without taking a write reservation.
+        with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True, timeout=5)) as db, db:
+            db.execute("BEGIN")
+            state_id = resource_policy.state_id(db)
+            access_mode = mode(db)
+            native_enabled = direct_execution.support(db)["enabled"]
+            worker = resource_policy.worker_status(db)
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, RecursionError):
+        raise ValueError("Core node information is unavailable.") from None
+    return {"protocol_version": 1, "node_id": registry.local_id, "os_family": family,
+            "state_id": state_id, "mode": access_mode, "native_execution_enabled": native_enabled,
+            "worker": {field: worker[field] for field in ("generation", "protocol_version", "fresh")}
+            if worker is not None else None}
+
+
+def core_rpc_serve(source, output, original_command, *, catalog=None):
     """Dispatch exactly once; a lost reply must be read/retried by original ID.
 
     Never initialize a missing runtime, approve a request, or restart a worker.
     Binary large-file blocks keep their existing separate transfer_wire ingress.
     """
     try:
-        reply = {"result": dispatch(**core_rpc_request(source, original_command))}
+        request = core_rpc_request(source, original_command)
+        if request["action"] == "node-info":
+            result = _core_node_info(catalog)
+        else:
+            binding = _EXPECTED_CORE_STATE.set(request.pop("expected_core_state_id", None))
+            try:
+                result = dispatch(**request)
+            finally:
+                _EXPECTED_CORE_STATE.reset(binding)
+        reply = {"result": result}
     except (ValueError, KeyError, TypeError, sqlite3.Error, OSError, RuntimeError) as error:
         reply = {"error": str(error)}
     try:
@@ -2065,7 +2107,8 @@ def main():
     commands.add_parser("journal-stdin")
     commands.add_parser("journal-framed-stdin")
     commands.add_parser("process-stdin")
-    commands.add_parser("core-stdin", help="Fixed-purpose framed Core RPC; no owner CLI operations.")
+    core = commands.add_parser("core-stdin", help="Fixed-purpose framed Core RPC; no owner CLI operations.")
+    core.add_argument("--catalog", type=Path, help="Destination-local catalog for the node-info action.")
     commands.add_parser("large-files-stdin")
     commands.add_parser("copy-binding-framed-stdin")
     args = parser.parse_args()
@@ -2076,7 +2119,8 @@ def main():
             parser.error("The local JSON document exceeds 16 KiB.")
         args.document = json.loads(raw)
     if args.command == "core-stdin":
-        core_rpc_serve(sys.stdin.buffer, sys.stdout.buffer, os.environ.get("SSH_ORIGINAL_COMMAND"))
+        core_rpc_serve(sys.stdin.buffer, sys.stdout.buffer, os.environ.get("SSH_ORIGINAL_COMMAND"),
+                       catalog=args.catalog)
     elif args.command == "init":
         initialize()
     elif args.command == "worker":

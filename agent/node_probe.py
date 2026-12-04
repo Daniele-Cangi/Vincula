@@ -471,6 +471,21 @@ def _probe(selection, path, node_id):
     elif not selection.route.configured():
         checks["ssh"]["reason"] = "local_identity_unavailable"
         return checks
+    elif selection.route.core_state_id is not None:
+        try:
+            info = node_ssh.core_node_info(selection.route, node_id, selection.entry["family"])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return _failed_checks(checks, "probe_failed", local)
+        checks["ssh"] = {"state": "authenticated"}
+        checks["identity"] = {"state": "match"}
+        checks["helper"] = {"state": "compatible_protocol", "protocol_version": info["protocol_version"]}
+        if info.get("mode") in ("ask", "full") and type(info.get("native_execution_enabled")) is bool:
+            checks["policy"] = {"state": "observed", "mode": info["mode"],
+                                "native_enabled": info["native_execution_enabled"]}
+        worker = info.get("worker")
+        if isinstance(worker, dict) and worker.get("fresh") is True:
+            checks["worker"] = {"state": "observed", "protocol_version": worker.get("protocol_version")}
+        return checks
     else:
         command = _remote_launcher(selection.entry["family"])
         argv = [node_ssh.executable("ssh"), "-T", *node_ssh.OPTIONS, *selection.route.options,
