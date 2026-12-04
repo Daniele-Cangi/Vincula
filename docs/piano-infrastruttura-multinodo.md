@@ -93,6 +93,14 @@ l’anteprima del suo `ExecStart`, senza intervenire sul worker attivo.
 Sul servizio reale restano da collegare il selettore e autorizzare l’avvio
 su richiesta. [Procedura e collaudo riproducibile](local-core-setup.md#collaudo-del-passaggio-fra-worker).
 
+Il commit `69f80bd` ha superato 15 casi nativi in unità isolate su
+Ubuntu e altrettanti su Kali. Le prove con arresto del processo hanno
+coperto la sostituzione a metà degli helper, il cambio del riferimento
+al rilascio, l’interruzione del rollback e il rollback di un candidato
+il cui avvio è fallito. Il recupero conserva identità del database,
+permessi degli helper e rilascio precedente prima di riaprire
+l’ammissione. [Comando di recupero](local-core-setup.md#riprendere-unattivazione-interrotta).
+
 ## Stato al 29 novembre 2026
 
 Le sezioni cronologiche successive conservano gli esiti delle singole revisioni;
