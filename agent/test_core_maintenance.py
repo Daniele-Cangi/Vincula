@@ -78,6 +78,12 @@ class CoreMaintenanceTests(unittest.TestCase):
     def create_job(self, db, state):
         db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?)", (str(uuid4()), "fixture", "[]", state, None, 1, None))
 
+    def copy_capability(self, source):
+        if jobs.WINDOWS:
+            return None
+        runtime = SimpleNamespace(__file__=str(source))
+        return {"version": 1, "helpers_sha256": jobs.copy_controller.helper_digest(runtime)}
+
     def test_defers_for_existing_work_or_held_custody_and_reopens_for_original_worker(self):
         process = self.launch([str(self.original), "worker"])
         generation = self.observe(process)
@@ -127,9 +133,7 @@ class CoreMaintenanceTests(unittest.TestCase):
             restored = self.launch([str(self.original), "worker"])
             selected = self.observe(restored)
             self.assertNotEqual(selected, generation)
-            capability = {"version": 1, "helpers_sha256":
-                          jobs.copy_controller.helper_digest(SimpleNamespace(__file__=str(self.original)))}
-            receipt = fence.release(selected, expected_capability=capability)
+            receipt = fence.release(selected, expected_capability=self.copy_capability(self.original))
             self.assertEqual(receipt["state_id"], self.state_id)
             self.assertEqual(receipt["generation"], selected)
         self.assertEqual(self.gates(), {})
@@ -144,8 +148,7 @@ class CoreMaintenanceTests(unittest.TestCase):
             data = self.original.with_name(name).read_bytes()
             (candidate / name).write_bytes(data + b"\n# Candidate fixture\n" if name == "jobs.py" else data)
         helper = candidate / "jobs.py"
-        capability = {"version": 1, "helpers_sha256":
-                      jobs.copy_controller.helper_digest(SimpleNamespace(__file__=str(helper)))}
+        capability = self.copy_capability(helper)
         original = self.launch([str(self.original), "worker"])
         generation = self.observe(original)
         with maintenance.AdmissionFence(self.root, self.receipts, str(uuid4())) as fence:
