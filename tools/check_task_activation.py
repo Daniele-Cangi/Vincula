@@ -150,7 +150,11 @@ def check(scheduler, folder, home, fail, *, interruption=None, background=False)
         report = {}
         if background:
             expected_key = current if status == "activated" else older
-            assert jobs.node_ssh.read_managed_keys(key_file)[1] == {controller: expected_key}
+            actual_keys = jobs.node_ssh.read_managed_keys(key_file)[1]
+            assert actual_keys == {controller: expected_key}, {
+                "status": status, "ssh_authorizations": result.get("ssh_authorizations"),
+                "preserved_original": actual_keys == {controller: older},
+            }
             if status == "activated":
                 assert result["ssh_authorizations"] == {"status": "checked", "updated": 1, "retained": 0}
             report["managed_key_preserved"] = True
