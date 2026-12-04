@@ -4,7 +4,6 @@
 """Prepare or pair a Core receiver using a locally authorized Ed25519 public key."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import json
 import os
@@ -23,14 +22,11 @@ import local_setup
 import node_access
 import node_enrollment
 import node_owner
-import node_registry
 import nodes
 import transfer_storage
 
 
-KEYS_FILE = "core-authorized-keys"
-HEADER = b"# Vincula Core SSH authorizations v1\n"
-MAX_BYTES = 64 * 1024
+KEYS_FILE = jobs.node_ssh.KEYS_FILE
 
 
 def require(condition, message):
@@ -63,80 +59,26 @@ def account_name():
     return pwd.getpwuid(os.getuid()).pw_name
 
 
-def command_prefix(catalog, state_id):
+def forced_command(catalog, state_id, binding=None):
     if jobs.WINDOWS:
         import windows_receiver
 
-        command = windows_receiver.forced_command(catalog, state_id)
-    else:
-        command = shlex.join(["/usr/bin/env", "HOME=" + str(Path.home()), sys.executable, "-I", "-B",
-                              str(jobs.ROOT / "jobs.py"), "core-stdin", "--catalog", str(catalog),
-                              "--state-id", state_id])
+        return windows_receiver.forced_command(catalog, state_id, binding)
+    arguments = ["/usr/bin/env", "HOME=" + str(Path.home()), sys.executable, "-I", "-B",
+                 str(jobs.ROOT / "jobs.py"), "core-stdin", "--catalog", str(catalog), "--state-id", state_id]
+    if binding:
+        arguments += ["--key-binding", binding]
+    return shlex.join(arguments)
+
+
+def key_entry(catalog, state_id, key, binding):
+    command = forced_command(catalog, state_id, binding)
     require(command.isprintable(), "Use worker and catalog paths without control characters.")
     quoted = command.replace('"', '\\"')
-    return f'restrict,command="{quoted}" ssh-ed25519 '.encode("utf-8")
+    return jobs.node_ssh.ManagedKey(f'restrict,command="{quoted}"'.encode("utf-8"), key, binding)
 
 
-@contextmanager
-def authorization_lock(root):
-    if jobs.WINDOWS:
-        with node_registry.registry_guard():
-            yield
-        return
-    import fcntl
-
-    path = root / ".core-authorizations.lock"
-    with ExitStack() as cleanup:
-        try:
-            stream = cleanup.enter_context(transfer_storage._open(path, create=True, write=True, private=True))
-        except FileExistsError:
-            stream = cleanup.enter_context(transfer_storage._open(path, write=True, private=True))
-        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
-
-
-def read_keys(path, prefix):
-    try:
-        with transfer_storage._open(path, private=True) as stream:
-            raw = stream.read(MAX_BYTES + 1)
-    except FileNotFoundError:
-        return None, {}
-    require(len(raw) <= MAX_BYTES and raw.startswith(HEADER), "The managed SSH authorization file is invalid.")
-    entries = {}
-    for line in raw[len(HEADER):].splitlines(keepends=True):
-        require(line.startswith(prefix) and line.endswith(b"\n"),
-                "The SSH authorization is bound to another command or runtime.")
-        key, marker = line[len(prefix):-1].decode("ascii").split(" ", 1)
-        require(marker.startswith("vincula-core:"), "The SSH authorization marker is invalid.")
-        controller = canonical_id(marker.removeprefix("vincula-core:"))
-        parsed = node_enrollment.ed25519_public_key("ssh-ed25519 " + key)
-        require(controller not in entries and parsed not in entries.values(), "Duplicate receiver authorization.")
-        entries[controller] = parsed
-    return raw, entries
-
-
-def write_keys(path, prefix, original, entries):
-    record = HEADER + b"".join(prefix + f"{key['key']} vincula-core:{controller}\n".encode("ascii")
-                               for controller, key in sorted(entries.items()))
-    require(len(record) <= MAX_BYTES and all(len(line) < 8192 for line in record.splitlines()),
-            "The receiver SSH authorizations exceed the OpenSSH input limits.")
-    stage = path.parent / (".core-keys-" + uuid4().hex)
-    try:
-        with transfer_storage._open(stage, create=True, write=True, private=True) as stream:
-            stream.write(record)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if original is None:
-            transfer_storage.publish_new(stage, path)
-        else:
-            require(read_keys(path, prefix)[0] == original, "The SSH authorization file changed.")
-            os.replace(stage, path)
-        transfer_storage._sync_directory(path.parent)
-    finally:
-        stage.unlink(missing_ok=True)
-
-
-def update_key(catalog, controller_id, public_key, state_id, *, revoke=False):
+def update_key(catalog, controller_id, public_key, state_id, *, revoke=False, professional=False):
     """Reconcile only an exact owner-owned entry in the dedicated OpenSSH file."""
     owner_only()
     controller_id, state_id = canonical_id(controller_id), canonical_id(state_id)
@@ -146,11 +88,14 @@ def update_key(catalog, controller_id, public_key, state_id, *, revoke=False):
     path = root / KEYS_FILE
     runtime = node_owner.runtime_for(root)
     node_access._ancestors(runtime, path)
-    prefix = command_prefix(catalog, state_id)
-    with authorization_lock(root):
-        before, entries = read_keys(path, prefix)
+    store = jobs.node_ssh
+    with store.locked_managed_keys(root) as path:
+        before, entries = store.read_managed_keys(path)
         existing = entries.get(controller_id)
-        require(existing in (None, key), "A different controller key is already recorded.")
+        if existing:
+            require(existing.key == key["key"], "A different controller key is already recorded.")
+            require(existing == key_entry(catalog, state_id, existing.key, existing.binding),
+                    "The SSH authorization is bound to another command or runtime.")
         if revoke:
             changed = existing is not None
             if changed:
@@ -160,24 +105,28 @@ def update_key(catalog, controller_id, public_key, state_id, *, revoke=False):
             node_access._paths(runtime, catalog, info["node_id"])
             require(info["state_id"] == state_id and info["native_execution_enabled"],
                     "The prepared Core state or native execution policy changed.")
-            require(existing is not None or key not in entries.values(),
+            require(existing is not None or all(entry.key != key["key"] for entry in entries.values()),
                     "This key already belongs to another controller.")
-            changed = existing is None
-            entries[controller_id] = key
+            binding = existing.binding if existing else None
+            if professional and binding is None:
+                binding = str(uuid4())
+            entry = key_entry(catalog, state_id, key["key"], binding)
+            changed = existing != entry
+            entries[controller_id] = entry
         if changed:
-            write_keys(path, prefix, before, entries)
+            store.write_managed_keys(path, before, entries)
     return {"controller_id": controller_id, "state_id": state_id, "authorized_keys_file": str(path),
             "fingerprint": key["fingerprint"], "authorized": not revoke, "changed": changed}
 
 
-def prepare(profile, catalog, controller_id, public_key):
+def prepare(profile, catalog, controller_id, public_key, *, professional=False):
     """Apply the received owner selection, then prepare the restricted key."""
     owner_only()
     require(not jobs.WINDOWS, "Use installed join with the Windows Core worker.")
     canonical_id(controller_id)
     node_enrollment.ed25519_public_key(public_key)
     result = local_setup.setup(profile, catalog=catalog)
-    key = update_key(result["catalog"], controller_id, public_key, result["state_id"])
+    key = update_key(result["catalog"], controller_id, public_key, result["state_id"], professional=professional)
     return {**result, "ssh_authorization": key}
 
 
@@ -282,11 +231,12 @@ def join(args, catalog, endpoints, host_key):
     if installed:
         require(controller["artifact_sha256"] == installed.pin, "The controller approved a different Core package.")
         require_installed_worker(installed)
-        update_key(catalog, controller["origin_id"], controller["public_key"], installed.state_id)
+        update_key(catalog, controller["origin_id"], controller["public_key"], installed.state_id, professional=True)
         state_id = installed.state_id
     else:
         professional.verify_runtime_artifact(release, controller["artifact_sha256"])
-        state_id = prepare("full", catalog, controller["origin_id"], controller["public_key"])["state_id"]
+        state_id = prepare("full", catalog, controller["origin_id"], controller["public_key"],
+                           professional=True)["state_id"]
     receiver = {"state_id": state_id,
                 "invitation": node_enrollment.create_invitation(catalog, endpoints, host_key)}
     worker = None

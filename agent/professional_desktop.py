@@ -110,6 +110,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("options")
     commands.add_parser("join")
+    revoke = commands.add_parser("revoke")
+    revoke.add_argument("--node", required=True)
     pair = commands.add_parser("pair")
     pair.add_argument("--origin", required=True)
     pair.add_argument("--bind", required=True)
@@ -120,6 +122,11 @@ def main(argv=None):
 
         return receive(["join", "--installed"])
     try:
+        if args.action == "revoke":
+            result = professional.revoke_route(nodes.registry_path(desktop=True), args.node)
+            status = result.pop("status")
+            emit(status, **result)
+            return 0 if status == "key_withdrawn" else 1
         from professional_handoff import PairingCancelled, SESSION_SECONDS, pair_core
 
         catalog = nodes.registry_path(desktop=True)

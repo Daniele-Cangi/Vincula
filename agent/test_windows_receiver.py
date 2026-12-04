@@ -33,17 +33,25 @@ class WindowsReceiverTests(unittest.TestCase):
                 "assert sys.argv[4] == '--state-id' and Path(sys.argv[3]).read_text() == sys.argv[5]\n"
                 "assert Path(os.environ['LOCALAPPDATA']) == Path(__file__).parent.parent\n"
                 "assert sys.argv[5] == " + repr(state_id) + "\n"
-                "if os.environ.get('SSH_ORIGINAL_COMMAND') != 'vincula-core-json-v1':\n"
+                "if os.environ.get('SSH_ORIGINAL_COMMAND') == 'vincula-core-withdraw-v1':\n"
+                "    assert sys.argv[6] == '--key-binding' and len(sys.argv[7]) == 36\n"
+                "elif os.environ.get('SSH_ORIGINAL_COMMAND') != 'vincula-core-json-v1':\n"
                 "    raise SystemExit(19)\n"
                 "sys.stdout.buffer.write(sys.stdin.buffer.read())\n", encoding="utf-8")
             with patch.object(windows_receiver.jobs, "ROOT", worker):
                 command = windows_receiver.forced_command(catalog, state_id)
+                bound = windows_receiver.forced_command(catalog, state_id, str(uuid4()))
             shell = Path(win32api.GetSystemDirectory()) / "cmd.exe"
             raw = b'{"action":"node-info"}\r\n\x00'
             packet = wire_framing.pack(raw, wire_framing.MAX_WIRE_BYTES)
-            for requested, code, output in (
-                    ("vincula-core-json-v1", 0, packet), ("echo outside-core", 19, b"")):
+            for launcher, requested, code, output in (
+                    (command, "vincula-core-json-v1", 0, packet),
+                    (command, "vincula-core-withdraw-v1", 19, b""),
+                    (bound, "vincula-core-json-v1", 0, packet),
+                    (bound, "vincula-core-withdraw-v1", 0, packet),
+                    (bound, "echo outside-core", 19, b"")):
                 with self.subTest(requested=requested):
-                    result = subprocess.run([str(shell), "/D", "/S", "/C", command], input=packet,
+                    self.assertLess(len(launcher), 8192)
+                    result = subprocess.run([str(shell), "/D", "/S", "/C", launcher], input=packet,
                         capture_output=True, timeout=15, env={**os.environ, "SSH_ORIGINAL_COMMAND": requested})
                     self.assertEqual((result.returncode, result.stdout), (code, output), result.stderr)

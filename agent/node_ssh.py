@@ -3,7 +3,9 @@
 
 """Execute fixed Vincula operations over an operator-configured OpenSSH route."""
 
-from contextlib import ExitStack
+import base64
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 import json
 import math
 import os
@@ -11,11 +13,16 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryFile
+from uuid import UUID, uuid4
 
 WINDOWS = sys.platform == "win32"
 EMPTY_CONFIG = "NUL" if WINDOWS else "/dev/null"
 PROBE_TIMEOUT = 12
 CORE_RPC_COMMAND = "vincula-core-json-v1"
+CORE_WITHDRAW_COMMAND = "vincula-core-withdraw-v1"
+KEYS_FILE = "core-authorized-keys"
+KEYS_HEADER = b"# Vincula Core SSH authorizations v1\n"
+KEYS_LIMIT = 64 * 1024
 OPTIONS = (
     "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
     "-o", "ConnectTimeout=6", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
@@ -27,7 +34,7 @@ class DiscoveryAuthorizationError(ValueError):
     """The bound Professional route cannot prove current authorization."""
 
 
-def require_discovery_authorization(link):
+def discovery_authorization(link):
     # Installed worker helpers and legacy routes don't depend on Discovery.
     from professional import Discovery
 
@@ -37,8 +44,118 @@ def require_discovery_authorization(link):
         raise DiscoveryAuthorizationError("The route's Discovery authorization could not be verified.") from None
     if result["controller_id"] != link.controller_id:
         raise DiscoveryAuthorizationError("The route's Discovery controller no longer matches.")
-    if result["node"]["authorization"] != "associated":
+    return result["node"]["authorization"]
+
+
+def require_discovery_authorization(link):
+    if discovery_authorization(link) != "associated":
         raise DiscoveryAuthorizationError("This Professional node was revoked in Discovery.")
+
+
+@dataclass(frozen=True)
+class ManagedKey:
+    command: bytes
+    key: str
+    binding: str | None
+
+    def line(self, controller):
+        suffix = ":" + self.binding if self.binding else ""
+        return self.command + f" ssh-ed25519 {self.key} vincula-core:{controller}{suffix}\n".encode("ascii")
+
+
+def _key_uuid(value):
+    if len(value) != 36 or str(UUID(value)) != value:
+        raise ValueError("Invalid Core SSH identity.")
+    return value
+
+
+def read_managed_keys(path):
+    import transfer_storage
+
+    try:
+        with transfer_storage._open(path, private=True) as stream:
+            data = stream.read(KEYS_LIMIT + 1)
+    except FileNotFoundError:
+        return None, {}
+    if len(data) > KEYS_LIMIT or not data.startswith(KEYS_HEADER):
+        raise ValueError("Invalid managed Core SSH key file.")
+    rows, public_keys, bindings = {}, set(), set()
+    for line in data[len(KEYS_HEADER):].splitlines(keepends=True):
+        command, separator, tail = line.rpartition(b" ssh-ed25519 ")
+        if (not separator or not command.startswith(b'restrict,command="') or not command.endswith(b'"')
+                or not line.endswith(b"\n") or len(line) >= 8192):
+            raise ValueError("Invalid managed Core SSH key entry.")
+        key, marker = tail[:-1].decode("ascii").split(" ", 1)
+        wire = base64.b64decode(key, validate=True)
+        if (len(wire) != 51 or not wire.startswith(b"\0\0\0\x0bssh-ed25519\0\0\0\x20")
+                or base64.b64encode(wire).decode("ascii") != key):
+            raise ValueError("Invalid managed Ed25519 public key.")
+        if not marker.startswith("vincula-core:"):
+            raise ValueError("Invalid managed Core SSH key marker.")
+        controller, colon, binding = marker.removeprefix("vincula-core:").partition(":")
+        controller = _key_uuid(controller)
+        binding = _key_uuid(binding) if colon else None
+        if controller in rows or key in public_keys or binding is not None and binding in bindings:
+            raise ValueError("Duplicate managed Core SSH key entry.")
+        rows[controller] = ManagedKey(command, key, binding)
+        public_keys.add(key)
+        bindings.add(binding)
+    return data, rows
+
+
+@contextmanager
+def locked_managed_keys(root):
+    import node_registry
+    import transfer_storage
+
+    path = transfer_storage._directory(root, private=True) / KEYS_FILE
+    if WINDOWS:
+        with node_registry.registry_guard():
+            yield path
+        return
+    import fcntl
+
+    lock = root / ".core-authorizations.lock"
+    with ExitStack() as stack:
+        try:
+            stream = stack.enter_context(transfer_storage._open(lock, create=True, write=True, private=True))
+        except FileExistsError:
+            stream = stack.enter_context(transfer_storage._open(lock, write=True, private=True))
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield path
+
+
+def write_managed_keys(path, original, entries):
+    import transfer_storage
+
+    record = KEYS_HEADER + b"".join(entry.line(controller) for controller, entry in sorted(entries.items()))
+    if len(record) > KEYS_LIMIT or any(len(line) >= 8192 for line in record.splitlines()):
+        raise ValueError("The receiver SSH authorizations exceed the OpenSSH input limits.")
+    stage = path.parent / (".core-keys-" + uuid4().hex)
+    try:
+        with transfer_storage._open(stage, create=True, write=True, private=True) as stream:
+            stream.write(record)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if original is None:
+            transfer_storage.publish_new(stage, path)
+        else:
+            if read_managed_keys(path)[0] != original:
+                raise ValueError("The SSH authorization file changed.")
+            os.replace(stage, path)
+        transfer_storage._sync_directory(path.parent)
+    finally:
+        stage.unlink(missing_ok=True)
+
+
+def withdraw_managed_key(root, controller, binding):
+    with locked_managed_keys(root) as path:
+        original, entries = read_managed_keys(path)
+        current = entries.get(controller)
+        if not current or current.binding != binding:
+            raise ValueError("This Professional SSH grant is no longer current.")
+        del entries[controller]
+        write_managed_keys(path, original, entries)
 
 
 def executable(program):
@@ -74,6 +191,10 @@ def run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
         raise ValueError("This operation needs a transport other than the fixed Core JSON route.")
     if route.discovery is not None:
         require_discovery_authorization(route.discovery)
+    _run(route, program, flags, args, stdout, timeout=timeout, cwd=cwd, stdin=stdin)
+
+
+def _run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
     # Use regular files for Windows OpenSSH, which can leave a captured pipe open.
     with TemporaryFile() as stderr:
         subprocess.run([executable(program), *flags, *OPTIONS, *route.options, route.destination, *args],
@@ -126,6 +247,28 @@ def core_node_info(route, node_id, family):
             or info.get("state_id") != route.core_state_id):
         raise ValueError("The destination Core identity or protocol differs.")
     return info
+
+
+def withdraw_core_route(route, node_id, controller):
+    """Deliver only a key withdrawal for an already-revoked Professional route."""
+    import wire_framing
+
+    if route is None or route.discovery is None or not route.configured():
+        raise ValueError("Select a configured Professional Core route.")
+    if discovery_authorization(route.discovery) != "revoked":
+        raise ValueError("Withdraw requires a revoked Discovery association.")
+    request = {"node_id": node_id, "controller_id": controller, "state_id": route.core_state_id}
+    packet = wire_framing.pack(json.dumps(request).encode("ascii"), 4096)
+    with TemporaryFile() as source, TemporaryFile() as output:
+        source.write(packet)
+        source.seek(0)
+        _run(route, "ssh", ("-T",), (CORE_WITHDRAW_COMMAND,), output, timeout=PROBE_TIMEOUT, stdin=source)
+        output.seek(0)
+        raw = output.read(4097)
+    receipt = {"result": {**request, "withdrawn": True}}
+    if len(raw) > 4096 or json.loads(raw) != receipt:
+        raise ValueError("The receiver did not confirm withdrawal of this Core SSH key.")
+    return receipt["result"]
 
 
 def copy(route, command, directory):

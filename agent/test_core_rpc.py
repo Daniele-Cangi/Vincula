@@ -20,9 +20,9 @@ import jobs
 
 
 class CoreFrameTests(unittest.TestCase):
-    def serve(self, raw, command=jobs.CORE_RPC_COMMAND):
+    def serve(self, raw, command=jobs.CORE_RPC_COMMAND, **binding):
         output = io.BytesIO()
-        jobs.core_rpc_serve(io.BytesIO(raw), output, command)
+        jobs.core_rpc_serve(io.BytesIO(raw), output, command, **binding)
         return json.loads(output.getvalue())
 
     def frame(self, request):
@@ -39,6 +39,26 @@ class CoreFrameTests(unittest.TestCase):
                             jobs.CORE_RPC_COMMAND + '; /bin/sh', jobs.CORE_RPC_COMMAND + ' '):
                 with self.subTest(command=command):
                     self.assertIn('error', self.serve(b'', command))
+
+    def test_key_withdrawal_is_bound_to_the_authenticated_controller_and_state(self):
+        state, node, caller, binding = (str(uuid4()) for _ in range(4))
+        request = {"controller_id": caller, "node_id": node, "state_id": state}
+        command = jobs.node_ssh.CORE_WITHDRAW_COMMAND
+        runtime = {"state_id": state, "node_id": node}
+        with patch.object(jobs, "_bound_controller", return_value=caller), \
+                patch.object(jobs, "_core_node_info", return_value=runtime), \
+                patch.object(jobs.node_ssh, "withdraw_managed_key") as withdraw, \
+                patch.object(jobs, "dispatch", side_effect=AssertionError("Withdrawal must not invoke the job API")):
+            for wrong in ("controller_id", "state_id", "node_id"):
+                with self.subTest(wrong=wrong):
+                    frame = self.frame({**request, wrong: str(uuid4())})
+                    self.assertIn("error", self.serve(frame, command, state_id=state, key_binding=binding))
+            self.assertIn("error", self.serve(self.frame(request), command, state_id=state))
+            self.assertIn("error", self.serve(self.frame(request), command, state_id=str(uuid4()), key_binding=binding))
+            withdraw.assert_not_called()
+            answer = self.serve(self.frame(request), command, state_id=state, key_binding=binding)
+            self.assertEqual(answer, {"result": {**request, "withdrawn": True}})
+            withdraw.assert_called_once_with(jobs.ROOT, caller, binding)
 
     def test_malformed_ambiguous_and_oversize_frames_never_dispatch(self):
         maximum = jobs.direct_execution.MAX_TRANSPORT_BYTES

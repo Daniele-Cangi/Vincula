@@ -32,21 +32,27 @@ def default_host_key():
     return Path(node_ssh.environment()["PROGRAMDATA"]) / "ssh/ssh_host_ed25519_key.pub"
 
 
-def forced_command(catalog, state_id):
+def forced_command(catalog, state_id, binding=None):
     """Keep shell syntax fixed. Decode owner paths only inside PowerShell."""
     import win32api
 
     shell = Path(win32api.GetSystemDirectory()) / "WindowsPowerShell/v1.0/powershell.exe"
     professional.require(re.fullmatch(r"[a-zA-Z]:[a-zA-Z0-9._\\-]+", str(shell)) and shell.is_file(),
                          "The system Windows PowerShell executable must have a literal shell-safe path.")
-    arguments = subprocess.list2cmdline(["-I", "-B", str(jobs.ROOT / "jobs.py"), "core-stdin",
-                                         "--catalog", str(catalog), "--state-id", state_id])
+    arguments = ["-I", "-B", str(jobs.ROOT / "jobs.py"), "core-stdin",
+                 "--catalog", str(catalog), "--state-id", state_id]
+    guard = f"$env:SSH_ORIGINAL_COMMAND -cne '{node_ssh.CORE_RPC_COMMAND}'"
+    if binding:
+        arguments += ["--key-binding", binding]
+        guard = (f"$env:SSH_ORIGINAL_COMMAND -cnotin @('{node_ssh.CORE_RPC_COMMAND}',"
+                 f"'{node_ssh.CORE_WITHDRAW_COMMAND}')")
+    arguments = subprocess.list2cmdline(arguments)
     def literal(value):
         encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
         return f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'))"
 
     script = f"""$ErrorActionPreference = 'Stop'
-if ($env:SSH_ORIGINAL_COMMAND -cne '{node_ssh.CORE_RPC_COMMAND}') {{ exit 19 }}
+if ({guard}) {{ exit 19 }}
 function Read-Fully($stream, [byte[]]$buffer, [int]$offset, [int]$count) {{
     while ($count -gt 0) {{
         $size = $stream.Read($buffer, $offset, $count)

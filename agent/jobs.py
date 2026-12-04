@@ -1947,17 +1947,7 @@ CORE_RPC_ACTIONS = frozenset({
 })
 
 
-def core_rpc_request(stream, original_command):
-    """One fixed SSH purpose, using the existing bounded JSON frame.
-
-    This is an optional ingress for a future Core-specific authorized key, not
-    an SSH installer or an alternate queue. No source, CLI arguments, policy
-    setters or approval decisions are accepted here. Full still authorizes
-    arbitrary process argv through the destination's normal dispatcher.
-    """
-    if original_command != CORE_RPC_COMMAND:
-        raise ValueError("Use the fixed Vincula Core JSON command.")
-
+def _read_core_frame(stream, limit):
     def unique(pairs):
         value = {}
         for key, item in pairs:
@@ -1975,12 +1965,19 @@ def core_rpc_request(stream, original_command):
     def constant(_text):
         raise ValueError("Non-finite Core request number.")
 
-    raw = wire_framing.read(stream, direct_execution.MAX_TRANSPORT_BYTES)
+    raw = wire_framing.read(stream, limit)
     try:
-        request = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
-                             parse_float=finite, parse_constant=constant)
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+                          parse_float=finite, parse_constant=constant)
     except (UnicodeError, RecursionError):
         raise ValueError("Invalid Core JSON request.") from None
+
+
+def core_rpc_request(stream, original_command):
+    """Use the fixed Core purpose and dispatch only destination-authorized RPCs."""
+    if original_command != CORE_RPC_COMMAND:
+        raise ValueError("Use the fixed Vincula Core JSON command.")
+    request = _read_core_frame(stream, direct_execution.MAX_TRANSPORT_BYTES)
     if (not isinstance(request, dict) or type(request.get("action")) is not str
             or request["action"] not in CORE_RPC_ACTIONS):
         raise ValueError("Unknown Core request action.")
@@ -2015,27 +2012,39 @@ def _core_node_info(catalog):
             if worker is not None else None}
 
 
-def core_rpc_serve(source, output, original_command, *, catalog=None, state_id=None):
+def _bound_controller(key_binding):
+    path = transfer_storage._directory(ROOT, private=True) / node_ssh.KEYS_FILE
+    _, entries = node_ssh.read_managed_keys(path)
+    for controller, entry in entries.items():
+        if entry.binding == key_binding:
+            return controller
+    raise ValueError("This Professional SSH grant is no longer current.")
+
+
+def _withdraw_core_key(source, catalog, state_id, key_binding):
+    if not key_binding or not state_id:
+        raise ValueError("Key withdrawal requires a bound Professional SSH grant.")
+    request = _read_core_frame(source, 4096)
+    controller = _bound_controller(key_binding)
+    info = _core_node_info(catalog)
+    expected = {"node_id": info["node_id"], "state_id": info["state_id"], "controller_id": controller}
+    if state_id != info["state_id"] or request != expected:
+        raise ValueError("The SSH withdrawal does not match this grant and Core state.")
+    node_ssh.withdraw_managed_key(ROOT, controller, key_binding)
+    return {**expected, "withdrawn": True}
+
+
+def core_rpc_serve(source, output, original_command, *, catalog=None, state_id=None, key_binding=None):
     """Dispatch exactly once; a lost reply must be read/retried by original ID.
 
     Never initialize a missing runtime, approve a request, or restart a worker.
     Binary large-file blocks keep their existing separate transfer_wire ingress.
     """
     try:
-        request = core_rpc_request(source, original_command)
-        if request["action"] == "node-info":
-            result = _core_node_info(catalog)
-            if state_id is not None and result["state_id"] != state_id:
-                raise ValueError("The destination Core state changed. Reauthorize this route locally.")
+        if original_command == node_ssh.CORE_WITHDRAW_COMMAND:
+            result = _withdraw_core_key(source, catalog, state_id, key_binding)
         else:
-            expected = request.pop("expected_core_state_id", None)
-            if state_id is not None and expected not in (None, state_id):
-                raise ValueError("The destination Core state changed. Reverify the node before retrying.")
-            binding = _EXPECTED_CORE_STATE.set(state_id if state_id is not None else expected)
-            try:
-                result = dispatch(**request)
-            finally:
-                _EXPECTED_CORE_STATE.reset(binding)
+            result = _dispatch_core_request(source, original_command, catalog, state_id, key_binding)
         reply = {"result": result}
     except (ValueError, KeyError, TypeError, sqlite3.Error, OSError, RuntimeError) as error:
         reply = {"error": str(error)}
@@ -2046,6 +2055,25 @@ def core_rpc_serve(source, output, original_command, *, catalog=None, state_id=N
     if len(raw) + 1 > direct_execution.MAX_RESPONSE_BYTES:
         raw = b'{"error":"Core response exceeds its size limit; inspect the original request ID."}'
     output.write(raw + b"\n")
+
+
+def _dispatch_core_request(source, original_command, catalog, state_id, key_binding):
+    request = core_rpc_request(source, original_command)
+    if key_binding is not None:
+        _bound_controller(key_binding)
+    if request["action"] == "node-info":
+        result = _core_node_info(catalog)
+        if state_id is not None and result["state_id"] != state_id:
+            raise ValueError("The destination Core state changed. Reauthorize this route locally.")
+        return result
+    expected = request.pop("expected_core_state_id", None)
+    if state_id is not None and expected not in (None, state_id):
+        raise ValueError("The destination Core state changed. Reverify the node before retrying.")
+    binding = _EXPECTED_CORE_STATE.set(state_id if state_id is not None else expected)
+    try:
+        return dispatch(**request)
+    finally:
+        _EXPECTED_CORE_STATE.reset(binding)
 
 
 def main():
@@ -2118,6 +2146,7 @@ def main():
     core = commands.add_parser("core-stdin", help="Fixed-purpose framed Core RPC; no owner CLI operations.")
     core.add_argument("--catalog", type=Path, help="Destination-local catalog for the node-info action.")
     core.add_argument("--state-id", type=UUID, help="Bind a forced SSH authorization to this runtime state.")
+    core.add_argument("--key-binding", type=UUID, help="Bind the forced SSH command to an owner-managed key.")
     commands.add_parser("large-files-stdin")
     commands.add_parser("copy-binding-framed-stdin")
     args = parser.parse_args()
@@ -2129,7 +2158,8 @@ def main():
         args.document = json.loads(raw)
     if args.command == "core-stdin":
         core_rpc_serve(sys.stdin.buffer, sys.stdout.buffer, os.environ.get("SSH_ORIGINAL_COMMAND"),
-                       catalog=args.catalog, state_id=str(args.state_id) if args.state_id is not None else None)
+                       catalog=args.catalog, state_id=str(args.state_id) if args.state_id is not None else None,
+                       key_binding=str(args.key_binding) if args.key_binding is not None else None)
     elif args.command == "init":
         initialize()
     elif args.command == "worker":

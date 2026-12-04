@@ -69,10 +69,28 @@ collegamento SSH attivo. Una revoca, un’identità diversa o un profilo illeggi
 impediscono le nuove richieste su quella rotta anche in una sessione MCP
 già aperta con questa versione. Il catalogo conserva il nodo e il suo UUID.
 
-Questo controllo si applica al Core aggiornato. Le rotte manuali e le
-associazioni pubblicate prima dell’introduzione del collegamento esplicito
-continuano a usare la configurazione precedente. La rimozione della chiave
-dal ricevente e l’arresto di lavori già avviati sono operazioni distinte.
+Dal controller, l’operatore può ritirare la chiave di una nuova associazione
+Professional con un’unica operazione. Usa l’UUID Core mostrato in **Nodi**.
+
+```sh
+vincula-core professional revoke --node UUID_CORE
+```
+
+Il pacchetto desktop Windows espone lo stesso comando con
+`python -I -B agent/professional_desktop.py revoke --node UUID_CORE` nella
+directory del Core. Vincula registra la revoca in Discovery e usa la rotta
+SSH fissata per inviare un comando dedicato. Il ricevente confronta il
+nodo, lo stato Core e la chiave autenticata. La ricevuta `key_withdrawn`
+conferma la rimozione di quella sola chiave. I programmi già avviati
+continuano secondo la policy del worker.
+
+Se il ricevente è offline o manca la ricevuta, Vincula restituisce
+`withdrawal_unconfirmed`. Il blocco delle richieste Core resta in vigore
+e l’operatore può ripetere il comando quando il ricevente torna raggiungibile.
+La sospensione avviata direttamente in Discovery blocca subito la rotta al
+controller aggiornato. Il comando sopra completa il ritiro della chiave.
+Le rotte manuali e le chiavi create prima del vincolo al singolo controller
+mantengono il proprio flusso di revoca locale.
 
 ### Predisposizione OpenSSH su Windows
 
