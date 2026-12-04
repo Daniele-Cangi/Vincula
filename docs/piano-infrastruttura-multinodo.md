@@ -58,7 +58,7 @@ Discovery e Mobile. [Collaudo sui tre PC](collaudo-core27-mcp40-20261202.md),
 
 | Priorità | Lavoro e criterio di completamento |
 | --- | --- |
-| 1. Associazione Professional | Il bootstrap Linux prepara il runtime, autorizza la chiave dedicata e avvia il worker nella prova isolata. Il quarto nodo viene pubblicato e accetta un lavoro dalla sessione MCP già aperta. Restano il passaggio autenticato dei dati durante l’associazione, la configurazione OpenSSH dall’installer, il collegamento della revoca Discovery alle chiavi Core e il recupero dopo cambio IP. |
+| 1. Associazione Professional | Nel collaudo isolato, un solo ticket collega D9 allo scambio autenticato di chiave e invito Core. Il destinatario Linux parte vuoto, avvia il worker e accetta un lavoro dalla sessione MCP già aperta. Restano l’interfaccia Aggiungi nodo, la configurazione OpenSSH dall’installer, il collegamento della revoca Discovery alle chiavi Core e il recupero dopo riavvio o cambio IP. |
 | 2. Operatività senza login | Completare il servizio di sistema Ubuntu, il worker e l’identità di servizio Windows. Qualificare ricezione e partenze delle connessioni dopo boot e sblocco del disco, senza login grafico. Kali è già stato collaudato come destinatario. |
 | 3. Terminali nativi | Collegare PTY su Linux e ConPTY su Windows. Verificare input e output progressivi, ridimensionamento, stop e riconnessione per Ask e Full. |
 | 4. Trasferimenti e aggiornamenti | Portare blocchi binari e staging sul canale Core, qualificare la copia autonoma end to end e chiudere per piattaforma aggiornamento, ripresa e rollback. |

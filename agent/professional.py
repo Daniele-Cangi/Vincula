@@ -390,6 +390,12 @@ def main():
         command = commands.add_parser("pair-" + action)
         command.add_argument("--session", required=action != "start")
     commands.add_parser("pair-window", help="Show a local QR and follow the pairing session.")
+    core_pair = commands.add_parser("pair-core", help="Open a single Core association and activate its receiver.")
+    for field in ("registry", "bind", "controller-public-key", "identity-file", "release",
+                  "release-dir", "approved-sha256", "ticket-output"):
+        core_pair.add_argument("--" + field, required=True)
+    core_pair.add_argument("--identity-agent")
+    core_pair.add_argument("--endpoint-index", type=int, default=0)
     node = commands.add_parser("node")
     node.add_argument("--node", required=True)
     sync = commands.add_parser("sync")
@@ -417,7 +423,11 @@ def main():
 
             show(client)
             return 0
-        if args.action.startswith("pair-"):
+        if args.action == "pair-core":
+            from professional_handoff import pair_core
+
+            result = pair_core(client, args)
+        elif args.action.startswith("pair-"):
             result = client.pairing(args.action[5:], args.session)
         elif args.action == "node":
             result = client.node(args.node)

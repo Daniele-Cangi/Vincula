@@ -9,8 +9,11 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import sqlite3
+import subprocess
 import sys
+from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -160,21 +163,85 @@ def public_key_line(path):
     return value
 
 
+def join(args, catalog, endpoints, host_key):
+    """Apply the local owner's Core invitation and offer the prepared receiver."""
+    from ipaddress import ip_address
+    import professional
+    import professional_handoff as handoff
+
+    release = Path(args.release_dir).resolve()
+    require((release / "agent").resolve() == Path(__file__).resolve().parent,
+            "Run receiver join from the approved Core release.")
+    ticket = handoff.validate_ticket(handoff.decode(sys.stdin.buffer.read(handoff.MAX_BODY + 1)))
+    discovery_python = Path(args.discovery_python).absolute()
+    state = Path(args.discovery_state).resolve()
+    node_id = handoff.join_discovery(ticket, discovery_python, state,
+                                     loopback=ip_address(ticket["host"]).is_loopback)
+    controller = handoff.request(ticket, "/controller", node_id)
+    handoff.fields(controller, {"origin_id", "public_key", "profile", "release", "artifact_sha256"})
+    require(controller["profile"] == "full", "The Professional Core invitation must select Full.")
+    professional.verify_runtime_artifact(release, controller["artifact_sha256"])
+    result = prepare("full", catalog, controller["origin_id"], controller["public_key"])
+    receiver = {"state_id": result["state_id"],
+                "invitation": node_enrollment.create_invitation(catalog, endpoints, host_key)}
+    info = jobs._core_node_info(catalog)
+    worker = None
+
+    def exit_on_terminate(_signum, _frame):
+        raise SystemExit(128 + signal.SIGTERM)
+
+    original_handler = signal.signal(signal.SIGTERM, exit_on_terminate)
+    try:
+        if not info["worker"] or not info["worker"]["fresh"]:
+            worker = subprocess.Popen([sys.executable, "-I", "-B", str(jobs.ROOT / "jobs.py"), "worker"],
+                                      stdin=subprocess.DEVNULL, stdout=sys.stderr)
+            deadline = monotonic() + 15
+            while True:
+                require(worker.poll() is None and monotonic() < deadline, "The prepared Core worker did not start.")
+                info = jobs._core_node_info(catalog)
+                if info["worker"] and info["worker"]["fresh"]:
+                    break
+                sleep(.1)
+        # Provisioning requires current Discovery presence. Keep the approved
+        # node's observation current while the controller qualifies SSH.
+        refreshed = subprocess.run([str(discovery_python), "-I", "-B", "-m", "vincula_discovery", "core-profile",
+                                    f"--state-dir={state}"], capture_output=True, timeout=15)
+        require(refreshed.returncode == 0, "Discovery did not refresh the associated receiver.")
+        require(handoff.request(ticket, "/offer", node_id, receiver_offer=receiver) == {"accepted": True},
+                "The controller did not accept the receiver offer.")
+        print(json.dumps({"ok": True, "status": "offer_submitted", "discovery_node_id": node_id,
+                          "receiver_offer": receiver}), flush=True)
+        return worker.wait() if worker is not None else 0
+    finally:
+        try:
+            if worker is not None and worker.poll() is None:
+                worker.terminate()
+                try:
+                    worker.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    worker.kill()
+                    worker.wait(timeout=5)
+        finally:
+            signal.signal(signal.SIGTERM, original_handler)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "serve", "authorize", "revoke"))
+    parser.add_argument("action", choices=("prepare", "serve", "authorize", "revoke", "join"))
     parser.add_argument("--catalog", type=Path)
-    parser.add_argument("--controller", required=True)
-    parser.add_argument("--public-key", required=True, type=Path)
+    parser.add_argument("--controller")
+    parser.add_argument("--public-key", type=Path)
     parser.add_argument("--profile", choices=("ask", "full"))
     parser.add_argument("--state-id")
     parser.add_argument("--host-key", type=Path)
     parser.add_argument("--endpoint", nargs=3, action="append", metavar=("HOST", "PORT", "NETWORK"))
+    parser.add_argument("--discovery-python", type=Path)
+    parser.add_argument("--discovery-state", type=Path)
+    parser.add_argument("--release-dir", type=Path)
     args = parser.parse_args(argv)
     try:
         owner_only()
-        catalog = args.catalog if args.catalog is not None else nodes.registry_path()
-        public_key = public_key_line(args.public_key)
+        catalog = local_setup._target(args.catalog if args.catalog is not None else nodes.registry_path())
         require(bool(args.host_key) == bool(args.endpoint) and (not args.host_key or args.action != "revoke"),
                 "Supply the SSH host key and endpoint together when preparing an invitation.")
         if args.host_key:
@@ -185,6 +252,15 @@ def main(argv=None):
             endpoints = node_enrollment._endpoints([
                 {"host": host, "port": int(port), "network": network, "user": account}
                 for host, port, network in args.endpoint])
+        if args.action == "join":
+            require(args.host_key and args.discovery_python and args.discovery_state and args.release_dir
+                    and not any((args.controller, args.public_key, args.profile, args.state_id)),
+                    "Join reads the owner-approved Core ticket through stdin and uses the installed listener.")
+            return join(args, catalog, endpoints, host_key)
+        require(args.controller and args.public_key and not any((args.discovery_python, args.discovery_state,
+                                                                  args.release_dir)),
+                "Select the original controller and its public key for local authorization.")
+        public_key = public_key_line(args.public_key)
         if args.action in ("prepare", "serve"):
             require(args.profile is not None and args.state_id is None, "Select a profile for fresh receiver preparation.")
             result = prepare(args.profile, catalog, args.controller, public_key)
@@ -199,7 +275,7 @@ def main(argv=None):
         if args.action == "serve":
             os.execv(sys.executable, [sys.executable, "-I", "-B", str(jobs.ROOT / "jobs.py"), "worker"])
         return 0
-    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as error:
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         return 1
 

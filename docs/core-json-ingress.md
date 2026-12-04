@@ -45,6 +45,29 @@ CPU, RAM and GPU observations remain available through `get_node_resources`.
 Core requests that use the job database check the pinned state UUID inside
 their destination transaction before applying operations.
 
+## One-association Core handoff
+
+`core pair-core` opens a Discovery session and a temporary HTTPS listener.
+It writes a private ticket containing the D9 code, the pinned TLS certificate
+and a session token. The owner presents that ticket to `receiver join` via
+stdin. The receiver verifies the listener certificate before using D9 and
+receives the controller's public SSH key and approved release digest only
+after Discovery confirms the exact session and node.
+
+The Linux receiver verifies its local package, prepares the runtime in Full,
+installs the restricted controller key and ensures a live worker. It sends its
+public receiver offer back over the same authenticated channel. The controller
+uses the original session UUID for the Discovery provision grant, verifies the
+offer over pinned OpenSSH and publishes the route to the running MCP catalog.
+Exact repeats of a submitted offer are accepted within the session. The
+controller removes its private ticket when the operation finishes.
+
+The combined loopback qualification uses real HTTPS, Discovery and OpenSSH,
+a fresh receiver runtime and an MCP session opened before pairing. The
+listener in that fixture already points to Vincula's managed key file.
+Desktop presentation of the Core ticket and platform service installation
+are separate product steps. [Python TLS API](https://docs.python.org/3/library/ssl.html)
+
 ## Linux receiver preparation
 
 The bundled `receiver prepare` command takes the owner's selected profile
@@ -96,9 +119,10 @@ other. An exact repeat of activation preserves the catalog revision.
 
 Before enabling automatic association with a Core-purpose SSH identity:
 
-- Carry the authenticated controller key and receiver offer in the same
-  owner-approved association. Wire Linux receiver preparation into the
-  installer so OpenSSH loads the managed file automatically.
+- Expose the Core ticket in the add-node UI and wire receiver preparation
+  into the installer so OpenSSH loads the managed file automatically.
+- Recover a partially completed association after process restart and renew
+  the endpoint without changing the paired node identity.
 - Wire Discovery revocation to selective receiver-key removal and update the
   origin catalogs. The receiver can already remove the identified key and
   leave the other controllers' keys in place.
