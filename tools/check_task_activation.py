@@ -5,9 +5,11 @@
 
 import argparse
 from contextlib import closing
+from difflib import unified_diff
 import json
 from pathlib import Path
 import sqlite3
+import re
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -233,6 +235,13 @@ def check_boot_migration(scheduler, folder, home, *, interrupt_after_update=Fals
             assert result["admission_reopened"] and jobs._core_node_info(catalog)["mode"] == "ask"
             return {"result": result["status"], "state_preserved": True,
                     "interrupted_after_task_update": interrupt_after_update}
+    except Exception:
+        for receipt in profile.glob("Vincula-Candidates/task-migrations/*/task-migration.json"):
+            record = json.loads(receipt.read_text(encoding="utf-8"))
+            before = re.split(r"(?<=>)(?=<)", windows_worker_migration._xml(record["boot"]["xml"]))
+            after = re.split(r"(?<=>)(?=<)", windows_worker_migration._xml(folder.GetTask(name).Xml))
+            print("\n".join(unified_diff(before, after, "expected boot task", "registered task")), file=sys.stderr)
+        raise
     finally:
         retire(scheduler, folder.GetTask(name), folder, name, root)
 
