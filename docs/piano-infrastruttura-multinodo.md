@@ -102,6 +102,15 @@ le policy Ask e Full, il recupero dei piani e il trasferimento a blocchi.
 
 #### Precontrollo degli aggiornamenti sui tre PC
 
+Il candidato `747ba28` è stato preparato anche sui profili operativi Linux.
+La prova su copia privata del database di Ubuntu non ha richiesto aggiunte
+allo schema. Su Kali ha aggiunto le due tabelle e l’indice delle sessioni
+terminale. Cataloghi, file installati e generazioni dei worker sono rimasti
+quelli rilevati prima della prova. Il precontrollo Ubuntu autorizza
+l’attivazione dalla sua unità utente. Su Kali, il servizio di sistema usa
+ancora il riferimento al rilascio precedente e serve l’autorizzazione
+locale al cambio del selettore e all’avvio. [Procedura di attivazione](local-core-setup.md#collaudo-del-passaggio-fra-worker).
+
 Il rilascio candidato è stato preparato sui tre PC. Il collaudo ha letto lo
 stato MCP nelle nove combinazioni origine–destinazione. La prova
 [di attivazione](local-core-setup.md#collaudo-del-passaggio-fra-worker)
