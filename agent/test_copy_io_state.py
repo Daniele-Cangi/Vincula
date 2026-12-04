@@ -124,8 +124,8 @@ class CopyIOStateTests(unittest.TestCase):
         key = self.enqueue(value, context, "copy")
         original = io.launch_ticket(io.claim_io(self.db, key, self.generation, io.digest(context), self.now))
         with self.assertRaises(ValueError):
-            io.recover_unlaunched(self.db, original, self.generation, self.now)
-        self.assertTrue(io.recover_unlaunched(self.db, original, self.replacement_worker(), self.now))
+            io.recover_reservation(self.db, original, self.generation, self.now)
+        self.assertTrue(io.recover_reservation(self.db, original, self.replacement_worker(), self.now))
         self.assertEqual(io.status(self.db, key)["phase"], "queued")
         self.assertFalse(io.status(self.db, key)["local_slot_held"])
         self.assertEqual(self.enqueue(value, context, "copy", key), key)
@@ -143,14 +143,14 @@ class CopyIOStateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             io.authorize_launch(self.db, original, self.now)
         self.assertEqual(io.authorize_launch(self.db, replacement, self.now), replacement)
-        self.assertFalse(io.recover_unlaunched(self.db, replacement, self.replacement_worker(), self.now))
+        self.assertFalse(io.recover_reservation(self.db, replacement, self.replacement_worker(), self.now))
 
     def test_stop_of_abandoned_reservation_reconciles_without_launching(self):
         value, context = self.controller()
         key = self.enqueue(value, context)
         ticket = io.launch_ticket(io.claim_io(self.db, key, self.generation, io.digest(context), self.now))
         self.stop(key)
-        self.assertTrue(io.recover_unlaunched(self.db, ticket, self.replacement_worker(), self.now))
+        self.assertTrue(io.recover_reservation(self.db, ticket, self.replacement_worker(), self.now))
         result = io.status(self.db, key)
         self.assertEqual(result["outcome"], "cancelled")
         self.assertTrue(result["reconciled"])
@@ -163,6 +163,29 @@ class CopyIOStateTests(unittest.TestCase):
             "previous_controller_epoch": row["stopped_from_epoch"], "worker_generation": row["worker_generation"],
             "runtime_run_id": None}, expected_controller_epoch=row["epoch"], expected_authority_state_id=self.state)
         self.assertEqual(core_service.copy_io_busy(self.db), 0)
+
+    def test_checkpoint_recovery_rejects_an_unresolved_endpoint_write(self):
+        key, _, context, ticket = self.start(copy=True)
+        endpoint = context["endpoints"]["destination"]
+        descriptor = self.descriptor(key, context, side="destination", operation="reserve", cls="data", extra={
+            "epoch": endpoint["epoch"], "binding_token": endpoint["binding"]["token"],
+            "binding_revision": endpoint["binding"]["revision"]})
+        io.begin_call(self.db, ticket, 1, descriptor, self.now)
+        successor = self.replacement_worker()
+        with self.assertRaisesRegex(ValueError, "requires acknowledged calls before publication"):
+            io.recover_reservation(self.db, ticket, successor, self.now, cleanup=self.receipt(ticket))
+        status = io.status(self.db, key)
+        self.assertTrue(status["local_slot_held"])
+        self.assertEqual(status["unresolved_calls"], 1)
+
+    def test_checkpoint_recovery_rejects_an_observed_destination_commit(self):
+        key, _, context, ticket = self.start(copy=True)
+        handle = io.begin_call(self.db, ticket, 1, self.descriptor(key, context, side="destination"), self.now)
+        io.record_call_result(self.db, handle, result_kind="ack", result={"job": {"id": str(uuid4())}}, now=self.now)
+        successor = self.replacement_worker()
+        with self.assertRaisesRegex(ValueError, "destination with a commit attempt"):
+            io.recover_reservation(self.db, ticket, successor, self.now, cleanup=self.receipt(ticket))
+        self.assertTrue(io.status(self.db, key)["local_slot_held"])
 
     def test_cpu_claim_and_remote_quota_never_released_by_io(self):
         cpu=str(uuid4());requirements=dict(cpu_millis=1,memory_bytes=0,gpus=[])

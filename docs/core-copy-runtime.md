@@ -88,9 +88,10 @@ originale: non autorizza un retry di un job o una nuova acquisizione automatica.
 Se il worker cade dopo che il helper ha salvato il risultato completo e il
 guardian ha attestato la chiusura dell'albero, il worker successivo riprende
 la riconciliazione sullo stesso UUID. Verifica le ricevute già registrate e
-chiude in una sola transazione lo slot I/O e il run. Il recupero non invia
-chiamate agli endpoint. Con una ricevuta locale e un risultato finale
-assente o incoerente, il run resta `unconfirmed`.
+chiude in una sola transazione lo slot I/O e il run usando le sole prove
+locali già raccolte. Una ricevuta locale con un risultato incoerente, o
+senza un risultato né un punto di ripresa verificabile, lascia il run
+in stato `unconfirmed`.
 
 Se il worker cade dopo aver riservato uno slot ma prima di autorizzare
 l'avvio del processo, il successore può rimettere in coda lo stesso UUID.
@@ -100,11 +101,22 @@ vecchia riserva. La ripartenza usa una nuova autorizzazione di avvio e
 ripete i controlli Ask o Full, delle risorse e dei binding. Se era già
 stato richiesto Stop, il run viene annullato senza avviare la copia.
 
+Durante la copia, una caduta può lasciare un punto di ripresa prima
+della pubblicazione. Il nuovo worker lo usa quando il guardian ha
+confermato la chiusura del processo e il registro contiene una sequenza
+continua di risposte autenticate, senza tentativi di pubblicazione.
+Il worker mantiene lo stesso UUID e prosegue con nuovi identificativi
+per le chiamate. Ricontrolla i riferimenti dei blocchi sul sorgente,
+riusa i blocchi già verificati o scritti e lascia al commit la verifica
+dell'intero file. Le chiamate con esito incerto e i tentativi di
+pubblicazione già osservati richiedono riconciliazione.
+
 ## Limiti della prima versione
 
-Non sono implementati rilancio automatico di copie interrotte, elezione di una nuova
-autorità, rate limiter, garanzie di banda o limiti OS rigidi di CPU/RAM. Un run
-incerto richiede riconciliazione esplicita; nessun TTL libera risorse incerte.
+Restano da implementare il recupero dei run con chiamate incerte o in
+pubblicazione, l'elezione di una nuova autorità, il rate limiter, le
+garanzie di banda e i limiti OS rigidi di CPU/RAM. Le prenotazioni remote
+dei run incerti restano in attesa di riconciliazione.
 La migrazione fra origini fisiche e il rollout sui PC reali richiedono un
 collaudo separato. Le prove locali con trasporto sostitutivo non certificano
 OpenSSH, le credenziali di servizio o la rete Wi-Fi.
@@ -161,6 +173,11 @@ ancora che l'avvio è inibito. Il nuovo worker conserva il vecchio permesso
 nel registro, usa lo stesso UUID con una nuova riserva e pubblica il file
 con lo SHA-256 atteso. La nuova tabella del registro si aggiunge con una
 migrazione che conserva le righe già presenti.
+
+Un terzo collaudo invia `SIGKILL` all'autorità appena registrata la
+scrittura del primo blocco di un file di due blocchi. Il successore
+conserva il prefisso del registro, scrive solo il blocco restante e
+accoda una sola pubblicazione. Il file risultante ha lo SHA-256 atteso.
 
 La suite completa precedente agli ultimi due fix del pool passa 841 test,
 con 21 esclusioni di piattaforma; la ricevuta distingue questa baseline dalla

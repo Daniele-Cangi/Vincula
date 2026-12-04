@@ -112,7 +112,7 @@ class Runtime:
             receipt = self.runtime.read_cleanup(claim, intent_sha256=ticket["intent_sha256"])
             if receipt is None and claim["generation"] != self.generation:
                 with self.runtime.transaction() as db:
-                    if self.ledger.recover_unlaunched(db, ticket, self.generation):
+                    if self.ledger.recover_reservation(db, ticket, self.generation):
                         return True
             if receipt is None:
                 return False
@@ -123,6 +123,10 @@ class Runtime:
                 try:
                     if controller.reconcile_completed(self.runtime, ticket, crash_receipt=receipt):
                         return True
+                    if claim["generation"] != self.generation:
+                        with self.runtime.transaction() as db:
+                            if self.ledger.recover_reservation(db, ticket, self.generation, cleanup=receipt):
+                                return True
                 except (ValueError, TypeError, KeyError):
                     # The local slot can settle even if the flow evidence cannot.
                     pass

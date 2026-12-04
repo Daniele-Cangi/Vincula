@@ -354,24 +354,34 @@ def launch_ticket(claim):
     return {"claim": claim, "intent_sha256": digest({"version": 1, "kind": "copy-io-launch", "claim": claim})}
 
 
-def _recovered_reservation(db, row, generation):
-    saved = db.execute("SELECT document,document_sha256 FROM copy_io_abandoned_reservations "
-                       "WHERE run_id=? AND generation=?", (row["run_id"], generation)).fetchone()
-    if saved is None:
-        return False
-    document = json.loads(saved[0])
-    _fields(document, {"version", "ticket", "acquired", "recovered_by_generation", "recovered_at"})
+def _retired_reservation(row, generation, raw, pin):
+    document = json.loads(raw)
+    fields = {"version", "ticket", "acquired", "recovered_by_generation", "recovered_at"}
+    version = document.get("version") if isinstance(document, dict) else None
+    if type(version) is not int or version not in {1, 2}:
+        raise ValueError("Unsupported retired reservation version.")
+    _fields(document, fields | ({"checkpoint", "cleanup"} if version == 2 else set()))
     ticket, definition = document["ticket"], row["definition"]
     _fields(ticket, {"claim", "intent_sha256"})
     claim = ticket["claim"]
-    if (type(document["version"]) is not int or document["version"] != 1
-            or digest(document) != saved[1] or canonical(launch_ticket(claim)) != canonical(ticket)
+    if (digest(document) != pin or canonical(launch_ticket(claim)) != canonical(ticket)
             or claim["run_id"] != row["run_id"] or claim["controller_id"] != row["controller_id"]
             or claim["generation"] != generation or claim["controller_epoch"] != definition["controller_epoch"]
             or claim["authority_state_id"] != definition["authority_state_id"]
             or claim["context_sha256"] != digest(definition["runtime_context"])):
         raise ValueError("The retired reservation no longer matches the original run.")
-    return True
+    if version == 2:
+        expected = dict(claim, kind="copy-io-cleanup", protocol_version=1,
+                        intent_sha256=ticket["intent_sha256"], proof="guardian-tree-quiescent")
+        if canonical(document["cleanup"]) != canonical(expected):
+            raise ValueError("The checkpoint lacks the original guardian proof.")
+    return document
+
+
+def _recovered_reservation(db, row, generation):
+    saved = db.execute("SELECT document,document_sha256 FROM copy_io_abandoned_reservations "
+                       "WHERE run_id=? AND generation=?", (row["run_id"], generation)).fetchone()
+    return _retired_reservation(row, generation, *saved) if saved is not None else None
 
 
 def claim_io(db, run_id, generation, expected_context_sha256, now=None):
@@ -417,31 +427,49 @@ def _ticket(db, ticket, *, held=True):
     return row, bool(launch[1])
 
 
-def recover_unlaunched(db, ticket, generation, now=None):
+def recover_reservation(db, ticket, generation, now=None, *, cleanup=None):
     """Local only. The caller holds the successor's worker lock and the exact controller lock."""
     row, launched = _ticket(db, ticket, held=False)
-    if launched or row["finished"] is not None:
+    if launched != (cleanup is not None) or row["finished"] is not None:
         return False
     now, generation = _clock(now), _uuid(generation)
     claim, key = ticket["claim"], row["run_id"]
+    stopping = row["phase"] == "stopping"
+    if launched and (row["phase"] != "running" or row["definition"]["purpose"] != "copy"):
+        return False
     worker = worker_info(db, now)
     controller = _scope(db, row)
     acquired = db.execute("SELECT acquired FROM copy_io_claims WHERE run_id=? AND released IS NULL", (key,)).fetchone()
+    phase = "running" if launched else "claimed"
     if (generation == claim["generation"] or not worker["fresh"] or worker["generation"] != generation
             or acquired is None or controller["worker_generation"] != claim["generation"]
-            or row["phase"] not in {"claimed", "stopping"} or row["reconciled"]):
-        raise ValueError("Recovery requires the previous unlaunched reservation and the current worker.")
-    if any(db.execute(f"SELECT 1 FROM {table} WHERE run_id=? LIMIT 1", (key,)).fetchone() for table in (
-            "copy_io_calls", "copy_io_results", "copy_io_bindings", "copy_io_content", "copy_io_cleanup",
-            "copy_io_reconciliations")):
-        raise ValueError("A reservation with existing run evidence cannot be requeued.")
-    stopping = row["phase"] == "stopping"
+            or row["phase"] not in {phase, "stopping"} or row["reconciled"]):
+        raise ValueError("Recovery requires the previous reservation and the current worker.")
+    if any(db.execute(f"SELECT 1 FROM {table} WHERE run_id=? LIMIT 1", (key,)).fetchone()
+           for table in ("copy_io_cleanup", "copy_io_reconciliations")):
+        raise ValueError("A settled reservation cannot be requeued.")
+    checkpoint = None
+    if launched:
+        expected = dict(claim, kind="copy-io-cleanup", protocol_version=1,
+                        intent_sha256=ticket["intent_sha256"], proof="guardian-tree-quiescent")
+        if canonical(cleanup) != canonical(expected):
+            raise ValueError("Checkpoint recovery requires the original guardian cleanup.")
+        checkpoint, _, _ = _copy_checkpoint(db, row)
+    elif db.execute("SELECT 1 FROM copy_io_calls WHERE run_id=? LIMIT 1", (key,)).fetchone():
+        if stopping:
+            return False  # Earlier endpoint effects still require their own reconciliation.
+        resumed_copy(db, row)
+    elif any(db.execute(f"SELECT 1 FROM {table} WHERE run_id=? LIMIT 1", (key,)).fetchone()
+             for table in ("copy_io_results", "copy_io_bindings", "copy_io_content")):
+        raise ValueError("Unexplained run evidence prevents recovery.")
     expected_run = key if row["definition"]["purpose"] == "copy" else None
     if stopping != (row["stop_reason"] is not None) or (
             not stopping and (controller["phase"] != "enrolling" or controller["runtime_run_id"] != expected_run)):
         raise ValueError("The original controller or stop state changed.")
     evidence = {"version": 1, "ticket": ticket, "acquired": acquired[0],
                 "recovered_by_generation": generation, "recovered_at": now}
+    if launched:
+        evidence.update(version=2, checkpoint=checkpoint, cleanup=cleanup)
     db.execute("INSERT INTO copy_io_abandoned_reservations VALUES(?,?,?,?)",
                (key, claim["generation"], canonical(evidence), digest(evidence)))
     if stopping:
@@ -802,6 +830,61 @@ def calls_sha256(db, run_id):
         for item in page:
             hasher.update((canonical(item) + "\n").encode("ascii"));offset = item["handle"]["sequence"]
     return hasher.hexdigest()
+
+
+def _copy_checkpoint(db, row):
+    """Validate an acknowledged prefix before the publication request."""
+    offset = 0
+    hasher = sha256()
+    checked, written = {}, {}
+    allowed = {"status", "reserve", "bind", "blocks", "block-read", "block-write", "verify-block"}
+    destination = row["definition"]["runtime_context"]["endpoints"]["destination"]["node_id"]
+    while page := calls(db, row["run_id"], offset):
+        for item in page:
+            descriptor, results = item["descriptor"], item["results"]
+            request = descriptor["request"]
+            action, operation = request["action"], request["operation"]
+            if (item["handle"]["sequence"] != offset + 1 or item["phase"] != "recorded"
+                    or len(results) != 1 or results[0]["result"]["kind"] != "ack"
+                    or not (action == "copy-binding" and operation == "status"
+                            or action == "large-files" and operation in allowed)):
+                raise ValueError("A copy checkpoint requires acknowledged calls before publication.")
+            actual = results[0]["result"]["result"]
+            if (action == "large-files" and operation == "status" and descriptor["peer_node_id"] == destination
+                    and (not isinstance(actual, dict) or actual.get("job") is not None
+                         or actual.get("publication_committed") is True or actual.get("receipt") is not None)):
+                raise ValueError("A destination with a commit attempt cannot be resumed from a block checkpoint.")
+            if operation in {"verify-block", "block-write"}:
+                block = descriptor["body"]["block"]
+                index = block["index"]
+                if descriptor["peer_node_id"] != destination:
+                    raise ValueError("The checkpoint block belongs to another destination.")
+                if operation == "verify-block":
+                    if (index in checked or not isinstance(actual, dict) or set(actual) != {"valid"}
+                            or type(actual["valid"]) is not bool):
+                        raise ValueError("The checkpoint has an invalid or repeated block verification.")
+                    checked[index] = (block, actual["valid"])
+                else:
+                    if index in written or checked.get(index) != (block, False) or actual != {"block": block}:
+                        raise ValueError("The checkpoint lacks the unique original block write acknowledgment.")
+                    written[index] = block
+            offset += 1
+            hasher.update((canonical(item) + "\n").encode("ascii"))
+    return {"sequence": offset, "calls_sha256": hasher.hexdigest()}, checked, written
+
+
+def resumed_copy(db, row):
+    """Restore progress only from a checkpoint confirmed under successor custody."""
+    if not db.execute("SELECT 1 FROM copy_io_calls WHERE run_id=? LIMIT 1", (row["run_id"],)).fetchone():
+        return 0, {}, {}
+    if row["definition"]["purpose"] == "copy":
+        checkpoint, checked, written = _copy_checkpoint(db, row)
+        for record in db.execute("SELECT generation,document,document_sha256 FROM copy_io_abandoned_reservations "
+                                 "WHERE run_id=?", (row["run_id"],)):
+            evidence = _retired_reservation(row, *record)
+            if evidence.get("checkpoint") == checkpoint:
+                return checkpoint["sequence"], checked, written
+    raise ValueError("Only a durably confirmed copy checkpoint can continue an original run.")
 
 
 def _stop_io(db, row, now, reason, *, history=True):

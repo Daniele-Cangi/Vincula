@@ -5,7 +5,7 @@
 Every endpoint call has a committed complete intent before transport. Unknown
 effects stop local data admission and preserve the original exception/custody.
 Only the external original guardian may prove local cleanup or release a slot.
-This first increment does not replay calls after a controller/worker crash.
+After a worker crash a verified checkpoint may continue with new call handles.
 """
 from hashlib import sha256
 import json
@@ -26,8 +26,7 @@ class Flow:
         self.runtime, self.ticket, self.client, self.pause = runtime, ticket, client, pause
         with runtime.transaction() as db:
             row = state.guard_run(db, ticket)
-            if db.execute("SELECT 1 FROM copy_io_calls WHERE run_id=?", (row["run_id"],)).fetchone():
-                raise ValueError("A prior I/O run cannot be replayed by a new flow.")
+            self.sequence, self.checked, self.written = state.resumed_copy(db, row)
             controller = metadata._row(db, row["controller_id"])
             if controller["definition"]["relay_budget_bytes"] < plans.BLOCK_SIZE:
                 raise ValueError("The approved logical copy window must admit one full 4 MiB block.")
@@ -35,11 +34,11 @@ class Flow:
         self.row, self.definition = row, row["definition"]
         self.context = self.definition["runtime_context"]
         self.proposals = {side: metadata._proposal(controller, side) for side in SIDES}
-        self.sequence = 0
         self.statuses, self.bindings = {}, {}
         self.header, self.receipt = None, None
         self.cleaned = set()
-        self.progress = {"blocks_checked": 0, "blocks_copied": 0, "bytes_copied": 0}
+        self.progress = {"blocks_checked": len(self.checked), "blocks_copied": len(self.written),
+                         "bytes_copied": sum(block["size"] for block in self.written.values())}
 
     def fence(self, error):
         # No new network I/O while an original Attempt might still be alive.
@@ -298,11 +297,17 @@ class Flow:
                     raise ValueError("The source block order changed.")
                 block_hasher.update(storage.block_line(block))
                 body = {"export_id": self.header["export_id"], "export_request_sha256": self.header["request_sha256"], "header": self.header, "block": block}
-                valid, _ = self.data("destination", "verify-block", index=index, expected=block, body=body)
-                if set(valid) != {"valid"} or type(valid["valid"]) is not bool:
-                    raise ValueError("Invalid original destination block observation.")
-                self.progress["blocks_checked"] += 1
-                if valid["valid"]:
+                if index in self.checked:
+                    saved, valid = self.checked[index]
+                    if saved != block:
+                        raise ValueError("The original checkpoint block differs from the current source.")
+                else:
+                    observed, _ = self.data("destination", "verify-block", index=index, expected=block, body=body)
+                    if set(observed) != {"valid"} or type(observed["valid"]) is not bool:
+                        raise ValueError("Invalid original destination block observation.")
+                    valid = observed["valid"]
+                    self.progress["blocks_checked"] += 1
+                if valid or index in self.written:
                     continue
                 def read_result(value, data):
                     if value != {"block": block} or len(data) != block["size"] or sha256(data).hexdigest() != block["sha256"]:
