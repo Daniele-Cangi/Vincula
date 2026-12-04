@@ -186,37 +186,30 @@ def _schema_authorizer(action, *_details):
 
 
 def initialize_schema(database, *, state_id=None):
-    """Initialize schema; an explicit UUID selects atomic, empty-DB-only setup."""
+    """Apply the schema atomically; an explicit UUID requires an empty database."""
     if state_id is not None and (type(state_id) is not str or str(UUID(state_id)) != state_id):
         raise ValueError("Use a canonical fresh runtime state UUID.")
-    with closing(sqlite3.connect(database)) as db:
-        if state_id is not None:
-            try:
-                db.execute('BEGIN IMMEDIATE')
-                if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-                    raise ValueError("Atomic fresh initialization requires an empty database.")
-                db.set_authorizer(_schema_authorizer)
-                try:
-                    for statement in schema_statements():
-                        db.execute(statement)
-                finally:
-                    # Disabling with None requires Python 3.11+. This short-lived
-                    # connection may allow our fixed update/commit/rollback only
-                    # after the protected DDL section, including on Python 3.10.
-                    db.set_authorizer(lambda *_details: sqlite3.SQLITE_OK)
-                db.execute("UPDATE resource_identity SET state_id=? WHERE id=1", (state_id,))
-                db.commit()
-            finally:
-                if db.in_transaction:
-                    db.rollback()
-        else:
-            for script in schema_scripts():
-                db.executescript(script)
+    with closing(sqlite3.connect(database)) as db, db:
+        # A separate commit per DDL statement makes initialization sensitive
+        # to storage latency and lets readers observe a partially applied schema.
+        db.execute('BEGIN IMMEDIATE')
+        if state_id is not None and db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+            raise ValueError("Atomic fresh initialization requires an empty database.")
+        db.set_authorizer(_schema_authorizer)
+        try:
+            for statement in schema_statements():
+                db.execute(statement)
+        finally:
+            # Disabling with None requires Python 3.11+. Allow our fixed
+            # update and transaction completion on Python 3.10 as well.
+            db.set_authorizer(lambda *_details: sqlite3.SQLITE_OK)
+        if state_id is None:
             # Only legacy initialization retains its historical cancellation.
             # A fresh transaction must never cancel work committed after it.
-            with db:
-                db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE state IN ('pending','queued') "
-                           "AND argv='[]' AND id NOT IN (SELECT id FROM capability_jobs)", (time.time(),))
+            db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE state IN ('pending','queued') "
+                       "AND argv='[]' AND id NOT IN (SELECT id FROM capability_jobs)", (time.time(),))
+        else:
+            db.execute("UPDATE resource_identity SET state_id=? WHERE id=1", (state_id,))
 
 
 def publish_helpers(root):
