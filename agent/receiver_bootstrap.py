@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Daniele Cangi
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Prepare a Linux Core receiver from a locally authorized Ed25519 public key."""
+"""Prepare or pair a Core receiver using a locally authorized Ed25519 public key."""
 
 import argparse
 from contextlib import ExitStack, contextmanager
@@ -23,6 +23,7 @@ import local_setup
 import node_access
 import node_enrollment
 import node_owner
+import node_registry
 import nodes
 import transfer_storage
 
@@ -43,14 +44,34 @@ def canonical_id(value):
 
 
 def owner_only():
+    if jobs.WINDOWS:
+        _, sid = transfer_storage._windows_account()
+        require(sid not in {"S-1-5-18", "S-1-5-19", "S-1-5-20"},
+                "Run receiver preparation as the Windows worker owner, rather than a built-in service account.")
+        return
     require(sys.platform.startswith("linux") and os.getuid() == os.geteuid() and os.getuid() != 0,
-            "Run receiver preparation as the Linux worker account.")
+            "Run receiver preparation as the worker account.")
+
+
+def account_name():
+    if jobs.WINDOWS:
+        from windows_receiver import account_name as windows_account_name
+
+        return windows_account_name()
+    import pwd
+
+    return pwd.getpwuid(os.getuid()).pw_name
 
 
 def command_prefix(catalog, state_id):
-    command = shlex.join(["/usr/bin/env", "HOME=" + str(Path.home()), sys.executable, "-I", "-B",
-                          str(jobs.ROOT / "jobs.py"), "core-stdin", "--catalog", str(catalog),
-                          "--state-id", state_id])
+    if jobs.WINDOWS:
+        import windows_receiver
+
+        command = windows_receiver.forced_command(catalog, state_id)
+    else:
+        command = shlex.join(["/usr/bin/env", "HOME=" + str(Path.home()), sys.executable, "-I", "-B",
+                              str(jobs.ROOT / "jobs.py"), "core-stdin", "--catalog", str(catalog),
+                              "--state-id", state_id])
     require(command.isprintable(), "Use worker and catalog paths without control characters.")
     quoted = command.replace('"', '\\"')
     return f'restrict,command="{quoted}" ssh-ed25519 '.encode("utf-8")
@@ -58,6 +79,10 @@ def command_prefix(catalog, state_id):
 
 @contextmanager
 def authorization_lock(root):
+    if jobs.WINDOWS:
+        with node_registry.registry_guard():
+            yield
+        return
     import fcntl
 
     path = root / ".core-authorizations.lock"
@@ -148,6 +173,7 @@ def update_key(catalog, controller_id, public_key, state_id, *, revoke=False):
 def prepare(profile, catalog, controller_id, public_key):
     """Apply the received owner selection, then prepare the restricted key."""
     owner_only()
+    require(not jobs.WINDOWS, "Use installed join with the Windows Core worker.")
     canonical_id(controller_id)
     node_enrollment.ed25519_public_key(public_key)
     result = local_setup.setup(profile, catalog=catalog)
@@ -173,11 +199,22 @@ class InstalledReceiver:
     discovery_node_id: str | None
 
 
-def installed_receiver():
+def installed_receiver(catalog=None):
     """Observe the original owner preparation without changing its mode or worker."""
+    import professional
+
+    if jobs.WINDOWS:
+        import professional_desktop
+        import windows_receiver
+
+        catalog = local_setup._target(catalog or nodes.registry_path(desktop=True))
+        release = professional_desktop.core_release(Path(__file__).resolve().parents[1])
+        pin = professional.manifest_digest(release)
+        info = windows_receiver.observe_installation(catalog, release, pin)
+        return InstalledReceiver(catalog, release, pin, info["state_id"], None)
+
     import pwd
     import linux_install as install
-    import professional
 
     account = pwd.getpwuid(os.getuid())
     home = Path.home()
@@ -219,7 +256,7 @@ def join(args, catalog, endpoints, host_key):
     import professional
     import professional_handoff as handoff
 
-    installed = installed_receiver() if args.installed else None
+    installed = installed_receiver(catalog) if args.installed else None
     if installed:
         catalog, release = installed.catalog, installed.release
         require_installed_worker(installed)
@@ -231,12 +268,10 @@ def join(args, catalog, endpoints, host_key):
     discovery_python = Path(args.discovery_python).absolute()
     state = Path(args.discovery_state).resolve()
     if endpoints is None:
-        import pwd
-
         with handoff.pinned_connection(ticket) as connection:
             address = ip_address(connection.sock.getsockname()[0])
         endpoints = node_enrollment._endpoints([{"host": str(address), "port": args.ssh_port or 22,
-            "network": "Vincula Core", "user": pwd.getpwuid(os.getuid()).pw_name}])
+            "network": "Vincula Core", "user": account_name()}])
     node_id = handoff.join_discovery(ticket, discovery_python, state,
                                      loopback=ip_address(ticket["host"]).is_loopback)
     require(installed is None or installed.discovery_node_id in (None, node_id),
@@ -313,30 +348,32 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         owner_only()
-        require(not args.installed or (args.action == "join" and not args.catalog and not args.release_dir),
-                "Installed join uses the original Linux installation's catalog and release.")
+        require(not args.installed or (args.action == "join" and (jobs.WINDOWS or not args.catalog)
+                                       and not args.release_dir),
+                "Installed join uses an existing Core installation and its approved release.")
+        require(not jobs.WINDOWS or args.installed or args.action in ("authorize", "revoke"),
+                "Use installed join with the Windows Core worker.")
         require(args.ssh_port is None or (args.installed and not args.endpoint and 1 <= args.ssh_port <= 65535),
                 "Select a valid SSH port for the automatically selected installed endpoint.")
-        catalog = None if args.installed else local_setup._target(args.catalog or nodes.registry_path())
+        catalog = args.catalog if args.installed else local_setup._target(
+            args.catalog or nodes.registry_path(desktop=jobs.WINDOWS))
         endpoints = None
         if args.installed:
-            import discovery_bridge
+            from professional_desktop import discovery_client
 
-            default_state = discovery_bridge._state_directory()
-            args.discovery_state = args.discovery_state or default_state
-            if args.discovery_python is None:
-                installation = discovery_bridge._installation(default_state)
-                require(installation and installation.module, "Install the local Vincula Discovery Python runtime first.")
-                args.discovery_python = installation.executable
+            discovery = discovery_client(args.discovery_python, args.discovery_state)
+            args.discovery_python, args.discovery_state = discovery.python, discovery.state
+            if jobs.WINDOWS and args.host_key is None:
+                from windows_receiver import default_host_key
+
+                args.host_key = default_host_key()
             args.host_key = args.host_key or Path("/etc/ssh/ssh_host_ed25519_key.pub")
         else:
             require(bool(args.host_key) == bool(args.endpoint) and (not args.host_key or args.action != "revoke"),
                     "Supply the SSH host key and endpoint together when preparing an invitation.")
         if args.host_key:
-            import pwd
-
             host_key = public_key_line(args.host_key)
-            account = pwd.getpwuid(os.getuid()).pw_name
+            account = account_name()
             if args.endpoint:
                 endpoints = node_enrollment._endpoints([
                     {"host": host, "port": int(port), "network": network, "user": account}

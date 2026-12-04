@@ -22,10 +22,10 @@ import professional
 import transfer_storage as storage
 
 
-def discovery_client():
+def discovery_client(python=None, state=None):
     default_state = discovery_bridge._state_directory()
-    state = Path(os.environ.get("VINCULA_DISCOVERY_STATE") or default_state)
-    python = os.environ.get("VINCULA_DISCOVERY_PYTHON")
+    state = Path(state or os.environ.get("VINCULA_DISCOVERY_STATE") or default_state)
+    python = python or os.environ.get("VINCULA_DISCOVERY_PYTHON")
     if not python:
         installed = discovery_bridge._installation(default_state)
         if installed and installed.module:
@@ -109,11 +109,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("options")
+    commands.add_parser("join")
     pair = commands.add_parser("pair")
     pair.add_argument("--origin", required=True)
     pair.add_argument("--bind", required=True)
     pair.add_argument("--ticket-output", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.action == "join":
+        from receiver_bootstrap import main as receive
+
+        return receive(["join", "--installed"])
     try:
         from professional_handoff import PairingCancelled, SESSION_SECONDS, pair_core
 

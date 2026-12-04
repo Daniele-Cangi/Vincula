@@ -873,6 +873,33 @@ internal static class NodeCatalog
         };
     }
 
+    internal static async Task JoinProfessional(string ticket)
+    {
+        using (var child = Process.Start(ProfessionalCommand("join")))
+        {
+            Task<string> stdout = child.StandardOutput.ReadToEndAsync();
+            Task<string> stderr = child.StandardError.ReadToEndAsync();
+            await child.StandardInput.WriteAsync(ticket);
+            child.StandardInput.Close();
+            bool done = await Task.Run(() => child.WaitForExit(185000));
+            if (!done)
+            {
+                child.Kill();
+                await Task.Run(() => child.WaitForExit());
+                throw new IOException("Tempo scaduto. Verifica lo stato dell’associazione sul controller.");
+            }
+            await stderr;
+            string reply = await stdout;
+            if (child.ExitCode != 0)
+                throw new IOException("Associazione non confermata. Verifica il worker Full, Discovery e il listener OpenSSH.");
+            var result = Map(new JavaScriptSerializer().DeserializeObject(reply));
+            object ok;
+            if (!result.TryGetValue("ok", out ok) || !(ok is bool) || !(bool)ok
+                || Text(result, "status") != "offer_submitted")
+                throw new IOException("Il Core non ha confermato l’invio dei dati al controller.");
+        }
+    }
+
     internal static Dictionary<string, object> Request(Dictionary<string, object> request)
     {
         var json = new JavaScriptSerializer();
@@ -3103,7 +3130,10 @@ internal sealed class DockWindow : Form
             viewport.Controls.Add(form);
             layout.Controls.Add(viewport, 0, 0);
             if (existing == null && registry != null)
+            {
                 AddControl(ActionButton("Associa un nodo Professional", PairProfessional));
+                AddControl(ActionButton("Associa questo PC", AcceptProfessional, false));
+            }
             string suggestedId = "";
             if (local)
                 suggestedId = Guid.NewGuid().ToString();
@@ -3158,6 +3188,55 @@ internal sealed class DockWindow : Form
             }
             Close();
             owner.StartCatalog(new Dictionary<string, object> { { "action", "list" } });
+        }
+
+        private async void AcceptProfessional()
+        {
+            if (saving)
+                return;
+            string ticket;
+            using (var dialog = new OpenFileDialog { Title = "Seleziona il ticket del controller",
+                Filter = "Ticket Vincula (*.json)|*.json", CheckFileExists = true })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+                try
+                {
+                    ticket = NodeCatalog.ReadPublicText(dialog.FileName, 32768);
+                    var fields = NodeCatalog.Map(new JavaScriptSerializer().DeserializeObject(ticket));
+                    string controller = NodeCatalog.Text(fields, "controller_id");
+                    string address = NodeCatalog.Text(fields, "host");
+                    Guid id;
+                    System.Net.IPAddress ip;
+                    if (!Guid.TryParseExact(controller, "D", out id) || controller != id.ToString()
+                        || !System.Net.IPAddress.TryParse(address, out ip) || address != ip.ToString() || address.Contains("%"))
+                        throw new IOException("Il ticket non contiene un’identità controller valida.");
+                    string summary = "Controller " + address + "\r\nUUID " + controller
+                        + "\r\n\r\nIl controller potrà eseguire programmi con i permessi di questo account.";
+                    if (MessageBox.Show(this, summary, "Associa con accesso Full", MessageBoxButtons.OKCancel,
+                        MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
+                        return;
+                }
+                catch (Exception error)
+                {
+                    message.Text = error is ArgumentException ? "Il file del ticket non è valido." : error.Message;
+                    return;
+                }
+            }
+            saving = true;
+            form.Enabled = save.Enabled = false;
+            message.Text = "Associazione Professional in corso…";
+            try
+            {
+                await NodeCatalog.JoinProfessional(ticket);
+                message.Text = "Il controller ha ricevuto i dati. Attendi che il nodo risulti attivo.";
+            }
+            catch (Exception error) { message.Text = error.Message; }
+            finally
+            {
+                saving = false;
+                form.Enabled = save.Enabled = true;
+            }
         }
 
         private void AddField(string key, string caption, string value, bool editable = true)

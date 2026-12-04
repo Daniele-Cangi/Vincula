@@ -39,6 +39,16 @@ Verifica l’identità del controller prima di premere **Associa con accesso
 Full**. Su un ricevente Linux senza interfaccia grafica usa l’equivalente
 [`vincula-core join`](core-debian-package.md#associa-il-ricevente-professional).
 
+Su Windows, **Aggiungi nodo → Associa questo PC** apre la stessa conferma
+Full. Il ricevente richiede il worker Full già avviato, il catalogo privato
+del suo account e i file del rilascio Core approvato. OpenSSH deve includere
+`Vincula-Jobs/core-authorized-keys` fra i file di chiavi autorizzate
+effettivi per il solo proprietario, conservando quelli già configurati.
+Su Windows questa configurazione appartiene ancora alla predisposizione
+amministrativa del listener. Con il profilo predefinito Windows, verifica
+anche la regola per gli account amministratori prima di aggiungere il
+percorso gestito. [Configurazione OpenSSH per Windows](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration#authorizedkeysfile)
+
 L’app Windows usa il catalogo selezionato e conserva nella configurazione
 privata una sola identità SSH Ed25519 per UUID locale. La crea al primo
 utilizzo. Per impostazione iniziale usa la configurazione Discovery del
@@ -68,3 +78,11 @@ manifesto sintetico, un catalogo sentinella e file di stato
 temporanei. Il test copre l'autorizzazione del runtime. L'installazione
 del servizio, la scansione del QR con Mobile e la prova su rete fisica
 appartengono alle fasi di collaudo successive.
+
+Su Windows, `python -m unittest discover -s agent -p test_windows_receiver.py`
+verifica il comando forzato e il trasporto binario attraverso il prompt
+nativo. Sul Lenovo, un listener temporaneo OpenSSH 9.5p2 su loopback ha
+accettato sia la chiave preesistente del collaudo sia quella Core. La chiave
+Core ha inoltrato il frame a un processo di prova e ha rifiutato un comando
+fuori protocollo. Il collaudo tra lo ZIP desktop e Debian usa un worker Core
+reale sul ricevente Linux isolato.
