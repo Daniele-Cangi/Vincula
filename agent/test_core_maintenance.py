@@ -23,9 +23,30 @@ import core_upgrade
 import jobs
 import linux_install
 import transfer_storage as storage
+import windows_worker_migration
 
 
 class WindowsTaskDefinitionTests(unittest.TestCase):
+    def test_migration_recognizes_only_the_recorded_task_definitions_and_acl(self):
+        interactive = "<Task><Logon>interactive</Logon><Command>command.exe</Command></Task>"
+        boot = "<Task><Logon>boot</Logon><Command>command.exe</Command></Task>"
+        task = SimpleNamespace(Xml=boot, Definition=SimpleNamespace(Principal=SimpleNamespace(LogonType=2)),
+                               GetSecurityDescriptor=lambda _flags: "original-acl")
+        manager = SimpleNamespace(unit="Fixture", folder=SimpleNamespace(GetTask=lambda _name: task))
+        record = {"original": {"xml": interactive, "logon": 3},
+                  "boot": {"xml": boot, "logon": 2}, "sddl": "original-acl"}
+        self.assertEqual(windows_worker_migration._definition(manager, record)[1], "boot")
+        task.Xml = interactive.replace("><", ">\n  <")
+        task.Definition.Principal.LogonType = 3
+        self.assertEqual(windows_worker_migration._definition(manager, record)[1], "original")
+        task.Xml = interactive.replace("command.exe", "command.exe ")
+        with self.assertRaisesRegex(ValueError, "both recorded definitions"):
+            windows_worker_migration._definition(manager, record)
+        task.Xml = interactive
+        task.GetSecurityDescriptor = lambda _flags: "different-acl"
+        with self.assertRaisesRegex(ValueError, "permissions changed"):
+            windows_worker_migration._definition(manager, record)
+
     def test_readiness_waits_for_a_sample_from_the_same_task_generation(self):
         manager = core_task_scheduler.TaskSchedulerWorker(Path("fixture"))
         process, generation = object(), str(uuid4())

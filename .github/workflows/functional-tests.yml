@@ -62,7 +62,10 @@ jobs:
         run: python -m unittest discover -s agent -p "test_process_mcp.py" -k windows_terminal -v
       - name: Test Windows Core workers in session 0
         if: inputs.windows_background_only
-        run: python -B tools/check_task_activation.py --background
+        run: |
+          python -B tools/check_task_activation.py --background
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B tools/check_task_activation.py --migration
       - name: Test runtime, permissions, registry and files
         if: ${{ !inputs.windows_terminal_only && !inputs.windows_background_only }}
         run: python -m unittest discover -s agent -p "test_*.py" -v

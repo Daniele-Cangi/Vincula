@@ -18,6 +18,7 @@ from check_systemd_activation import core_activation, jobs, prepare, recover_int
 import core_task_scheduler
 import transfer_storage as storage
 import windows_worker_install
+import windows_worker_migration
 
 
 def register(scheduler, folder, name, root, logon):
@@ -180,9 +181,67 @@ def check_boot_install(scheduler, folder, home):
             retire(scheduler, task, folder, name, root)
 
 
+def check_boot_migration(scheduler, folder, home, *, interrupt_after_update=False):
+    profile = storage._directory(home / "profile", private=True, create=True)
+    root, source, pin, catalog, state_id = prepare(profile, False)
+    database = root / "jobs.sqlite3"
+    name = "Vincula Core QA " + uuid4().hex
+    task = register(scheduler, folder, name, root, core_task_scheduler.INTERACTIVE_LOGON)
+    real_manager = core_task_scheduler.TaskSchedulerWorker
+
+    def selected_manager(path, unit=name):
+        assert path == root and unit == name
+        return real_manager(path, unit)
+
+    try:
+        original_invocation = str(task.Run(None).InstanceGuid)
+        old_generation = wait_worker(database)
+        logon = core_task_scheduler.S4U_LOGON
+        with patch.multiple(jobs, ROOT=root, DATABASE=database), \
+                patch.object(windows_worker_migration.scheduler, "TaskSchedulerWorker", side_effect=selected_manager):
+            preview = windows_worker_migration.migrate(source, pin, catalog, logon)
+            assert preview["from"] == "interactive" and preview["to"] == "s4u", preview
+            assert str(task.GetInstances(0).Item(1).InstanceGuid) == original_invocation
+            if interrupt_after_update:
+                update = windows_worker_migration._replace_definition
+
+                def stop_after_update(*args, **kwargs):
+                    update(*args, **kwargs)
+                    raise SystemExit(73)
+
+                with patch.object(windows_worker_migration, "_replace_definition", side_effect=stop_after_update):
+                    try:
+                        windows_worker_migration.migrate(source, pin, catalog, logon, apply=True)
+                    except SystemExit as error:
+                        assert error.code == 73
+                    else:
+                        raise AssertionError("The scheduled task migration was not interrupted.")
+                directory, = (profile / "Vincula-Candidates" / "task-migrations").iterdir()
+                result = windows_worker_migration.recover(directory.name)
+                assert result["status"] == "restored_previous", result
+                assert windows_worker_migration.recover(directory.name) == result
+            else:
+                result = windows_worker_migration.migrate(source, pin, catalog, logon, apply=True)
+                assert result["status"] == "activated", result
+            definition = folder.GetTask(name).Definition
+            mode = (core_task_scheduler.INTERACTIVE_LOGON if interrupt_after_update else logon)
+            assert definition.Principal.LogonType == mode
+            if not interrupt_after_update:
+                assert definition.Triggers.Count == 1
+                assert definition.Triggers.Item(1).Type == core_task_scheduler.BOOT_TRIGGER
+            assert result["state_id"] == state_id and result["generation"] != old_generation
+            assert result["admission_reopened"] and jobs._core_node_info(catalog)["mode"] == "ask"
+            return {"result": result["status"], "state_preserved": True,
+                    "interrupted_after_task_update": interrupt_after_update}
+    finally:
+        retire(scheduler, folder.GetTask(name), folder, name, root)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--background", action="store_true", help="Use disposable S4U tasks in Windows session 0.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--background", action="store_true", help="Use disposable S4U tasks in Windows session 0.")
+    modes.add_argument("--migration", action="store_true", help="Migrate disposable interactive tasks to boot tasks.")
     args = parser.parse_args()
     if not jobs.WINDOWS:
         raise SystemExit("Run under the Windows worker account.")
@@ -195,6 +254,13 @@ def main():
     denied = f"O:{owner}G:{owner}D:P(D;;0x20;;;{owner})(A;;FA;;;{owner})"
     assert not core_task_scheduler._can_run(denied)
     reports = []
+    if args.migration:
+        for interrupted in (False, True):
+            with TemporaryDirectory(prefix="vincula-task-qa-") as directory:
+                reports.append(check_boot_migration(scheduler, folder, Path(directory).resolve(),
+                                                    interrupt_after_update=interrupted))
+        print(json.dumps(reports, sort_keys=True))
+        return
     cases = [(False, None), (True, None)]
     if not args.background:
         cases.extend([(False, "fenced"), (False, "drained_unrecorded"), (False, "ready"), (True, "ready")])

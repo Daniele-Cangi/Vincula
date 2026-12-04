@@ -218,8 +218,30 @@ Sul Lenovo, il collaudo con un profilo privato ha osservato un
 Ha conservato lo UUID del database e il profilo Ask. La ripetizione
 ha osservato la stessa generazione senza creare un altro task.
 
-Per passare da un task operativo interattivo a quello di avvio serve
-ancora la procedura di migrazione del task esistente.
+### Migrare un worker Windows già operativo
+
+`windows_worker_migration.py` riusa il task interattivo in esecuzione.
+Con il solo pin del manifest mostra il passaggio previsto. Per applicarlo
+dalla console del proprietario, aggiungi `--apply`.
+
+```text
+python.exe -I -B agent/windows_worker_migration.py --manifest-sha256 SHA256_DEL_MANIFEST_CORE --apply
+```
+
+Il passaggio chiude l’ammissione quando il nodo è libero, attende il
+ritiro del worker e sostituisce la modalità di accesso e il trigger
+nello stesso task. Conserva comando, account, autorizzazioni del task,
+helper e database. La credenziale Windows viene inserita prima del
+drenaggio. `--logon s4u` seleziona il profilo senza password con i
+limiti di accesso di Windows.
+
+Il comando stampa l’UUID della migrazione prima del drenaggio. In caso
+di interruzione, `--recover UUID` rilegge le ricevute e i processi
+effettivi. Può confermare il worker già partito oppure ripristinare il
+task interattivo quando l’unità è ferma. Il recupero conserva i controlli
+sulla generazione e riapre l’ammissione solo dopo aver verificato il
+worker. Un nuovo avvio del PC serve per qualificare il trigger prima
+del login.
 
 ### Riprendere un’attivazione interrotta
 

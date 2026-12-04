@@ -76,6 +76,15 @@ def ready_worker(manager, catalog, state_id, invocation=None):
     raise TimeoutError("The boot task is registered. Worker startup is still unconfirmed.")
 
 
+def password_for(logon):
+    if logon != scheduler.PASSWORD_LOGON:
+        return None
+    scheduler.require(sys.stdin.isatty(), "Enter the one-time Windows credential in a terminal as the worker owner.")
+    password = getpass.getpass("Windows password for Task Scheduler: ")
+    scheduler.require(bool(password), "Windows needs the owner's password to register this logon.")
+    return password
+
+
 def configure(source, pin, catalog, logon, *, apply=False):
     receiver_bootstrap.owner_only()
     interpreter = Path(sys.executable).absolute()
@@ -95,12 +104,7 @@ def configure(source, pin, catalog, logon, *, apply=False):
              "state_id": info["state_id"], "registered": task is not None, "changed": False}
     if not apply:
         return state
-    if task is None and logon == scheduler.PASSWORD_LOGON:
-        scheduler.require(sys.stdin.isatty(), "Enter the one-time Windows credential in a terminal as the worker owner.")
-        password = getpass.getpass("Windows password for Task Scheduler: ")
-        scheduler.require(bool(password), "Windows needs the owner's password to register this logon.")
-    else:
-        password = None
+    password = password_for(logon) if task is None else None
     invocation = None
     with jobs.process_lock(jobs.ROOT / "worker-install.lock"):
         task = current_task()
