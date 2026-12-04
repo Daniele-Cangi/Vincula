@@ -310,6 +310,13 @@ principale, le posizioni degli altri schermi e l’impostazione degli
 appunti. Modifica la disposizione e premi **Salva layout** prima di
 usare **Avvia gruppo**.
 
+Con il commit `4ef2a11`, il collaudo GTK ha usato il risultato di una
+vera associazione Discovery 0.13.0 e OpenSSH in loopback. Il nodo
+era già disponibile via MCP e aveva eseguito un lavoro Full. La
+finestra ha selezionato quello stesso UUID nel layout; il catalogo è
+passato da tre a quattro schermi dopo **Salva layout**. La prova
+ha usato un display GTK isolato e si è fermata al salvataggio.
+
 Dopo l’associazione, seleziona il computer nel catalogo e apri
 **Verifica nodo**. Il campo **Desktop** indica se il componente è da
 installare, se la verifica richiede un aggiornamento di Core o se il
