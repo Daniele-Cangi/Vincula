@@ -244,6 +244,50 @@ Debian Core dello stesso commit contiene il lanciatore con i comandi
 di delega e raccolta. Il collaudo operativo sui PC fisici resta da
 completare.
 
+### Sessioni MCP sui PC fisici
+
+Il 4 dicembre 2026 tre nuove sessioni SDK hanno usato il Core candidato
+`6514d19` e i profili MCP dei tre computer. Il client ha verificato il
+manifest e i digest di tutti i file del pacchetto. Ogni sessione ha
+usato una copia temporanea del proprio catalogo, con la riconciliazione
+delle associazioni disabilitata per la prova. I profili e i cataloghi
+originali erano identici prima e dopo la lettura. Sul Lenovo il client
+è stato avviato da OpenSSH nella sessione di sistema 0.
+
+| Origine | Ubuntu | Windows | Kali | Lettura del lavoro Ubuntu |
+| --- | --- | --- | --- | --- |
+| Ubuntu | Raggiungibile, heartbeat fresco | Irraggiungibile | Raggiungibile, heartbeat fresco | Codice di uscita 7 e marker verificati |
+| Windows | Irraggiungibile | Raggiungibile, heartbeat scaduto | Raggiungibile, heartbeat fresco | Irraggiungibile |
+| Kali | Raggiungibile, heartbeat fresco | Raggiungibile, heartbeat scaduto | Raggiungibile, heartbeat fresco | Codice di uscita 7 e marker verificati |
+
+Tutte le sessioni hanno esposto 46 strumenti e i tre nodi registrati.
+Laddove erano raggiungibili, gli UUID del nodo e dello stato Core
+coincidevano tra le origini. Sul Lenovo la scheda Ethernet risultava
+scollegata e l’indirizzo della rete diretta era assente. Il task del
+worker era `Interactive` in stato `Ready`. Kali ha raggiunto Windows
+via Wi-Fi e ha letto le sue risorse, con l’ultimo heartbeat scaduto.
+La disponibilità per una nuova esecuzione su Windows resta da verificare.
+
+Ubuntu ha dichiarato il PTY disponibile sia localmente sia da Kali.
+Kali, interrogato localmente, e Windows, interrogato da Kali, hanno
+risposto che il terminale interattivo era indisponibile. La rotta
+Ubuntu → Kali ha restituito un errore di versione del protocollo alla
+richiesta di supporto terminale.
+
+In una prova successiva, Kali ha aperto un PTY sul worker Ubuntu,
+chiuso il client MCP e ricollegato un secondo client allo stesso UUID
+`f906b482-db4f-4f13-a43f-8568387145c9`. Il programma ha ricevuto
+l’input dopo il ridimensionamento a 19 righe per 71 colonne. Il
+secondo client ha letto i nuovi byte a partire dall’offset conservato
+e il codice di uscita 7. Una sessione MCP avviata direttamente su
+Ubuntu ha letto lo stesso risultato dalla cronologia del worker.
+
+Il candidato è stato collaudato sui worker già installati.
+L’attivazione del pacchetto sui tre PC e il collaudo live di una nuova
+associazione desktop sono fasi distinte. La matrice funzionale Windows
+e Ubuntu con Python 3.10 e 3.14 è passata sul codice di `b46a8c8`.
+[Esecuzione CI](https://github.com/Daniele-Cangi/Vincula/actions/runs/47422312855)
+
 ### Verifica del desktop
 
 Dopo l’associazione, seleziona il computer nel catalogo e apri
