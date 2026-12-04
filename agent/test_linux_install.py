@@ -344,9 +344,9 @@ class LinuxInstallTests(unittest.TestCase):
             def plan(self):
                 calls.append("ssh preflight")
 
-            def install(self):
-                calls.append("ssh configuration")
-                return {"configured": True, "changed": True, "reload_performed": False}
+            def install(self, *, reload_listener):
+                calls.append(("ssh configuration", reload_listener))
+                return {"configured": True, "changed": True, "reload_performed": reload_listener}
 
         class FakeService:
             def __init__(self, _settings):
@@ -357,12 +357,14 @@ class LinuxInstallTests(unittest.TestCase):
                 return {"applied": True, "worker_running": True}
 
         with patch.object(install.os, 'geteuid', return_value=0), patch.object(install, 'trusted_operator'):
-            response = install.install('receiver', self.pin, 'full', link_openssh=True, _account=self.account,
+            response = install.install('receiver', self.pin, 'full', link_openssh=True, reload_openssh=True,
+                                       _account=self.account,
                                        _service_factory=FakeService, _openssh_factory=FakeSSH)
         self.assertEqual(calls, [('receiver', self.root / 'core-authorized-keys'),
-                                 'ssh preflight', 'worker install', 'ssh configuration'])
+                                 'ssh preflight', 'worker install', ('ssh configuration', True)])
         self.assertTrue(response['ok'])
         self.assertTrue(response['ssh_configuration']['configured'])
+        self.assertTrue(response['ssh_configuration']['reload_performed'])
         self.assertFalse(response['ssh_ready'])
 
     def test_owner_launch_rejects_malformed_inputs_before_effects_and_binds_valid_data(self):

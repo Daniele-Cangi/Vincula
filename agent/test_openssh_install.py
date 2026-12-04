@@ -23,6 +23,38 @@ class KeyPathTests(unittest.TestCase):
             openssh_install._key_paths(lines, first + "\n" + other)
         self.assertEqual(openssh_install._key_paths(["authorizedkeysfile none"], ""), ())
 
+    def test_reload_is_limited_to_the_standard_listener_and_never_uses_restart(self):
+        state = """Id=ssh.service
+LoadState=loaded
+ActiveState=active
+CanReload=yes
+NeedDaemonReload=no
+FragmentPath=/usr/lib/systemd/system/ssh.service
+DropInPaths=
+Environment=
+PassEnvironment=
+EnvironmentFiles=/etc/default/ssh (ignore_errors=yes)
+ExecStart={ path=/usr/sbin/sshd ; argv[]=/usr/sbin/sshd -D $SSHD_OPTS ; ignore_errors=no ; status=0/0 }
+ExecReload={ path=/usr/sbin/sshd ; argv[]=/usr/sbin/sshd -t ; ignore_errors=no ; status=0/0 }
+ExecReload={ path=/bin/kill ; argv[]=/bin/kill -HUP $MAINPID ; ignore_errors=no ; status=0/0 }
+"""
+        target = Path("/home/account/.local/share/vincula-jobs/core-authorized-keys")
+        for expected, service in (
+                ("reloaded", state),
+                ("inactive", state.replace("ActiveState=active", "ActiveState=inactive")),
+                ("manual", state.replace("NeedDaemonReload=no", "NeedDaemonReload=yes")),
+                ("manual", state.replace("-HUP $MAINPID", "-TERM $MAINPID")),
+                ("manual", state.replace("DropInPaths=", "DropInPaths=/etc/systemd/system/ssh.service.d/site.conf"))):
+            with self.subTest(expected=expected, service=service):
+                installer = openssh_install.Installer("account", target, _trust=lambda _path: None)
+                with patch.object(installer, "_systemctl", return_value=service) as ctl, \
+                        patch.object(installer, "_read", return_value=(None, None, ([str(target)], []))), \
+                        patch.object(openssh_install.os.path, "lexists", return_value=False), \
+                        patch.object(Path, "resolve", autospec=True, side_effect=lambda path, **_kwargs: path):
+                    self.assertEqual(installer._reload_listener(), expected)
+                self.assertEqual([call.args[0] for call in ctl.call_args_list],
+                                 ["show", "reload"] if expected == "reloaded" else ["show"])
+
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux OpenSSH configuration")
 class OpenSSHInstallTests(unittest.TestCase):

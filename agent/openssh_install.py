@@ -20,6 +20,9 @@ DEFAULT_KEYS = (".ssh/authorized_keys", ".ssh/authorized_keys2")
 DIRECTIVE = re.compile(r"^debug3: .+ setting AuthorizedKeysFile\s+(.+)$", re.IGNORECASE | re.MULTILINE)
 KEYS_PREFIX = "authorizedkeysfile "
 MAX_CONFIG = 1024 * 1024
+SSH_SERVICE = "ssh.service"
+SYSTEMCTL = Path("/usr/bin/systemctl")
+SSH_DEFAULTS = Path("/etc/default/ssh")
 AT_FDCWD = -100
 RENAME_EXCHANGE = 2
 require = core_service.require
@@ -165,7 +168,7 @@ class Installer:
             finally:
                 stage.unlink()
 
-    def install(self):
+    def install(self, *, reload_listener=False):
         import fcntl
 
         require(os.geteuid() == self.uid, "OpenSSH installation requires the trusted installer account.")
@@ -177,9 +180,73 @@ class Installer:
             require(stat.S_ISREG(info.st_mode) and info.st_uid == self.uid and info.st_nlink == 1
                     and not info.st_mode & 0o077, "Unsafe OpenSSH installer lock.")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return self._install_locked()
+            result = self._install_locked()
+            if reload_listener:
+                status = self._reload_listener()
+                result.update(reload_status=status, reload_performed=status == "reloaded")
+            return result
         finally:
             os.close(fd)
+
+    def _systemctl(self, *args):
+        return subprocess.run([str(SYSTEMCTL), *args, SSH_SERVICE], stdin=subprocess.DEVNULL,
+                              capture_output=True, check=True, timeout=15,
+                              env={"PATH": "/usr/sbin:/usr/bin", "LANG": "C"}).stdout.decode("utf-8")
+
+    def _reload_listener(self):
+        # A custom reload handler may stop sessions or act on a different configuration.
+        keys = ("Id,LoadState,ActiveState,CanReload,NeedDaemonReload,FragmentPath,DropInPaths,"
+                "ExecStart,ExecReload,Environment,EnvironmentFiles,PassEnvironment")
+        try:
+            self.trust(SYSTEMCTL)
+            output = self._systemctl("show", "-p", keys)
+            settings = {}
+            for line in output.splitlines():
+                key, separator, value = line.partition("=")
+                if separator:
+                    settings.setdefault(key, []).append(value)
+            if settings.get("ActiveState") == ["inactive"]:
+                return "inactive"
+            expected = {"Id": SSH_SERVICE, "LoadState": "loaded", "ActiveState": "active",
+                        "CanReload": "yes", "NeedDaemonReload": "no", "DropInPaths": "",
+                        "Environment": "", "PassEnvironment": "",
+                        "EnvironmentFiles": "/etc/default/ssh (ignore_errors=yes)"}
+            fragment, = settings.get("FragmentPath", ("",))
+            if (self.config != Path("/etc/ssh/sshd_config") or self.sshd != Path("/usr/sbin/sshd")
+                    or not all(settings.get(key) == [value] for key, value in expected.items())
+                    or fragment not in ("/usr/lib/systemd/system/ssh.service", "/lib/systemd/system/ssh.service")):
+                return "manual"
+            signal_program = self._reload_program(settings)
+            if signal_program is None:
+                return "manual"
+            self.trust(Path(fragment).resolve(strict=True))
+            for program in (self.sshd, signal_program):
+                self.trust(Path(program).resolve(strict=True))
+            if os.path.lexists(SSH_DEFAULTS):
+                self.trust(SSH_DEFAULTS)
+                defaults, _, _ = _snapshot(SSH_DEFAULTS, self.uid)
+                if any(line not in (b"SSHD_OPTS=", b'SSHD_OPTS=""', b"SSHD_OPTS=''")
+                       for line in map(bytes.strip, defaults.splitlines()) if line and not line.startswith(b"#")):
+                    return "manual"
+            _, _, owner_settings = self._read()
+            require(self.key_file in owner_settings[0], "The managed OpenSSH key file is no longer configured.")
+            self._systemctl("reload")
+            return "reloaded"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return "unconfirmed"
+
+    @staticmethod
+    def _reload_program(settings):
+        start = "{ path=/usr/sbin/sshd ; argv[]=/usr/sbin/sshd -D $SSHD_OPTS ; ignore_errors=no ;"
+        check = "{ path=/usr/sbin/sshd ; argv[]=/usr/sbin/sshd -t ; ignore_errors=no ;"
+        actions = settings.get("ExecReload", [])
+        starts = settings.get("ExecStart", [])
+        if len(starts) != 1 or len(actions) != 2 or not starts[0].startswith(start) or not actions[0].startswith(check):
+            return None
+        for program in ("/bin/kill", "/usr/bin/kill"):
+            if actions[1].startswith(f"{{ path={program} ; argv[]={program} -HUP $MAINPID ; ignore_errors=no ;"):
+                return program
+        return None
 
     def _install_locked(self):
         original, global_settings, owner_settings = self._read()

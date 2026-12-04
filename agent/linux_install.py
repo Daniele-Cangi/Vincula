@@ -372,11 +372,12 @@ def trusted_operator():
     core_service.root_caches(Path(__file__).parent)
 
 
-def install(owner, approved_sha256, profile, *, link_openssh=False, _account=None,
+def install(owner, approved_sha256, profile, *, link_openssh=False, reload_openssh=False, _account=None,
             _service_factory=core_service.Installer, _openssh_factory=openssh_install.Installer):
     """Elevated phase for a trusted OS launcher; never imports owner release code."""
     core_service.linux_only()
     require(os.geteuid() == 0, 'Install requires one explicit local root authorization; no elevation is attempted.')
+    require(not reload_openssh or link_openssh, 'OpenSSH reload requires the managed key file setup.')
     trusted_operator()
     account = _account or pwd.getpwnam(owner)
     require(account.pw_name == owner, 'Owner account mismatch.')
@@ -405,7 +406,7 @@ def install(owner, approved_sha256, profile, *, link_openssh=False, _account=Non
     response = result({**intent, 'service_manifest_sha256': service_pin}, prepared, release, service)
     if ssh is not None and response['ok'] and response['worker_ready']:
         try:
-            response['ssh_configuration'] = ssh.install()
+            response['ssh_configuration'] = ssh.install(reload_listener=reload_openssh)
         except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
             response.update(ok=False, state='ssh_configuration_incomplete',
                             ssh_configuration={'configured': False, 'error': type(error).__name__})
@@ -424,10 +425,13 @@ def main(argv=None):
     parser.add_argument('--discovery-node-id')
     parser.add_argument('--link-openssh', action='store_true',
                         help='Install the Core key file reference for the worker account.')
+    parser.add_argument('--reload-openssh', action='store_true',
+                        help='Reload the standard system OpenSSH listener after configuration.')
     args = parser.parse_args(argv)
     try:
         if args.action == 'prepare':
-            require(args.release_dir is not None and args.owner is None and not args.link_openssh,
+            require(args.release_dir is not None and args.owner is None
+                    and not (args.link_openssh or args.reload_openssh),
                     'Prepare requires a release and runs as the current owner.')
             response = prepare(args.release_dir, args.manifest_sha256, args.profile,
                                python=args.python, worker_path=args.worker_path, discovery_node_id=args.discovery_node_id)
@@ -435,7 +439,8 @@ def main(argv=None):
             require(args.owner is not None and args.release_dir is None and args.python is None
                     and args.worker_path is None and args.discovery_node_id is None,
                     'Install selects only the prepared owner, profile and approved pin.')
-            response = install(args.owner, args.manifest_sha256, args.profile, link_openssh=args.link_openssh)
+            response = install(args.owner, args.manifest_sha256, args.profile, link_openssh=args.link_openssh,
+                               reload_openssh=args.reload_openssh)
     except (ValueError, KeyError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
         response = {'ok': False, 'ready': False, 'error': type(error).__name__,
                     'message': 'Local installation not confirmed; inspect the original owner intent and OS state.'}

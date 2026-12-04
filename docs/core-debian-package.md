@@ -79,11 +79,17 @@ configurazione compatibile. Le credenziali eventualmente richieste da
 `sudo` vengono immesse direttamente nel suo prompt.
 
 Lo stesso comando riprende la preparazione con il profilo originale se
-l’elevazione è stata annullata. Il listener applica la configurazione
-OpenSSH al suo successivo avvio o ricaricamento. Poi il proprietario
-conferma l’associazione con i controller scelti. Il comando
+l’elevazione è stata annullata. Se il servizio OpenSSH standard di
+Debian o Ubuntu è in esecuzione, `provision` verifica la configurazione
+e la ricarica durante la stessa operazione. Un listener fermo applica
+la configurazione al suo prossimo avvio. Un servizio personalizzato
+richiede l’attivazione prevista dall’amministratore. Il risultato JSON
+riporta questi esiti in `ssh_configuration.reload_status`.
+L’associazione verifica poi il collegamento effettivo prima di
+pubblicare il nodo. Il comando
 `provision --profile ask` prepara invece il profilo generico Ask,
 che conserva le approvazioni per i lavori.
+[Ricaricamento OpenSSH](https://man.openbsd.org/sshd.8#DESCRIPTION)
 
 ### Fasi separate
 
@@ -121,9 +127,9 @@ sudo /usr/bin/vincula-core install --owner nomeutente --profile full --link-open
 Il controllo preliminare usa il parser del server OpenSSH e conserva i
 file di autorizzazione esistenti. Dopo aver verificato il worker,
 l’installer pubblica l’estensione del solo account e conserva il backup
-della configurazione precedente. La nuova configurazione viene letta al
-successivo avvio o ricaricamento del listener. L’associazione verifica poi
-la connessione reale. [Regole `Match` di OpenSSH](https://man.openbsd.org/sshd_config#Match)
+della configurazione precedente. Per applicare subito la configurazione a
+un listener standard già attivo, aggiungi `--reload-openssh`. L’associazione
+verifica poi la connessione reale. [Regole `Match` di OpenSSH](https://man.openbsd.org/sshd_config#Match)
 
 ### Associa il ricevente Professional
 

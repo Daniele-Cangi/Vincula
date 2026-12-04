@@ -296,7 +296,7 @@ class CoreDebBoundaryTests(unittest.TestCase):
                                                       '--release-dir', '/usr/lib/vincula-core/source'])
                 steps.install.assert_called_once_with(['/usr/bin/sudo', '-u', 'root', '--', '/usr/bin/vincula-core',
                                                       'install', '--owner=receiver', '--profile=' + profile,
-                                                      '--link-openssh'])
+                                                      '--link-openssh', '--reload-openssh'])
 
     def test_provision_never_elevates_after_failed_preparation_or_unprotected_launcher(self):
         namespace = self.wrapper()
@@ -339,6 +339,7 @@ class CoreDebBoundaryTests(unittest.TestCase):
         for argv in (['prepare', '--profile', 'full'], ['provision', '--profile', 'full'], ['join'],
                      ['install', '--profile', 'ask'],
                      ['install', '--profile', 'full', '--owner', 'receiver', '--python', '/tmp/foreign'],
+                     ['install', '--profile', 'full', '--owner', 'receiver', '--reload-openssh'],
                      ['mcp-serve', '--link-openssh']):
             with self.subTest(argv=argv), patch.object(os, 'geteuid', return_value=0), redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as failure:

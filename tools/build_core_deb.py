@@ -96,7 +96,7 @@ def _provision(prepare, profile):
     if prepared != 0:
         return prepared
     installed = subprocess.run([str(SUDO), '-u', 'root', '--', str(ENTRYPOINT), 'install',
-                                '--owner=' + owner, '--profile=' + profile, '--link-openssh'])
+                                '--owner=' + owner, '--profile=' + profile, '--link-openssh', '--reload-openssh'])
     return installed.returncode if installed.returncode >= 0 else 128 - installed.returncode
 
 
@@ -113,6 +113,7 @@ def main(argv=None):
     parser.add_argument('--worker-path')
     parser.add_argument('--discovery-node-id')
     parser.add_argument('--link-openssh', action='store_true')
+    parser.add_argument('--reload-openssh', action='store_true')
     parser.add_argument('--discovery-python', type=Path)
     parser.add_argument('--discovery-state', type=Path)
     parser.add_argument('--host-key', type=Path)
@@ -131,6 +132,8 @@ def main(argv=None):
         parser.error('Install requires --owner and --profile; prepare options cannot change the original intent.')
     if args.link_openssh and args.action != 'install':
         parser.error('OpenSSH configuration is part of the administrative installation.')
+    if args.reload_openssh and (args.action != 'install' or not args.link_openssh):
+        parser.error('OpenSSH reload requires install with --link-openssh.')
     if args.action in ('prepare', 'provision') and args.owner is not None:
         parser.error('Prepare and provision use the current worker owner; omit --owner.')
     if args.action in ('provision', 'prepare', 'install') and (args.profile is None or args.catalog is not None):
@@ -172,6 +175,8 @@ def main(argv=None):
             forwarded += ['--owner', args.owner]
             if args.link_openssh:
                 forwarded.append('--link-openssh')
+            if args.reload_openssh:
+                forwarded.append('--reload-openssh')
         if args.action == 'provision':
             return _provision(lambda: linux_install.main(forwarded), args.profile)
         return linux_install.main(forwarded)

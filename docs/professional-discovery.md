@@ -37,8 +37,9 @@ Lascia aperta la finestra e consegna il ticket al proprietario del ricevente.
 
 Su Ubuntu, per un nuovo ricevente, il pacchetto Debian prepara il
 worker e collega OpenSSH con `vincula-core provision --profile full`
-e una sola elevazione locale. Quando il listener ha caricato la
-configurazione, il proprietario usa **Aggiungi nodo → Associa questo PC**.
+e una sola elevazione locale. Il pacchetto ricarica il servizio OpenSSH
+standard quando è già attivo. Il proprietario usa poi
+**Aggiungi nodo → Associa questo PC**.
 Verifica l’identità del controller prima di premere **Associa con accesso
 Full**. Su un ricevente Linux senza interfaccia grafica usa l’equivalente
 [`vincula-core join`](core-debian-package.md#associa-il-ricevente-professional).
