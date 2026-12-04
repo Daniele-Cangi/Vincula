@@ -23,6 +23,10 @@ import transfer_storage as storage
 
 PROPERTIES = ("LoadState", "ActiveState", "SubState", "MainPID", "InvocationID", "ControlGroup", "ControlPID",
               "NeedDaemonReload", "Result", "ExecMainStatus", "Type", "Restart", "RemainAfterExit", "Job")
+SELECTOR_FILES = frozenset({
+    "core_release_selector.py", "linux_install.py", "core_service.py", "openssh_install.py", "professional.py",
+    "local_process.py", "node_enrollment.py", "node_setup.py", "node_probe.py",
+})
 
 
 class WorkerStartFailed(ValueError):
@@ -36,14 +40,24 @@ def _exited(pidfd):
 
 
 class SystemdWorker:
-    def __init__(self, root, scope, unit):
+    def __init__(self, root, scope, unit, *, use_sudo=False):
         require(scope in {"user", "system"} and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,80}\.service", unit),
                 "Select a specific systemd worker service.")
+        require(not use_sudo or scope == "system", "sudo applies only to the Core system service.")
         self.root, self.scope, self.unit = root, scope, unit
+        self.use_sudo = use_sudo
         self.handles = ExitStack()
 
+    def _command(self, args):
+        return ["/usr/bin/systemctl", "--" + self.scope, "--no-pager", "--no-ask-password", *args]
+
+    def _start_commands(self):
+        return ("start", "--no-block", self.unit), ("reset-failed", self.unit)
+
     def _systemctl(self, *args, check=True):
-        command = ["/usr/bin/systemctl", "--" + self.scope, "--no-pager", "--no-ask-password", *args]
+        command = self._command(args)
+        if self.use_sudo and args in self._start_commands():
+            command = ["/usr/bin/sudo", "-n", "--", *command]
         return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=check)
 
     def _show(self):
@@ -100,6 +114,15 @@ class SystemdWorker:
     def authorize(self):
         if self.scope == "user":
             return True
+        if self.use_sudo:
+            sudo = ["/usr/bin/sudo", "-n"]
+            probes = [[*sudo, "-v"], *([*sudo, "-l", "--", *self._command(args)]
+                                      for args in self._start_commands())]
+            try:
+                return all(subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                                          timeout=8).returncode == 0 for command in probes)
+            except (OSError, subprocess.SubprocessError):
+                return False
         pid = os.getpid()
         fields = Path(f"/proc/{pid}/stat").read_text().rpartition(") ")[2].split()
         subject = f"{pid},{fields[19]},{os.getuid()}"
@@ -182,8 +205,9 @@ class SystemdWorker:
         require(self.baseline is None and not self.uses_installed_helpers()
                 and self.original["argv"][1:-2] == ["-I", "-B"],
                 "The preview requires the direct versioned Core worker invoked with -I -B.")
+        missing = {f"agent/{name}" for name in SELECTOR_FILES}.difference(manifest["files"])
+        require(not missing, "The pinned release lacks systemd selector files: " + ", ".join(sorted(missing)))
         name = "agent/core_release_selector.py"
-        require(name in manifest["files"], "The pinned release lacks the systemd release selector.")
         launcher = source / name
         expected = Path(core_release_selector.__file__).read_bytes()
         with storage._open(launcher) as stream:

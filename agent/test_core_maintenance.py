@@ -18,12 +18,49 @@ from uuid import uuid4
 
 import core_maintenance as maintenance
 import core_publication as publication
+import core_systemd
 import core_task_scheduler
 import core_upgrade
 import jobs
 import linux_install
 import transfer_storage as storage
 import windows_worker_migration
+
+
+class SystemdAuthorizationTests(unittest.TestCase):
+    def test_explicit_sudo_checks_each_command_and_elevates_only_start_and_reset(self):
+        manager = core_systemd.SystemdWorker(Path("fixture"), "system", "vincula-core-fixture.service", use_sudo=True)
+        sudo = ["/usr/bin/sudo", "-n"]
+        systemctl = ["/usr/bin/systemctl", "--system", "--no-pager", "--no-ask-password"]
+        start = ["start", "--no-block", manager.unit]
+        reset = ["reset-failed", manager.unit]
+        with patch.object(core_systemd.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertTrue(manager.authorize())
+            for args in (("show", manager.unit), ("start", "--no-block", "other.service"), start, reset):
+                manager._systemctl(*args)
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                [*sudo, "-v"], [*sudo, "-l", "--", *systemctl, *start], [*sudo, "-l", "--", *systemctl, *reset],
+                [*systemctl, "show", manager.unit], [*systemctl, "start", "--no-block", "other.service"],
+                [*sudo, "--", *systemctl, *start], [*sudo, "--", *systemctl, *reset],
+            ])
+            self.assertTrue(all(call.kwargs["stdin"] == subprocess.DEVNULL for call in run.call_args_list))
+
+    def test_explicit_sudo_refuses_missing_local_authorization_before_start(self):
+        manager = core_systemd.SystemdWorker(Path("fixture"), "system", "vincula-core-fixture.service", use_sudo=True)
+        with patch.object(core_systemd.subprocess, "run", return_value=SimpleNamespace(returncode=1)) as run:
+            self.assertFalse(manager.authorize())
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/sudo", "-n", "-v"])
+        with self.assertRaisesRegex(ValueError, "only to the Core system service"):
+            core_systemd.SystemdWorker(Path("fixture"), "user", manager.unit, use_sudo=True)
+
+    def test_selector_preview_refuses_a_release_missing_launcher_dependencies(self):
+        manager = core_systemd.SystemdWorker(Path("fixture"), "system", "vincula-core-fixture.service")
+        manager.baseline = None
+        manager.original = {"argv": ["/usr/bin/python3", "-I", "-B", "/old/core/jobs.py", "worker"]}
+        incomplete = {"files": {f"agent/{name}": {} for name in core_systemd.SELECTOR_FILES - {"linux_install.py"}}}
+        with self.assertRaisesRegex(ValueError, "lacks systemd selector files: agent/linux_install.py"):
+            manager.selector_unit_preview(Path("/candidate/core"), incomplete)
 
 
 class WindowsTaskDefinitionTests(unittest.TestCase):

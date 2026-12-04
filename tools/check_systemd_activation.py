@@ -23,6 +23,7 @@ import core_activation_recovery
 import core_maintenance
 import core_publication
 import core_release_selector
+import core_service
 import core_systemd
 import jobs
 import linux_install
@@ -47,7 +48,7 @@ def prepare(home, fail, *, migrate=False):
     package = source / "agent"
     package.mkdir(parents=True)
     files = {}
-    for name in sorted(linux_install.REQUIRED | {"core_release_selector.py"}):
+    for name in sorted(linux_install.REQUIRED | core_systemd.SELECTOR_FILES):
         baseline = (AGENT / name).read_bytes()
         if jobs.WINDOWS and name == "jobs.py":
             baseline = f"import os\nos.environ['LOCALAPPDATA'] = {str(home)!r}\n".encode() + baseline
@@ -121,26 +122,46 @@ def versioned_baseline(home, root, *, previously_selected):
 
 
 def check_legacy_preview(home):
-    root, source, pin, catalog, _state = prepare(home, False)
+    root, source, pin, catalog, state = prepare(home, False)
     baseline, _ = versioned_baseline(home, root, previously_selected=False)
     unit = f"vincula-preview-qa-{uuid4().hex}.service"
+    units = Path(os.environ["XDG_RUNTIME_DIR"]) / "systemd/user"
+    units.mkdir(parents=True, exist_ok=True)
+    path = units / unit
+    drop_in = units / (unit + ".d")
+    override = drop_in / "10-core-selector.conf"
+    startup = " ".join(core_service.word(arg, True) for arg in (sys.executable, "-I", "-B", str(baseline), "worker"))
+    definition = f"[Service]\nType=exec\nEnvironment={core_service.word('HOME=' + str(home))}\nExecStart={startup}\n"
+    write(path, definition.encode("utf-8"))
     try:
-        command("/usr/bin/systemd-run", "--unit=" + unit, "--property=Type=exec",
-                "--setenv=HOME=" + str(home), sys.executable, "-I", "-B", str(baseline), "worker")
+        command("/usr/bin/systemctl", "daemon-reload")
+        command("/usr/bin/systemctl", "start", unit)
         generation = wait_worker(root / "jobs.sqlite3")
         with patch.multiple(jobs, ROOT=root, DATABASE=root / "jobs.sqlite3"):
             result = core_activation.plan(source, pin, catalog, core_systemd.SystemdWorker(root, "user", unit),
                                           render_selector=True)
-        assert result["generation"] == generation and not result["activation_authorized"], result
-        assert str(baseline).replace("%", "%%") in result["selector_unit_preview"]
-        path = home / unit
-        path.write_text(result["selector_unit_preview"], encoding="utf-8")
-        subprocess.run(["/usr/bin/systemd-analyze", "--user", "--man=no", "--generators=no", "verify", str(path)],
-                       capture_output=True, timeout=15, check=True)
-        assert not (root / "worker.stop").exists()
-        return {"requested": "prepare_selector", "native_unit_valid": True, "worker_left_running": True}
+            assert result["generation"] == generation and not result["activation_authorized"], result
+            assert str(baseline).replace("%", "%%") in result["selector_unit_preview"]
+            drop_in.mkdir()
+            write(override, result["selector_unit_preview"].encode("utf-8"))
+            command("/usr/bin/systemctl", "daemon-reload")
+            with core_systemd.SystemdWorker(root, "user", unit) as current:
+                receipt = current.verify_current()
+                assert current.baseline == baseline and receipt["generation"] == generation, receipt
+            assert not (root / "worker.stop").exists()
+            activated = core_activation.activate(source, pin, catalog, home / "candidates",
+                                                  core_systemd.SystemdWorker(root, "user", unit))
+        assert activated["status"] == "activated" and activated["admission_reopened"]
+        assert activated["generation"] != generation and activated["state_id"] == state
+        return {"requested": "prepare_selector", "native_unit_valid": True, "worker_survived_reload": True,
+                "result": activated["status"], "state_preserved": True}
     finally:
         command("/usr/bin/systemctl", "--no-ask-password", "stop", unit, check=False)
+        override.unlink(missing_ok=True)
+        if drop_in.exists():
+            drop_in.rmdir()
+        path.unlink()
+        command("/usr/bin/systemctl", "daemon-reload")
 
 
 def child(unit, arguments, home, scope):

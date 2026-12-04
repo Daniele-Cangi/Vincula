@@ -126,6 +126,15 @@ candidato è terminato con un errore, il comando verifica e ripristina
 gli helper precedenti. Un avvio dall’esito incerto conserva l’ammissione
 chiusa e le ricevute per la riconciliazione.
 
+Per un servizio di sistema gestito tramite sudo, il proprietario può
+convalidare la sessione con `sudo -v` e usare `--system-sudo` dalla stessa
+console. Il comando resta eseguito come proprietario del worker.
+Usa sudo in modalità non interattiva solo per avviare o azzerare lo stato
+di errore dell’unità `vincula-core-worker.service`. Il precontrollo
+verifica entrambi i permessi prima di chiudere l’ammissione. Si può
+usare la stessa opzione con `--recover UUID`, dopo aver riconvalidato
+sudo dalla console locale.
+
 `python -B tools/check_systemd_activation.py` collauda successo e
 ripristino con unità utente transitorie e database isolati.
 

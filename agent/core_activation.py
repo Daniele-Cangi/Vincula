@@ -169,12 +169,16 @@ def main(argv=None):
     mode.add_argument("--recover", metavar="ACTIVATION_UUID")
     parser.add_argument("--probe-protection", action="store_true")
     parser.add_argument("--render-selector", action="store_true")
+    parser.add_argument("--system-sudo", action="store_true",
+                        help="Use the operator's locally validated sudo session to start the Core system worker.")
     args = parser.parse_args(argv)
+    if args.system_sudo and args.scope != "system":
+        parser.error("--system-sudo requires --scope system.")
     if args.render_selector and (args.apply or args.scope == "task"):
         parser.error("--render-selector is a systemd planning option.")
     if args.recover:
         if args.release_dir or args.manifest_sha256 or args.catalog or args.probe_protection or args.render_selector:
-            parser.error("--recover uses the original activation records and takes only --scope and the UUID.")
+            parser.error("--recover uses the original activation records. Use --scope, the UUID and optionally --system-sudo.")
     elif not (args.release_dir and args.manifest_sha256):
         parser.error("--release-dir and --manifest-sha256 are required to plan or apply a release.")
     errors = (OSError, ValueError, KeyError, TypeError, ImportError, sqlite3.Error, subprocess.SubprocessError)
@@ -192,7 +196,7 @@ def main(argv=None):
         else:
             require(sys.platform.startswith("linux") and os.getuid() == os.geteuid() and os.getuid() != 0,
                     "Run as the existing Linux worker owner.")
-            manager = core_systemd.SystemdWorker(jobs.ROOT, args.scope, UNITS[args.scope])
+            manager = core_systemd.SystemdWorker(jobs.ROOT, args.scope, UNITS[args.scope], use_sudo=args.system_sudo)
         directory = jobs.ROOT.parent / "Vincula-Candidates/core-upgrades"
         if args.recover:
             result = recover(directory, args.recover, manager)
