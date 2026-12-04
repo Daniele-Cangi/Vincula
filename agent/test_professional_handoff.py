@@ -7,6 +7,7 @@ from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import ssl
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
@@ -107,8 +108,9 @@ class CoreHandoffTests(unittest.TestCase):
             self.discovery.python = root / "python"
             self.discovery.state = root / "discovery"
             catalog = root / "nodes.json"
+            family = "windows" if sys.platform == "win32" else "linux"
             nodes.execute({"action": "add", "local": True,
-                           "node": {"id": self.origin, "family": "linux", "label": "Origin"}}, catalog)
+                           "node": {"id": self.origin, "family": family, "label": "Origin"}}, catalog)
             session = self.discovery.session
             exchange = SimpleNamespace(association={"session_id": session,
                 "controller_id": str(self.discovery.controller)}, origin=self.origin,
