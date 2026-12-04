@@ -14,10 +14,11 @@ from build_core_release import git, regular_entries, release_entries
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def artifact(path, pattern):
-    if not path.is_file() or not re.fullmatch(pattern, path.name):
+def artifact_path(root, supplied, pattern):
+    path = (root / supplied).resolve(strict=True)
+    if not path.is_relative_to(root) or not path.is_file() or not re.fullmatch(pattern, path.name):
         raise ValueError(f"Unexpected artifact: {path.name}")
-    return path.read_bytes()
+    return path
 
 
 def android(build_tools, apk):
@@ -37,9 +38,15 @@ def build(args):
     revision = git(ROOT, "resolve", "HEAD").decode("ascii").strip()
     if not re.fullmatch(r"[a-f0-9]{40}", args.mobile_revision):
         raise ValueError("A full Mobile Git commit is required.")
-    apk = artifact(args.apk, r".+\.apk")
-    debug = android(args.build_tools, args.apk)
-    if artifact(args.apk, r".+\.apk") != apk:
+    root = args.artifact_root.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("Artifact root must be a directory.")
+    apk_path = artifact_path(root, args.apk, r".+\.apk")
+    discovery = artifact_path(root, args.discovery, r"vincula_discovery-.+-py3-none-any\.whl")
+    mobile = artifact_path(root, args.mobile, r"vincula_mobile_adapter-.+-py3-none-any\.whl")
+    apk = apk_path.read_bytes()
+    debug = android(args.build_tools, apk_path)
+    if apk_path.read_bytes() != apk:
         raise ValueError("The Android artifact changed during signature verification.")
     manifest = {"schema_version": 1, "core_revision": revision, "mobile_revision": args.mobile_revision,
                 "android_debug": debug, "files": {}}
@@ -50,8 +57,8 @@ def build(args):
         raise ValueError("The output archive already exists.")
     payloads = {
         "android/Vincula-Mobile.apk": apk,
-        "wheels/" + args.discovery.name: artifact(args.discovery, r"vincula_discovery-.+-py3-none-any\.whl"),
-        "wheels/" + args.mobile.name: artifact(args.mobile, r"vincula_mobile_adapter-.+-py3-none-any\.whl"),
+        "wheels/" + discovery.name: discovery.read_bytes(),
+        "wheels/" + mobile.name: mobile.read_bytes(),
     }
     for name, object_id in release_entries(ROOT, revision):
         payloads[name] = git(ROOT, "blob", object_id)
@@ -81,7 +88,7 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for argument in ("apk", "mobile", "discovery", "build-tools", "output"):
+    for argument in ("artifact-root", "apk", "mobile", "discovery", "build-tools", "output"):
         parser.add_argument("--" + argument, type=Path, required=True)
     parser.add_argument("--mobile-revision", required=True)
     args = parser.parse_args()
