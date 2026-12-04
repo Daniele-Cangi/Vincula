@@ -142,6 +142,15 @@ un’autorizzazione esistente con `receiver authorize` dopo avere installato
 la versione compatibile del worker. La procedura riusa la chiave pubblica,
 l’UUID Core e l’associazione già registrati.
 
+Il collaudo Ubuntu del 4 dicembre 2026 ha usato il pacchetto del commit
+`aef22c6` con Discovery, OpenSSH e il supervisore desktop reale in loopback.
+Il canale ha verificato il nodo, avviato un componente di prova vincolato
+alla sessione e mantenuto la sessione con heartbeat. Il ricevente ha
+rifiutato un comando diverso. Con il catalogo desktop temporaneamente
+indisponibile, il canale di stop ha arrestato il componente e confermato
+lo stato finale. Il collaudo ha usato un componente sintetico e si è
+fermato al controllo della sessione.
+
 ### Revoca dall’origine Core
 
 Per una nuova associazione Professional, il Core registra la coppia di UUID
