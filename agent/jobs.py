@@ -58,6 +58,7 @@ def load_adapter(name):
     return module
 
 
+files = load_adapter("vincula_files")
 capabilities = load_adapter("vincula_capabilities")
 plan_journal = load_adapter("plan_journal")
 wire_framing = load_adapter("wire_framing")
@@ -68,7 +69,6 @@ execution_plans = load_adapter("execution_plans")
 transfer_state = load_adapter("transfer_state")
 transfer_storage = load_adapter("transfer_storage")
 transfer_wire = load_adapter("transfer_wire")
-files = load_adapter("vincula_files")
 large_transfer_plans = load_adapter("large_transfer_plans")
 node_registry = load_adapter("node_registry")
 large_copy_state = load_adapter("large_copy_state")

@@ -1,7 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Daniele Cangi
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Authorized file operations and staging on one node."""
+"""Authorized file operations and staging on one node.
+
+The isolated capability runner also loads this module for folder validation.
+Load binary transport dependencies only inside the paired-transfer operations.
+"""
 
 from codecs import getincrementaldecoder
 from contextlib import contextmanager, suppress
@@ -13,9 +17,6 @@ import stat
 from tempfile import NamedTemporaryFile
 import time
 from uuid import UUID
-
-import transfer_storage
-import transfer_wire
 
 FILE_LIMIT = 64 * 1024 * 1024
 READ_SIZE = 8 * 1024
@@ -189,8 +190,18 @@ def status(db, key):
             "result": result if row["operation"] in {"browse", "read"} or state == "completed" else None}
 
 
-def stage_path(home, key):
-    return transfer_storage._directory(home / "file-stage" / key, create=True) / "payload"
+def stage_path(home, key, *, paired=False):
+    base = home / "file-stage"
+    directory = base / key
+    if paired:
+        import transfer_storage
+
+        return transfer_storage._directory(directory, create=True) / "payload"
+    for component in (base, directory):
+        component.mkdir(mode=0o700, exist_ok=True)
+        if not stat.S_ISDIR(regular_info(component).st_mode):
+            raise ValueError("Unsafe transfer staging directory.")
+    return directory / "payload"
 
 
 def copy_limited(source, output):
@@ -218,7 +229,7 @@ def approved_transfer(db, key, *, operation=None):
 
 def stage(db, home, key, *, operation=None):
     row, path = approved_transfer(db, key, operation=operation)
-    payload = stage_path(home, key)
+    payload = stage_path(home, key, paired=operation is not None)
     if row["operation"] == "import":
         if os.path.lexists(payload):
             file_info(payload)
@@ -242,15 +253,19 @@ def stage(db, home, key, *, operation=None):
 
 
 def transfer_receipt(expected):
+    from transfer_wire import DIGEST
+
     if (type(expected) is not dict or set(expected) != {"size", "sha256"}
             or type(expected["size"]) is not int or not 0 <= expected["size"] <= FILE_LIMIT
-            or type(expected["sha256"]) is not str or transfer_wire.DIGEST.fullmatch(expected["sha256"]) is None):
+            or type(expected["sha256"]) is not str or DIGEST.fullmatch(expected["sha256"]) is None):
         raise ValueError("Invalid ordinary file transfer size or SHA-256.")
     return expected
 
 
 @contextmanager
 def open_stage(path, *, write=False):
+    import transfer_storage
+
     with transfer_storage._open(path, write=write) as stream:
         if os.fstat(stream.fileno()).st_nlink != 1:
             raise ValueError("The ordinary transfer stage must be singly linked.")
@@ -258,12 +273,14 @@ def open_stage(path, *, write=False):
 
 
 def prepare_import(db, home, key, expected):
+    import transfer_storage
+
     receipt = transfer_receipt(expected)
     row, _ = approved_transfer(db, key, operation="import")
     pinned = json.loads(row["result"]) if row["result"] else None
     if pinned is not None and pinned != receipt:
         raise ValueError("The approved import already has a different source receipt.")
-    path = stage_path(home, key)
+    path = stage_path(home, key, paired=True)
     if os.path.lexists(path):
         with open_stage(path, write=True) as stream:
             if stream.seek(0, os.SEEK_END) > receipt["size"]:
@@ -279,14 +296,17 @@ def prepare_import(db, home, key, expected):
 
 def stage_block(db, home, operation, request_id, offset, expected, *, payload=b""):
     """Read or retry one block of a previously prepared ordinary transfer."""
+    import transfer_storage
+    from transfer_wire import BLOCK_BYTES
+
     if operation not in {"read", "write"}:
         raise ValueError("Unknown ordinary transfer block operation.")
     writing = operation == "write"
     receipt = transfer_receipt(expected)
     if (type(offset) is not int or not 0 <= offset < receipt["size"]
-            or offset % transfer_wire.BLOCK_BYTES):
+            or offset % BLOCK_BYTES):
         raise ValueError("Invalid ordinary transfer block offset.")
-    size = min(transfer_wire.BLOCK_BYTES, receipt["size"] - offset)
+    size = min(BLOCK_BYTES, receipt["size"] - offset)
     if len(payload) != (size if writing else 0):
         raise ValueError("Invalid ordinary transfer block length.")
     key = str(UUID(request_id))
