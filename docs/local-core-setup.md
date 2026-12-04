@@ -243,6 +243,16 @@ sulla generazione e riapre l’ammissione solo dopo aver verificato il
 worker. Un nuovo avvio del PC serve per qualificare il trigger prima
 del login.
 
+La [prova nativa su Windows](https://github.com/Daniele-Cangi/Vincula/actions/runs/47374453664)
+ha completato la migrazione su Python 3.10 e 3.14. Una seconda prova
+ha interrotto l’applicazione dopo il salvataggio del task di avvio e
+prima dell’avvio del worker. Il recupero ha ripristinato il task
+interattivo, riavviato il worker e riaperto l’ammissione. Entrambi i
+casi hanno conservato lo UUID del database e il profilo Ask. Il gestore
+riconosce i valori predefiniti e l’ordine dei campi XML usati da Windows
+e verifica separatamente le autorizzazioni del task.
+[Schema XML di Utilità di pianificazione](https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-schema)
+
 ### Riprendere un’attivazione interrotta
 
 L’attivazione registra un UUID nella directory privata
