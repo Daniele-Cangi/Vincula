@@ -18,10 +18,31 @@ import node_ssh
 import nodes
 import resource_policy
 import wire_framing
-from professional import CORE, Discovery, update_mirror, verify_runtime_artifact
+from professional import CORE, Discovery, _read_setup_plan, update_mirror, verify_runtime_artifact
 
 
 class ProfessionalTests(TestCase):
+    def test_setup_plan_requires_a_bounded_regular_file_without_links(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            plan = root / "plan.json"
+            plan.write_text('{"operation_id":"reviewed"}')
+            self.assertEqual(_read_setup_plan(plan), {"operation_id": "reviewed"})
+            with self.assertRaisesRegex(ValueError, "parent traversal"):
+                _read_setup_plan(root / ".." / root.name / plan.name)
+            with self.assertRaisesRegex(ValueError, "regular"):
+                _read_setup_plan(root)
+            plan.write_bytes(b" " * 131073)
+            with self.assertRaisesRegex(ValueError, "bound"):
+                _read_setup_plan(plan)
+            link = root / "linked-plan.json"
+            try:
+                link.symlink_to(plan)
+            except OSError:
+                return  # The other checks still run without Windows symlink privilege.
+            with self.assertRaisesRegex(ValueError, "Links"):
+                _read_setup_plan(link)
+
     def test_payload_is_checked_before_discovery_can_authorize(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

@@ -121,7 +121,7 @@ class ProfessionalRevocationTests(TestCase):
             self.assertEqual(route.required_files[1].read_bytes(), original_pin)
             return self.answer
 
-        with patch.object(revocation.node_ssh, "core_json", side_effect=verify) as probe:
+        with patch.object(professional.node_ssh, "core_json", side_effect=verify) as probe:
             revocation.reconcile(self.catalog)
             self.assertEqual(probe.call_count, 2)
             # An identical presence observation now matches the committed route.
@@ -134,7 +134,7 @@ class ProfessionalRevocationTests(TestCase):
     def test_move_keeps_reachable_route_and_skips_stale_presence(self):
         observed = self.prepare_move()
         original = self.catalog.read_bytes()
-        with patch.object(revocation.node_ssh, "core_json", return_value=self.answer) as probe:
+        with patch.object(professional.node_ssh, "core_json", return_value=self.answer) as probe:
             revocation.reconcile(self.catalog)
             probe.assert_called_once()
             self.assertEqual(probe.call_args.args[0].destination, "192.0.2.1")
@@ -148,12 +148,12 @@ class ProfessionalRevocationTests(TestCase):
         observed = self.prepare_move()
         original = self.catalog.read_bytes()
         replaced = {"result": {**self.answer["result"], "state_id": str(uuid4())}}
-        with patch.object(revocation.node_ssh, "core_json", side_effect=[TimeoutError(), replaced]):
+        with patch.object(professional.node_ssh, "core_json", side_effect=[TimeoutError(), replaced]):
             revocation.reconcile(self.catalog)
         self.point.assert_not_called()
         self.assertEqual(self.catalog.read_bytes(), original)
         self.point.return_value["node"] = {**observed, "authorization": "revoked"}
-        with patch.object(revocation.node_ssh, "core_json", side_effect=[TimeoutError(), self.answer]):
+        with patch.object(professional.node_ssh, "core_json", side_effect=[TimeoutError(), self.answer]):
             revocation.reconcile(self.catalog)
         self.assertEqual(self.catalog.read_bytes(), original)
 
@@ -167,7 +167,7 @@ class ProfessionalRevocationTests(TestCase):
             self.pin.write_bytes(b"new operator pin")
             return self.answer
 
-        with patch.object(revocation.node_ssh, "core_json", side_effect=edited_pin):
+        with patch.object(professional.node_ssh, "core_json", side_effect=edited_pin):
             revocation.reconcile(self.catalog)
         self.assertEqual(self.catalog.read_bytes(), original)
 
@@ -179,6 +179,6 @@ class ProfessionalRevocationTests(TestCase):
             nodes.execute(request, self.catalog)
             return self.answer
 
-        with patch.object(revocation.node_ssh, "core_json", side_effect=edited_route):
+        with patch.object(professional.node_ssh, "core_json", side_effect=edited_route):
             revocation.reconcile(self.catalog)
         self.assertEqual(nodes.snapshot(self.catalog)["registry"]["nodes"][1]["ssh"]["host"], "192.0.2.3")

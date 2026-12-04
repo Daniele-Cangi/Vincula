@@ -176,6 +176,15 @@ class CoreHandoffTests(unittest.TestCase):
                 handoff.request(substituted, "/controller", self.discovery.node)
         self.assertEqual(self.discovery.state, "cancelled")
 
+    def test_pinned_connection_rejects_invalid_endpoints_before_any_socket(self):
+        with self.listen() as (ticket, _), patch.object(handoff, "HTTPSConnection") as connector:
+            for fields in ({"host": "look-up.invalid"}, {"host": "::ffff:0:0"}, {"host": "255.255.255.255"},
+                           {"host": "::ffff:e000:1"}, {"host": "127.0.0.2"}, {"port": 65536}):
+                with self.subTest(fields=fields), self.assertRaises(ValueError):
+                    with handoff.pinned_connection({**ticket, **fields}):
+                        self.fail("An invalid ticket reached HTTP.")
+            connector.assert_not_called()
+
     def test_operator_cancel_removes_the_ticket_and_cancels_unused_discovery_pairing(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()

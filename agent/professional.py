@@ -26,6 +26,7 @@ import node_setup
 import node_ssh
 import nodes
 import resource_policy
+import transfer_storage
 
 VERSION = 1
 PAIR = "vincula.discovery.pairing"
@@ -103,6 +104,20 @@ def _unique_manifest_keys(pairs):
         require(key not in result, "Duplicate release manifest key.")
         result[key] = value
     return result
+
+
+def _read_setup_plan(path):
+    source = Path(path)
+    require(".." not in source.parts, "Select a setup plan without parent traversal.")
+    source = source.absolute()
+    if os.name == "nt":
+        require(re.fullmatch(r"[A-Za-z]:", source.drive) and all(":" not in part for part in source.parts[1:]),
+                "Select a local Windows file for the setup plan.")
+    transfer_storage._directory(source.parent)
+    with transfer_storage._open(source) as stream:
+        raw = stream.read(131073)
+    require(len(raw) <= 131072, "The node setup plan exceeds its bound.")
+    return json.loads(raw, object_pairs_hook=_unique_manifest_keys)
 
 
 def _release_parts(name):
@@ -508,11 +523,8 @@ def main():
             result = (update_mirror(client, args.mirror) if args.mirror else
                       client.synchronization(args.stream, args.after, args.controller))
         elif args.action in ("runtime-verify", "runtime-activate"):
-            with Path(args.setup_plan).open("rb") as stream:
-                raw = stream.read(131073)
-            require(len(raw) <= 131072, "The node setup plan exceeds its bound.")
             result = client.verify_destination(
-                args.registry, json.loads(raw, object_pairs_hook=_unique_manifest_keys), args.setup_plan_sha256,
+                args.registry, _read_setup_plan(args.setup_plan), args.setup_plan_sha256,
                 session=args.session, state_id=args.state_id, release=args.release,
                 release_directory=args.release_dir, approved_digest=args.approved_sha256, grant=args.grant,
                 activate=args.action == "runtime-activate")

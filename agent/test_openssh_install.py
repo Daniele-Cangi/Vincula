@@ -23,6 +23,7 @@ class KeyPathTests(unittest.TestCase):
             openssh_install._key_paths(lines, first + "\n" + other)
         self.assertEqual(openssh_install._key_paths(["authorizedkeysfile none"], ""), ())
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux OpenSSH systemd actions")
     def test_reload_is_limited_to_the_standard_listener_and_never_uses_restart(self):
         state = """Id=ssh.service
 LoadState=loaded

@@ -4,6 +4,13 @@ La CLI locale del Core usa Discovery 0.13 o successivo, installato
 nell'ambiente Python indicato con `--discovery-python`. Il percorso
 `--controller-state` identifica il profilo Discovery del controller.
 
+I comandi `runtime-verify` e `runtime-activate` leggono il piano
+revisionato da un file locale regolare e verificano il suo digest e il
+catalogo d’origine. Durante l’associazione il ricevente accetta dal
+ticket solo un indirizzo IP unicast in forma canonica e verifica
+identità IP e certificato TLS prima di inviare il segreto di
+associazione.
+
 - `pair-start`, `pair-status` e `pair-cancel` gestiscono la sessione.
   `pair-window` mostra il QR D9 con Tk e le dipendenze facoltative in
   `agent/requirements-professional.txt`. Il codice temporaneo rimane

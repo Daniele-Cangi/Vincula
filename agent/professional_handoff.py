@@ -68,16 +68,23 @@ def offer(value):
     return {"state_id": state_id, "invitation": node_enrollment.validate_invitation(value["invitation"])}
 
 
+def _handoff_address(host):
+    require(isinstance(host, str) and "%" not in host, "Invalid Core handoff host.")
+    try:
+        address = ip_address(host)
+    except ValueError:
+        raise ValueError("Invalid Core handoff host.") from None
+    target = getattr(address, "ipv4_mapped", None) or address
+    require(not target.is_unspecified and not target.is_multicast and str(target) != "255.255.255.255",
+            "The Core handoff requires a unicast IP address.")
+    return address
+
+
 def validate_ticket(value):
     fields(value, {"version", "host", "port", "certificate", "token", "session_id", "controller_id", "d9"})
     require(type(value["version"]) is int and value["version"] == VERSION, "Unsupported Core handoff version.")
-    require(isinstance(value["host"], str), "Invalid Core handoff host.")
-    try:
-        address = ip_address(value["host"])
-    except ValueError:
-        raise ValueError("Invalid Core handoff host.") from None
-    require(str(address) == value["host"] and not address.is_unspecified
-            and not address.is_multicast, "The Core handoff requires a unicast IP address.")
+    address = _handoff_address(value["host"])
+    require(str(address) == value["host"], "Use a canonical Core handoff IP address.")
     require(type(value["port"]) is int and 1 <= value["port"] <= 65535, "Invalid Core handoff port.")
     professional.identity(value["session_id"])
     controller = professional.identity(value["controller_id"])
@@ -247,8 +254,7 @@ class Handler(BaseHTTPRequestHandler):
 
 @contextmanager
 def listen(discovery, bind, origin_id, public_key, release, approved_digest, *, cancelled=None, save_offer=None):
-    address = ip_address(bind)
-    require(not address.is_unspecified and not address.is_multicast, "Select a local unicast interface address.")
+    address = _handoff_address(bind)
     require(professional.RELEASE.fullmatch(release) and professional.DIGEST.fullmatch(approved_digest),
             "Specify the approved Core release and digest.")
     professional.identity(origin_id)
@@ -306,6 +312,9 @@ def listen(discovery, bind, origin_id, public_key, release, approved_digest, *, 
 
 @contextmanager
 def pinned_connection(ticket):
+    # Validate immediately before opening the socket, including any direct
+    # callers. A successful TLS check precedes all HTTP requests and tokens.
+    ticket = validate_ticket(ticket)
     certificate = base64.b64decode(ticket["certificate"], validate=True)
     context = ssl.create_default_context(cadata=ssl.DER_cert_to_PEM_cert(certificate))
     context.minimum_version = ssl.TLSVersion.TLSv1_2
