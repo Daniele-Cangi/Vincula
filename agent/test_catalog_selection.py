@@ -83,6 +83,29 @@ class CatalogSelectionTests(unittest.TestCase):
         reply = bridge.request({"action": "list"})
         self.assertEqual(reply, nodes.snapshot(self.selected))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop receiver")
+    def test_gtk_join_sends_ticket_only_over_stdin_and_requires_an_offer(self):
+        source = Path(nodes.__file__).resolve().parent.parent / "outputs/Windows Dock/node_catalog.py"
+        spec = importlib.util.spec_from_file_location("catalog_join_bridge", source)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        path = self.home / "professional-ticket.json"
+        ticket = b'{"token":"temporary-fixture-secret"}'
+        path.write_bytes(ticket)
+        command = ["/usr/bin/vincula-core", "join"]
+        response = subprocess.CompletedProcess(command, 0, b'{"ok":true,"status":"offer_submitted"}')
+        with patch.object(bridge.subprocess, "run", return_value=response) as run:
+            bridge.join_professional(path)
+        run.assert_called_once_with(command, input=ticket, capture_output=True, timeout=185)
+        response = subprocess.CompletedProcess(command, 1, b"", ticket)
+        with patch.object(bridge.subprocess, "run", return_value=response):
+            with self.assertRaises(bridge.CatalogError) as error:
+                bridge.join_professional(path)
+        self.assertNotIn("temporary-fixture-secret", str(error.exception))
+        response = subprocess.CompletedProcess(command, 0, b'{"ok":true,"status":"prepared"}')
+        with patch.object(bridge.subprocess, "run", return_value=response), self.assertRaises(bridge.CatalogError):
+            bridge.join_professional(path)
+
     def test_explicit_override_wins_without_reading_broken_selection(self):
         self.selection.write_bytes(b"not-json")
         with patch.dict(os.environ, VINCULA_NODE_REGISTRY=str(self.default)):

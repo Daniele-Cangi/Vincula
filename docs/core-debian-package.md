@@ -103,8 +103,12 @@ la connessione reale. [Regole `Match` di OpenSSH](https://man.openbsd.org/sshd_c
 
 Quando il worker Full è già attivo, OpenSSH ha caricato la configurazione
 gestita e Discovery è installato, il proprietario usa il ticket temporaneo
-ricevuto dal controller. Il ticket conferma l’associazione con accesso Full
-per quell’origine, entro i permessi OS dell’account del worker.
+ricevuto dal controller. Su Ubuntu, apri **Aggiungi nodo → Associa questo PC**,
+seleziona il file e premi **Associa con accesso Full**. Il controller associato
+può eseguire programmi con i permessi OS dell’account del worker.
+
+Su una macchina senza interfaccia grafica il proprietario usa lo stesso
+ticket dalla CLI:
 
 ```bash
 vincula-core join < /percorso/privato/ticket.json
@@ -144,8 +148,8 @@ L’associazione gestisce le chiavi e verifica le rotte. Il firewall resta
 di competenza dell’installazione di rete. Il ruolo controller opzionale usa
 `vincula-core prepare-sdk` e il comando stabile `vincula-core mcp-serve`: vedere
 [SDK del controller](controller-sdk.md). Il comando `join` copre le installazioni
-Linux Full. La scelta del ticket dalla finestra «Aggiungi nodo» e il
-ricevente Professional su Windows restano da integrare.
+Linux Full e l’app Ubuntu può importare il ticket. La creazione del ticket
+dalle app e il ricevente Professional su Windows restano da integrare.
 
 Gli esiti di preparazione/installazione del ricevente conservano `ready: false`, `ssh_ready: false`,
 `execution_verified: false` e `headless_verified: false` fino ai rispettivi

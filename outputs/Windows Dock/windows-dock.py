@@ -184,6 +184,14 @@ class NodeEditor(Gtk.Window):
         body = vertical(12)
         body.set_border_width(18)
         self.add(body)
+        self.join_button = None
+        if node is None and node_catalog.CORE_LAUNCHER.is_file():
+            description = label("Con un ticket Professional, il controller associato può eseguire "
+                                "programmi con i permessi di questo account.", "muted")
+            description.set_line_wrap(True)
+            add(body, description)
+            self.join_button = action_button("Associa questo PC", self.join_professional)
+            add(body, self.join_button)
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.form = Gtk.Grid(column_spacing=14, row_spacing=9)
@@ -305,18 +313,53 @@ class NodeEditor(Gtk.Window):
         self.saving = True
         self.form.set_sensitive(False)
         self.save_button.set_sensitive(False)
+        if self.join_button:
+            self.join_button.set_sensitive(False)
         self.status.set_text("Salvataggio del catalogo…")
-        self.owner.catalog_request(payload, self.saved, self.failed)
+        self.owner.catalog_request(payload, self.saved, self.show_result)
 
     def saved(self, _reply):
         self.saving = False
         self.close()
 
-    def failed(self, message):
+    def show_result(self, message):
         self.saving = False
         self.form.set_sensitive(True)
         self.save_button.set_sensitive(True)
+        if self.join_button:
+            self.join_button.set_sensitive(True)
         self.status.set_text(message)
+
+    def join_professional(self, *_args):
+        chooser = Gtk.FileChooserNative.new("Seleziona il ticket del controller", self,
+            Gtk.FileChooserAction.OPEN, "Associa con accesso Full", "Annulla")
+        file_filter = Gtk.FileFilter()
+        file_filter.set_name("Ticket Vincula (*.json)")
+        file_filter.add_pattern("*.json")
+        chooser.add_filter(file_filter)
+        path = chooser.get_filename() if chooser.run() == Gtk.ResponseType.ACCEPT else None
+        chooser.destroy()
+        if not path:
+            return
+        self.saving = True
+        self.form.set_sensitive(False)
+        self.save_button.set_sensitive(False)
+        self.join_button.set_sensitive(False)
+        self.status.set_text("Associazione Professional in corso…")
+
+        def finish(message):
+            if self.owner.node_editor is self:
+                self.show_result(message)
+
+        def work():
+            try:
+                node_catalog.join_professional(path)
+                message = "Il controller ha ricevuto i dati. Attendi che il nodo risulti attivo sul controller."
+            except node_catalog.CatalogError as error:
+                message = str(error)
+            GLib.idle_add(finish, message)
+
+        Thread(target=work, daemon=True).start()
 
 
 class NodeCheckEditor(Gtk.Window):

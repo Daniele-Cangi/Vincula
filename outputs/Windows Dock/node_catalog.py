@@ -11,6 +11,9 @@ import subprocess
 import sys
 
 
+CORE_LAUNCHER = Path("/usr/bin/vincula-core")
+
+
 class CatalogError(Exception):
     pass
 
@@ -90,22 +93,49 @@ def _runtime_reply(result, action):
     return reply
 
 
+def _read_document(path, limit):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise CatalogError("Seleziona un file regolare, senza collegamenti simbolici.")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise CatalogError(f"Il file supera il limite di {limit // 1024} KiB.")
+    return data
+
+
 def read_public_text(path, limit, *, host_key=False):
     """Read a bounded public document; identity file paths never pass through here."""
     source = Path(path)
     if host_key and source.suffix.lower() != ".pub":
         raise CatalogError("Seleziona esclusivamente la chiave host pubblica con estensione .pub.")
-    descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise CatalogError("Seleziona un file pubblico regolare, senza collegamenti simbolici.")
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise CatalogError(f"Il file pubblico supera il limite di {limit // 1024} KiB.")
     try:
-        value = data.decode("utf-8")
+        value = _read_document(source, limit).decode("utf-8")
     except UnicodeError:
         raise CatalogError("Il file pubblico deve essere UTF-8.") from None
     if host_key and not value.startswith("ssh-ed25519 "):
         raise CatalogError("Il file selezionato non contiene una chiave SSH pubblica.")
     return value.rstrip("\r\n") if host_key else value
+
+
+def join_professional(path):
+    """Present the selected one-time ticket to the packaged local receiver."""
+    try:
+        ticket = _read_document(path, 32768)
+    except OSError:
+        raise CatalogError("Impossibile leggere il file del ticket.") from None
+    try:
+        result = subprocess.run([str(CORE_LAUNCHER), "join"], input=ticket, capture_output=True, timeout=185)
+    except subprocess.TimeoutExpired:
+        raise CatalogError("Tempo scaduto. Verifica lo stato sul controller prima di riprovare.") from None
+    except OSError:
+        raise CatalogError("Impossibile avviare Vincula Core. Verifica l’installazione locale.") from None
+    if result.returncode:
+        raise CatalogError("Associazione non confermata. Verifica che il Core Full sia attivo, "
+                           "che Discovery sia installato e che il ticket sia ancora valido.")
+    try:
+        reply = json.loads(result.stdout)
+    except ValueError:
+        raise CatalogError("Il Core non ha restituito un esito valido per l’associazione.") from None
+    if not isinstance(reply, dict) or reply.get("ok") is not True or reply.get("status") != "offer_submitted":
+        raise CatalogError("Il Core non ha confermato l’invio dei dati al controller.")
