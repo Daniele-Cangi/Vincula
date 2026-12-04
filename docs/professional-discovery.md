@@ -82,6 +82,22 @@ e verifica il worker prima di pubblicare il nodo. Una revoca interrompe
 il recupero. I due profili Ask e Full restano selezionabili nei flussi
 generici di configurazione.
 
+### Collaudo del recupero
+
+Nel collaudo Ubuntu del 4 dicembre 2026, il pacchetto del commit
+`789b28c` ha usato Discovery e OpenSSH su loopback con profili temporanei.
+Il processo di associazione è stato terminato subito dopo il consumo del
+passaggio Discovery. Una sessione MCP già aperta ha recuperato l’UUID
+originale, pubblicato il nodo e avviato un lavoro Full con il codice di
+uscita atteso, 7. Il registro Discovery conteneva un solo evento di
+consumo e il catalogo conservava un altro nodo aggiunto fra i tentativi.
+
+La prova copre il recupero a partire dall’offerta già salvata. Prima
+della ricezione dell’offerta, la chiusura del listener interrompe il
+ticket in corso. La prova usa un ricevente Linux temporaneo. Il collaudo
+sulle installazioni fisiche e l’avvio della presenza Windows prima del
+login rimangono da eseguire.
+
 ### Revoca dall’origine Core
 
 Per una nuova associazione Professional, il Core registra la coppia di UUID

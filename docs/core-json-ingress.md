@@ -66,8 +66,8 @@ The combined loopback qualification uses real HTTPS, Discovery and OpenSSH,
 a fresh receiver runtime and an MCP session opened before pairing. The Linux
 installer links Vincula's managed key file before the fixture starts the
 listener. The fixture verifies that an authorization from the original key
-file still works. Desktop presentation of the Core ticket remains a product
-step. [Python TLS API](https://docs.python.org/3/library/ssl.html)
+file still works. The [desktop add-node flow](professional-discovery.md#aggiungi-un-nodo-da-desktop)
+uses the same ticket. [Python TLS API](https://docs.python.org/3/library/ssl.html)
 
 ## Linux receiver preparation
 
@@ -142,10 +142,11 @@ other. An exact repeat of activation preserves the catalog revision.
 
 Before enabling automatic association with a Core-purpose SSH identity:
 
-- Expose the Core ticket in the add-node UI and qualify activation on
-  already-running platform listeners.
-- Recover a partially completed association after process restart and renew
-  the endpoint without changing the paired node identity.
+- Qualify activation on the platform listeners already running on the
+  physical nodes.
+- Recover an interrupted ticket exchange before the authenticated receiver
+  offer has been saved. An accepted offer already resumes from the local
+  catalog, and published routes can refresh their paired endpoint.
 - Wire Discovery revocation to selective receiver-key removal and update the
   origin catalogs. The receiver can already remove the identified key and
   leave the other controllers' keys in place.
