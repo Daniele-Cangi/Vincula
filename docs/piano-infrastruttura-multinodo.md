@@ -110,7 +110,10 @@ e la policy Full. Il client MCP aggiornato ha aperto il terminale su
 Ubuntu. Kali ha ripreso lo stesso lavoro tramite l’ingresso SSH
 a frame, ha impostato 43 righe e 107 colonne, ha inviato input e
 ha letto il codice di uscita 31. Un nuovo client Ubuntu ha riletto
-lo stesso risultato. Su Kali l’applicazione al servizio di sistema
+lo stesso risultato. Il server configurato per le nuove sessioni
+Codex su Ubuntu ha risposto a `get_terminal_support` e
+`read_terminal` in una sessione Codex indipendente. Su Kali
+l’applicazione al servizio di sistema
 richiede ancora la configurazione e i permessi indicati dal precontrollo.
 
 ## Stato al 29 novembre 2026
