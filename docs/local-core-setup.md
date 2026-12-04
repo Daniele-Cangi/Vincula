@@ -230,6 +230,16 @@ Omettendo `--apply` si può verificare il pacchetto e la configurazione
 prevista. Per associazione e verifica remota resta il flusso
 [Aggiungi nodo](professional-discovery.md#aggiungi-un-nodo-da-desktop).
 
+Il collaudo Windows del commit `836c5b4` ha preparato un profilo Full
+vuoto, registrato un task S4U temporaneo e collegato il file di chiavi
+a una configurazione Win32 OpenSSH isolata. La ripetizione ha
+conservato lo stesso stato e la stessa generazione del worker. Un
+programma nativo ha restituito l’identificativo della sessione 0.
+La prova ha avviato il task su richiesta e verificato la configurazione
+con il parser di Win32 OpenSSH. La verifica del listener sul PC fisico
+e dell’avvio a freddo resta distinta.
+[CI Windows 3.10 e 3.14](https://github.com/Daniele-Cangi/Vincula/actions/runs/47434391273)
+
 ### Registrare l’avvio di un nodo Windows già preparato
 
 Per un nodo già preparato con `local_setup.py`, apri una console
