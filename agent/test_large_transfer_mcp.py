@@ -3,6 +3,7 @@
 """Real stdio discovery and owner policy, with a disposable native worker."""
 import asyncio
 import json
+import sys
 import time
 import unittest
 from mcp import Client, StdioServerParameters
