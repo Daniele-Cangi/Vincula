@@ -488,6 +488,7 @@ class ProcessDetails(JobDetails):
 class TerminalSupport(ProcessExecutionInfo):
     interactive: bool
     destination_state_id: UUID
+    max_output_page_bytes: int
 
 
 class TerminalOutput(Job):

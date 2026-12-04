@@ -4,7 +4,6 @@
 """Opt-in destination-side manifests for native process execution."""
 
 import base64
-import binascii
 from hashlib import sha256
 import json
 import os
@@ -90,7 +89,8 @@ def support(db, protocol_version=PROTOCOL_VERSION):
               "max_stdin_bytes": MAX_STDIN_BYTES, "max_response_bytes": MAX_RESPONSE_BYTES,
               "default_timeout_seconds": DEFAULT_TIMEOUT_SECONDS, "max_timeout_seconds": MAX_TIMEOUT_SECONDS}
     if protocol_version == TERMINAL_PROTOCOL_VERSION:
-        result.update(interactive=terminal_ready(db), destination_state_id=resource_policy.state_id(db))
+        result.update(interactive=terminal_ready(db), destination_state_id=resource_policy.state_id(db),
+                      max_stdin_bytes=TERMINAL_INPUT_BYTES, max_output_page_bytes=TERMINAL_PAGE_BYTES)
     return result
 
 
@@ -416,7 +416,7 @@ def queue_terminal_control(db, job_id, event_id, operation, value):
             raise ValueError("Terminal input must contain at most 16 KiB of base64 bytes.")
         try:
             payload = base64.b64decode(value, validate=True)
-        except (ValueError, binascii.Error):
+        except ValueError:
             raise ValueError("Terminal input must use valid base64.") from None
         if not 1 <= len(payload) <= TERMINAL_INPUT_BYTES:
             raise ValueError("Terminal input must contain 1 to 16384 decoded bytes.")

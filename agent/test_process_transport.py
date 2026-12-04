@@ -184,8 +184,20 @@ class ProcessStdinTests(unittest.TestCase):
 
     def test_wrong_protocol_nonprocess_action_and_oversize_are_rejected_without_jobs(self):
         for raw in (b"{", b" " * (jobs.direct_execution.MAX_TRANSPORT_BYTES + 1), b'{"action":"list"}',
-                    b'{"action":"process","operation":"info","protocol_version":3}'):
+                    b'{"action":"process","operation":"info","protocol_version":4}'):
             self.assertIn("error", json.loads(self.invoke(raw)))
+        with closing(sqlite3.connect(self.root / "jobs.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
+
+    def test_terminal_frame_advertises_limits_and_requires_a_live_terminal_worker(self):
+        info = {"action": "process", "operation": "info", "protocol_version": 3}
+        support = json.loads(self.invoke(json.dumps(info).encode()))["result"]
+        self.assertFalse(support["interactive"])
+        self.assertEqual(support["max_stdin_bytes"], 16 * 1024)
+        self.assertEqual(support["max_output_page_bytes"], 32 * 1024)
+        request = dict(info, operation="execute", job_id=str(uuid4()), argv=[sys.executable],
+                       terminal={"rows": 24, "columns": 80})
+        self.assertIn("no live native terminal worker", json.loads(self.invoke(json.dumps(request).encode()))["error"])
         with closing(sqlite3.connect(self.root / "jobs.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
 
