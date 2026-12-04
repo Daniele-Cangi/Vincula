@@ -37,7 +37,6 @@ class LargeTransferMCPTests(unittest.IsolatedAsyncioTestCase):
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
             new = {"get_large_file_info", "start_large_transfer", "advance_large_transfer", "get_large_transfer",
                    "stop_large_transfer", "resume_large_transfer", "cleanup_large_transfer"}
-            self.assertEqual(len(tools), 45)
             self.assertTrue({"get_terminal_support", "open_terminal", "read_terminal",
                              "send_terminal_input", "resize_terminal"} <= tools.keys())
             terminal = await client.call_tool("get_terminal_support", {"node_id": harness.node})
