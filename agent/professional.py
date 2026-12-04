@@ -30,6 +30,7 @@ MIRROR_ID = 0x56435052
 RELEASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}")
 MAX_MANIFEST = 1024 * 1024
 ACTIONS = {
+    "interfaces": set(),
     "core-pair-start": {"session-id"},
     "core-pair-status": {"session-id"},
     "core-pair-cancel": {"session-id"},
@@ -159,8 +160,10 @@ class Discovery:
         require(command in ACTIONS and options.keys() <= ACTIONS[command], "Unsupported local Discovery operation.")
         # Values are bound to their named options, even when a value begins with a hyphen.
         args = [f"--{name}={value}" for name, value in options.items()]
-        argv = [str(self.python), "-I", "-X", "utf8", "-m", "vincula_discovery",
-                command, f"--state-dir={self.state}", *args]
+        argv = [str(self.python), "-I", "-X", "utf8", "-m", "vincula_discovery", command]
+        if command != "interfaces":
+            argv.append(f"--state-dir={self.state}")
+        argv.extend(args)
         try:
             output = local_process.capture(argv, timeout=15, max_output=4 * 1024 * 1024)
         except (OSError, TimeoutError, subprocess.SubprocessError, local_process.CleanupUnconfirmed):
