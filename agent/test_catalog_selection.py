@@ -90,21 +90,26 @@ class CatalogSelectionTests(unittest.TestCase):
         bridge = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
         path = self.home / "professional-ticket.json"
-        ticket = b'{"token":"temporary-fixture-secret"}'
+        controller = str(uuid4())
+        ticket = json.dumps({"controller_id": controller, "host": "192.0.2.1",
+                             "token": "temporary-fixture-secret"}).encode("ascii")
         path.write_bytes(ticket)
+        approved, identity, address = bridge.professional_ticket(path)
+        self.assertEqual((approved, identity, address), (ticket, controller, "192.0.2.1"))
+        path.write_text('{"token":"replacement-ticket"}', encoding="ascii")
         command = ["/usr/bin/vincula-core", "join"]
         response = subprocess.CompletedProcess(command, 0, b'{"ok":true,"status":"offer_submitted"}')
         with patch.object(bridge.subprocess, "run", return_value=response) as run:
-            bridge.join_professional(path)
+            bridge.join_professional(approved)
         run.assert_called_once_with(command, input=ticket, capture_output=True, timeout=185)
         response = subprocess.CompletedProcess(command, 1, b"", ticket)
         with patch.object(bridge.subprocess, "run", return_value=response):
             with self.assertRaises(bridge.CatalogError) as error:
-                bridge.join_professional(path)
+                bridge.join_professional(approved)
         self.assertNotIn("temporary-fixture-secret", str(error.exception))
         response = subprocess.CompletedProcess(command, 0, b'{"ok":true,"status":"prepared"}')
         with patch.object(bridge.subprocess, "run", return_value=response), self.assertRaises(bridge.CatalogError):
-            bridge.join_professional(path)
+            bridge.join_professional(approved)
 
     def test_explicit_override_wins_without_reading_broken_selection(self):
         self.selection.write_bytes(b"not-json")

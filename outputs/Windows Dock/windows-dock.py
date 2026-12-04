@@ -331,15 +331,40 @@ class NodeEditor(Gtk.Window):
         self.status.set_text(message)
 
     def join_professional(self, *_args):
-        chooser = Gtk.FileChooserNative.new("Seleziona il ticket del controller", self,
-            Gtk.FileChooserAction.OPEN, "Associa con accesso Full", "Annulla")
+        chooser = Gtk.FileChooserDialog(title="Seleziona il ticket del controller", transient_for=self,
+                                        modal=True, action=Gtk.FileChooserAction.OPEN)
+        chooser.add_button("Annulla", Gtk.ResponseType.CANCEL)
+        chooser.add_button("Associa con accesso Full", Gtk.ResponseType.ACCEPT)
+        chooser.set_response_sensitive(Gtk.ResponseType.ACCEPT, False)
         file_filter = Gtk.FileFilter()
         file_filter.set_name("Ticket Vincula (*.json)")
         file_filter.add_pattern("*.json")
         chooser.add_filter(file_filter)
-        path = chooser.get_filename() if chooser.run() == Gtk.ResponseType.ACCEPT else None
+        details = label("Seleziona il ticket consegnato dal controller.")
+        details.set_line_wrap(True)
+        details.show()
+        chooser.set_extra_widget(details)
+        selected = ticket = None
+
+        def preview(*_args):
+            nonlocal selected, ticket
+            selected = chooser.get_filename()
+            ticket = None
+            message = "Seleziona il ticket consegnato dal controller."
+            if selected:
+                try:
+                    ticket, controller, address = node_catalog.professional_ticket(selected)
+                    message = f"Controller {address}\nUUID {controller}\nAccesso Full per questo controller."
+                except node_catalog.CatalogError as error:
+                    message = str(error)
+            details.set_text(message)
+            chooser.set_response_sensitive(Gtk.ResponseType.ACCEPT, ticket is not None)
+
+        chooser.connect("selection-changed", preview)
+        response = chooser.run()
+        approved = ticket if response == Gtk.ResponseType.ACCEPT and selected == chooser.get_filename() else None
         chooser.destroy()
-        if not path:
+        if approved is None:
             return
         self.saving = True
         self.form.set_sensitive(False)
@@ -353,7 +378,7 @@ class NodeEditor(Gtk.Window):
 
         def work():
             try:
-                node_catalog.join_professional(path)
+                node_catalog.join_professional(approved)
                 message = "Il controller ha ricevuto i dati. Attendi che il nodo risulti attivo sul controller."
             except node_catalog.CatalogError as error:
                 message = str(error)

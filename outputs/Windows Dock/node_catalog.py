@@ -3,12 +3,14 @@
 
 """JSON bridge from the desktop application to the local Vincula node runtime."""
 
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
+from uuid import UUID
 
 
 CORE_LAUNCHER = Path("/usr/bin/vincula-core")
@@ -118,12 +120,27 @@ def read_public_text(path, limit, *, host_key=False):
     return value.rstrip("\r\n") if host_key else value
 
 
-def join_professional(path):
-    """Present the selected one-time ticket to the packaged local receiver."""
+def professional_ticket(path):
+    """Read the exact ticket for approval and expose only its public identity."""
     try:
         ticket = _read_document(path, 32768)
     except OSError:
         raise CatalogError("Impossibile leggere il file del ticket.") from None
+    try:
+        document = json.loads(ticket)
+        controller, host = document["controller_id"], document["host"]
+        if not isinstance(controller, str) or str(UUID(controller)) != controller or not isinstance(host, str):
+            raise ValueError("Invalid controller identity")
+        address = ip_address(host)
+        if str(address) != host or "%" in host or address.is_unspecified or address.is_multicast:
+            raise ValueError("Invalid controller address")
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise CatalogError("Il ticket non contiene un’identità controller valida.") from None
+    return ticket, controller, host
+
+
+def join_professional(ticket):
+    """Present the approved one-time ticket to the packaged local receiver."""
     try:
         result = subprocess.run([str(CORE_LAUNCHER), "join"], input=ticket, capture_output=True, timeout=185)
     except subprocess.TimeoutExpired:

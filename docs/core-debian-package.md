@@ -104,7 +104,8 @@ la connessione reale. [Regole `Match` di OpenSSH](https://man.openbsd.org/sshd_c
 Quando il worker Full è già attivo, OpenSSH ha caricato la configurazione
 gestita e Discovery è installato, il proprietario usa il ticket temporaneo
 ricevuto dal controller. Su Ubuntu, apri **Aggiungi nodo → Associa questo PC**,
-seleziona il file e premi **Associa con accesso Full**. Il controller associato
+seleziona il file, verifica UUID e indirizzo del controller e premi
+**Associa con accesso Full**. Il controller associato
 può eseguire programmi con i permessi OS dell’account del worker.
 
 Su una macchina senza interfaccia grafica il proprietario usa lo stesso
