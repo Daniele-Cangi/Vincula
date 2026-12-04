@@ -120,7 +120,11 @@ def pack_tickets(paths, destination):
     for path in paths:
         with transfer_storage._open(path, private=True) as stream:
             documents.append(decode(stream.read(MAX_BODY + 1)))
-    group = {"format": GROUP_FORMAT, "version": VERSION, "tickets": documents}
+    publish_group(documents, destination)
+
+
+def publish_group(tickets, destination):
+    group = {"format": GROUP_FORMAT, "version": VERSION, "tickets": tickets}
     join_tickets(group)
     raw = json.dumps(group, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("ascii")
     require(len(raw) <= MAX_BODY, "The Core group ticket exceeds its bound.")
@@ -129,10 +133,12 @@ def pack_tickets(paths, destination):
     stage = destination.with_name(".group-ticket-" + uuid4().hex)
     try:
         with transfer_storage._open(stage, create=True, write=True, private=True) as stream:
+            identity = os.fstat(stream.fileno())
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
         transfer_storage.publish_new(stage, destination)
+        return identity
     finally:
         stage.unlink(missing_ok=True)
 

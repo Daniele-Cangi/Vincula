@@ -4,6 +4,7 @@
 """Local desktop entry point for one Professional Core association."""
 
 import argparse
+from hashlib import sha256
 from importlib.util import find_spec
 from ipaddress import IPv4Address
 import json
@@ -11,6 +12,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from types import SimpleNamespace
 from uuid import uuid4
@@ -105,6 +107,78 @@ def core_release(package):
     return release
 
 
+def configure_ticket_provider(settings, initiators):
+    """Keep delegated issuance tied to owner-selected paths and peer UUIDs."""
+    import jobs
+
+    approved = sorted({professional.identity(item) for item in initiators})
+    professional.require(1 <= len(approved) <= 16, "Seleziona da uno a sedici controller autorizzati.")
+    folder = storage._directory(jobs.ROOT, private=True)
+    target = folder / jobs.PAIRING_PROVIDER
+    settings = {**settings, "version": 1, "initiators": approved}
+    raw = json.dumps(settings, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    professional.require(len(raw) <= 16384, "La configurazione del provider supera il limite.")
+    stage = folder / (".ticket-provider-" + uuid4().hex)
+    try:
+        with storage._open(stage, create=True, private=True, write=True) as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.path.lexists(target):
+            with storage._open(target, private=True):
+                pass
+        os.replace(stage, target)
+        storage._sync_directory(folder)
+    finally:
+        stage.unlink(missing_ok=True)
+
+
+def _cancel_on_input():
+    cancelled = Event()
+
+    def watch():
+        sys.stdin.buffer.raw.read(1)  # EOF or the cancel byte from the owner.
+        cancelled.set()
+
+    Thread(target=watch, daemon=True).start()
+    return cancelled
+
+
+def _pair_options(catalog, origin, release, pin, bind, output):
+    private, public = controller_identity(catalog.parent / "professional-identity", origin)
+    return SimpleNamespace(registry=str(catalog), bind=bind, identity_file=str(private),
+                           identity_agent=None, controller_public_key=str(public),
+                           release="core-" + pin[:12], approved_sha256=pin, release_dir=str(release),
+                           ticket_output=str(output), endpoint_index=0)
+
+
+def serve_ticket(initiator):
+    import jobs
+    from professional_handoff import MAX_BODY, pair_core
+
+    with storage._open(jobs.ROOT / jobs.PAIRING_PROVIDER, private=True) as stream:
+        settings = json.loads(stream.read(16385))
+    professional.require(professional.identity(initiator) in [settings["origin"], *settings["initiators"]],
+                         "Il proprietario non ha abilitato questo controller.")
+    catalog, release = Path(settings["catalog"]), Path(settings["release"])
+    professional.require(release == Path(__file__).resolve().parents[1],
+                         "Il pacchetto del provider è cambiato.")
+    origin = professional.identity(settings["origin"])
+    discovery = professional.Discovery(settings["discovery_python"], settings["discovery_state"])
+    with TemporaryDirectory(prefix="vincula-delegated-ticket-") as directory:
+        target = Path(directory).resolve() / "ticket.json"
+        options = _pair_options(catalog, origin, release, settings["pin"], settings["bind"], target)
+
+        def publish(state):
+            if state == "ticket":
+                with storage._open(target, private=True) as stream:
+                    ticket = json.loads(stream.read(MAX_BODY + 1))
+                emit("ticket", origin=origin, ticket=ticket)
+
+        result = pair_core(discovery, options, expected_origin=origin, notify=publish, cancelled=_cancel_on_input())
+    emit("active", node=professional.identity(result["node_info"]["node_id"]))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -114,6 +188,14 @@ def main(argv=None):
     bundle = commands.add_parser("pack-tickets")
     bundle.add_argument("--output", type=Path, required=True)
     bundle.add_argument("tickets", type=Path, nargs="+")
+    provider = commands.add_parser("configure-ticket-provider")
+    provider.add_argument("--initiator", action="append", required=True)
+    provider.add_argument("--bind", required=True)
+    serve = commands.add_parser("serve-ticket")
+    serve.add_argument("--initiator", required=True)
+    collect = commands.add_parser("collect-tickets")
+    collect.add_argument("--controller", action="append", required=True)
+    collect.add_argument("--ticket-output", type=Path, required=True)
     revoke = commands.add_parser("revoke")
     revoke.add_argument("--node", required=True)
     pair = commands.add_parser("pair")
@@ -126,6 +208,16 @@ def main(argv=None):
 
         return receive(["join", "--installed"])
     try:
+        if args.action == "collect-tickets":
+            from asyncio import run
+            from professional_group import collect_group
+
+            catalog = nodes.registry_path(desktop=True)
+            run(collect_group(catalog, args.controller, args.ticket_output, emit))
+            return 0
+        if args.action == "serve-ticket":
+            serve_ticket(args.initiator)
+            return 0
         if args.action in {"join-preview", "pack-tickets"}:
             from professional_handoff import MAX_BODY, decode, join_tickets, pack_tickets
 
@@ -157,25 +249,25 @@ def main(argv=None):
         if args.action == "options":
             emit("options", origin=origin, networks=networks)
             return 0
-        professional.require(args.origin == origin, "Il catalogo Core è cambiato. Riapri la finestra di associazione.")
         professional.require(args.bind in {row["address"] for row in networks},
                              "La rete selezionata non è più disponibile sul controller.")
+        if args.action == "configure-ticket-provider":
+            professional.verify_runtime_artifact(release, pin)
+            entrypoint = Path(__file__).resolve()
+            settings = {"catalog": str(catalog), "origin": origin, "release": str(release), "pin": pin,
+                        "python": str(Path(sys.executable).absolute()), "bind": args.bind,
+                        "entrypoint_sha256": sha256(entrypoint.read_bytes()).hexdigest(),
+                        "discovery_python": str(discovery.python), "discovery_state": str(discovery.state)}
+            configure_ticket_provider(settings, args.initiator)
+            emit("configured")
+            return 0
+        professional.require(args.origin == origin, "Il catalogo Core è cambiato. Riapri la finestra di associazione.")
         target = args.ticket_output
         professional.require(target.is_absolute() and ".." not in target.parts and not os.path.lexists(target),
                              "Scegli un nuovo file di ticket su un volume che supporta permessi privati.")
         storage._directory(target.parent)
-        cancelled = Event()
-
-        def watch_input():
-            sys.stdin.buffer.raw.read(1)  # EOF or the cancel byte from the desktop.
-            cancelled.set()
-
-        Thread(target=watch_input, daemon=True).start()
-        private, public = controller_identity(catalog.parent / "professional-identity", origin)
-        options = SimpleNamespace(registry=str(catalog), bind=args.bind, identity_file=str(private),
-                                  identity_agent=None, controller_public_key=str(public),
-                                  release="core-" + pin[:12], approved_sha256=pin, release_dir=str(release),
-                                  ticket_output=str(target), endpoint_index=0)
+        cancelled = _cancel_on_input()
+        options = _pair_options(catalog, origin, release, pin, args.bind, target)
 
         def update(state):
             emit(state, expires_in=SESSION_SECONDS) if state == "ticket" else emit(state)

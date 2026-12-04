@@ -69,8 +69,9 @@ def _professional(arguments):
     parser = argparse.ArgumentParser(prog='vincula-core professional')
     if os.geteuid() == 0:
         parser.error('Run Professional association as the selected owner, without sudo.')
-    if not arguments or arguments[0] not in ('options', 'pair', 'revoke', 'join-preview', 'pack-tickets'):
-        parser.error('Select options, pair, revoke, join-preview or pack-tickets.')
+    if not arguments or arguments[0] not in ('options', 'pair', 'revoke', 'join-preview', 'pack-tickets',
+                                            'configure-ticket-provider', 'collect-tickets'):
+        parser.error('Select an owner-local Professional command.')
     try:
         source = _verified_source()
     except (OSError, ValueError):

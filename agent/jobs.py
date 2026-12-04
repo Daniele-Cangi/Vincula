@@ -2290,10 +2290,12 @@ def binding_frame_request(stream):
 
 
 CORE_RPC_COMMAND = node_ssh.CORE_RPC_COMMAND
+PAIRING_PROVIDER = "professional-ticket-provider.json"
+PAIRING_OFFER_ACTION = "professional-pairing-offer"
 CORE_RPC_ACTIONS = frozenset({
     "list", "start", "status", "read", "stop", "batch", "resources", "process",
     "plan", "capability", "files", "discover", "shell", "large-files",
-    "copy-runtime", "copy-binding", "copy-metadata", "node-info", "desktop-inspect",
+    "copy-runtime", "copy-binding", "copy-metadata", "node-info", "desktop-inspect", PAIRING_OFFER_ACTION,
 })
 
 
@@ -2548,6 +2550,46 @@ def large_files_serve(source, output, *, require_core_state=False, state_id=None
     transfer_wire.write(output, reply, body)
 
 
+def _core_pairing_offer(request, source, output, catalog, state_id, key_binding):
+    """Issue a one-time ticket only for a locally designated Core controller."""
+    from hashlib import sha256
+
+    if (not key_binding or not state_id or request.keys() != {"action", "expected_core_state_id", "node_id"}
+            or request["expected_core_state_id"] != state_id):
+        raise ValueError("A delegated ticket requires a bound Core state and SSH identity.")
+    initiator = _bound_controller(key_binding)
+    observed = _core_node_info(catalog)
+    if observed["state_id"] != state_id or observed["node_id"] != request["node_id"]:
+        raise ValueError("The delegated ticket names a different Core controller.")
+    folder = transfer_storage._directory(ROOT, private=True)
+    with transfer_storage._open(folder / PAIRING_PROVIDER, private=True) as stream:
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("The local ticket provider configuration is too large.")
+    settings = json.loads(raw)
+    if (not isinstance(settings, dict) or type(settings.get("version")) is not int or settings["version"] != 1
+            or type(settings.get("initiators")) is not list or initiator not in settings["initiators"]
+            or settings.get("catalog") != str(catalog)):
+        raise ValueError("The owner has not enabled ticket delegation for this initiator.")
+
+    script = Path(settings["release"]) / "agent/professional_desktop.py"
+    python = Path(settings["python"])
+    if not script.is_absolute() or script.resolve(strict=True) != script or not python.is_absolute():
+        raise ValueError("The local ticket provider paths are invalid.")
+    with transfer_storage._open(script) as stream:
+        script_data = stream.read(1024 * 1024 + 1)
+    if sha256(script_data).hexdigest() != settings["entrypoint_sha256"]:
+        raise ValueError("The locally approved ticket provider changed.")
+    with subprocess.Popen([str(python), "-I", "-B", str(script), "serve-ticket", "--initiator", initiator],
+                          stdin=source, stdout=output, stderr=subprocess.DEVNULL,
+                          creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0) as child:
+        try:
+            child.wait(timeout=240)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=5)
+
+
 def core_rpc_serve(source, output, original_command, *, catalog=None, state_id=None, key_binding=None, wrapped_transfer=False):
     """Dispatch exactly once; a lost reply must be read/retried by original ID.
 
@@ -2565,7 +2607,11 @@ def core_rpc_serve(source, output, original_command, *, catalog=None, state_id=N
         if original_command == node_ssh.CORE_WITHDRAW_COMMAND:
             result = _withdraw_core_key(source, catalog, state_id, key_binding)
         else:
-            result = _dispatch_core_request(source, original_command, catalog, state_id, key_binding)
+            request = core_rpc_request(source, original_command)
+            if request["action"] == PAIRING_OFFER_ACTION:
+                _core_pairing_offer(request, source, output, catalog, state_id, key_binding)
+                return
+            result = _dispatch_core_request(request, catalog, state_id, key_binding)
         reply = {"result": result}
     except (ValueError, KeyError, TypeError, sqlite3.Error, OSError, RuntimeError) as error:
         reply = {"error": str(error)}
@@ -2578,8 +2624,7 @@ def core_rpc_serve(source, output, original_command, *, catalog=None, state_id=N
     output.write(raw + b"\n")
 
 
-def _dispatch_core_request(source, original_command, catalog, state_id, key_binding):
-    request = core_rpc_request(source, original_command)
+def _dispatch_core_request(request, catalog, state_id, key_binding):
     if key_binding is not None:
         _bound_controller(key_binding)
     if request["action"] in ("node-info", "desktop-inspect"):

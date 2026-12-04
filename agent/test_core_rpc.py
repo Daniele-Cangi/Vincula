@@ -214,10 +214,29 @@ class CoreFrameTests(unittest.TestCase):
                 self.assertIn('original request ID', self.serve(packet)['error'])
 
     def test_every_existing_json_action_reaches_the_same_dispatcher(self):
-        for action in jobs.CORE_RPC_ACTIONS - {'node-info', 'desktop-inspect'}:
+        for action in jobs.CORE_RPC_ACTIONS - {'node-info', 'desktop-inspect', jobs.PAIRING_OFFER_ACTION}:
             with self.subTest(action=action), patch.object(jobs, 'dispatch', return_value={}) as dispatch:
                 self.serve(self.frame({'action': action}))
                 dispatch.assert_called_once_with(action=action)
+
+    def test_delegated_offer_requires_current_bound_key_and_owner_configuration(self):
+        state, node, key, initiator = (str(uuid4()) for _ in range(4))
+        request = {"action": jobs.PAIRING_OFFER_ACTION, "expected_core_state_id": state, "node_id": node}
+        with TemporaryDirectory() as directory:
+            root = jobs.transfer_storage._directory(Path(directory).resolve() / "jobs", create=True, private=True)
+            catalog = root / "nodes.json"
+            with jobs.transfer_storage._open(root / jobs.PAIRING_PROVIDER, create=True, write=True, private=True) as stream:
+                stream.write(json.dumps({"version": 1, "initiators": [str(uuid4())], "catalog": str(catalog)}).encode())
+            with patch.object(jobs, "ROOT", root), patch.object(jobs, "_bound_controller", return_value=initiator), \
+                    patch.object(jobs, "_core_node_info", return_value={"state_id": state, "node_id": node}), \
+                    patch.object(jobs.subprocess, "Popen") as launch, patch.object(jobs, "dispatch") as dispatch:
+                self.assertIn("bound", self.serve(self.frame(request), catalog=catalog, state_id=state)["error"])
+                self.assertIn("different", self.serve(self.frame({**request, "node_id": str(uuid4())}),
+                                                      catalog=catalog, state_id=state, key_binding=key)["error"])
+                self.assertIn("has not enabled", self.serve(self.frame(request), catalog=catalog, state_id=state,
+                                                            key_binding=key)["error"])
+                launch.assert_not_called()
+                dispatch.assert_not_called()
 
     def test_response_limit_includes_its_terminating_newline(self):
         empty_size = len(json.dumps({'result': {'text': ''}}, ensure_ascii=False).encode())
