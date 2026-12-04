@@ -123,12 +123,21 @@ una sessione di condivisione.
 
 ### Controllo del gruppo sulle rotte associate
 
-Il coordinatore usa la rotta SSH autenticata anche per la preparazione
-e il controllo desktop di un nodo Professional. Il componente desktop
-deve essere installato e abilitato dal proprietario. Il catalogo desktop
-del ricevente deve contenere i membri del gruppo e, sui client, la rotta
-verso il computer principale. Il traffico di mouse, tastiera e appunti
-continua a usare la connessione Deskflow protetta da TLS.
+Il coordinatore usa la rotta SSH autenticata anche per preparare e
+controllare il desktop di un nodo Professional. Il proprietario deve
+installare e abilitare il componente desktop. Il ricevente usa il
+catalogo desktop già configurato oppure il catalogo Core associato
+quando la selezione desktop è ancora assente.
+
+Se il coordinatore autenticato è anche il PC principale, il ricevente
+può accettare il layout anche quando conosce solo il proprio UUID. Il
+layout viene salvato nel profilo di quella sessione. Per raggiungere il
+principale usa la rotta desktop già configurata, se disponibile. Su
+un collegamento SSH diretto può altrimenti usare l’indirizzo sorgente
+riportato da OpenSSH nella sessione autenticata. Con un coordinatore
+diverso dal principale, il ricevente usa i membri e la rotta già
+registrati nel suo catalogo. Il traffico di mouse, tastiera e appunti
+usa Deskflow con verifica reciproca dei certificati TLS. [OpenSSH](https://man.openbsd.org/ssh#SSH_CONNECTION)
 
 Il canale di controllo verifica lo stato Core e la chiave associata.
 Per l’avvio accetta soltanto il comando Deskflow preparato localmente

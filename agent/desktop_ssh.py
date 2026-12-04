@@ -207,9 +207,10 @@ def scoped_reply(reply, binding):
 class Helper:
     """Destination-local adapter. Endpoint credentials never enter its wire format."""
 
-    def __init__(self, directory, registry_path, mode="control"):
+    def __init__(self, directory, registry_path, mode="control", *, session_layout=None):
         self.directory, self.registry_path = Path(directory), Path(registry_path)
         self.mode, self.binding = mode, None
+        self.session_layout = session_layout
 
     def catalog(self, binding):
         # All Windows readers, including the bounded precheck, participate in
@@ -222,7 +223,7 @@ class Helper:
             raise ValueError("The desktop route does not identify this computer.")
         if snapshot["revision"] != binding["revision"]:
             raise ValueError("The destination registry changed.")
-        return registry
+        return registry if self.session_layout is None else {**registry, "desktop": self.session_layout}
 
     def bind(self, payload):
         binding = validate_binding(payload, self.mode)
@@ -294,8 +295,9 @@ class Helper:
             "action": "stop_session", "session_id": self.binding["session_id"]}), self.binding)
 
 
-def serve(input_stream, output_stream, directory, registry_path, mode="control", *, initial_binding=None, authorize=None):
-    helper = Helper(directory, registry_path, mode)
+def serve(input_stream, output_stream, directory, registry_path, mode="control", *, initial_binding=None,
+          authorize=None, session_layout=None):
+    helper = Helper(directory, registry_path, mode, session_layout=session_layout)
     try:
         binding = initial_binding if initial_binding is not None else read_frame(input_stream, MAX_MESSAGE)
         if binding is None:

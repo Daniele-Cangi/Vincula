@@ -303,7 +303,8 @@ def desktop_member(entry, registry):
     if type(entry["x"]) is not int or type(entry["y"]) is not int:
         raise ValueError("Desktop positions must use integer grid coordinates.")
     node_id = entry["node_id"]
-    if registry.get(node_id).node_id != node_id:
+    if (not isinstance(node_id, str) or str(UUID(node_id)) != node_id
+            or registry is not None and registry.get(node_id).node_id != node_id):
         raise ValueError("Desktop members must use canonical node IDs.")
     return DesktopMember(node_id, entry["x"], entry["y"])
 

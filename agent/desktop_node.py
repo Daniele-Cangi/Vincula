@@ -6,7 +6,10 @@ SSH authenticates the owner; the installed deployment selects every executable
 and path. Requests contain public group identities, never certificates or argv.
 """
 
+import argparse
+from dataclasses import dataclass
 import hashlib
+from ipaddress import ip_address, IPv4Address, IPv6Address
 import json
 import os
 from pathlib import Path
@@ -19,10 +22,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import desktop_backend as backend
 import desktop_deskflow as deskflow
+import desktop_layout
 import desktop_managed as managed
 import desktop_security as security
 import desktop_ssh
 import desktop_supervisor as supervisor
+import node_registry
 import nodes
 
 
@@ -78,17 +83,37 @@ def deployment():
     return value, artifact, engine
 
 
-def catalog(node_id):
-    before = nodes.snapshot(desktop_ssh.default_registry_path())
+@dataclass(frozen=True)
+class PairedOrigin:
+    grant: str
+    node_id: str
+    catalog: Path
+
+    def __post_init__(self):
+        desktop_ssh.canonical_uuid(self.grant)
+        desktop_ssh.canonical_uuid(self.node_id)
+
+
+def catalog_path(core_catalog=None):
+    selected = desktop_ssh.default_registry_path()
+    selection = desktop_ssh.default_directory().parent / "catalog.json"
+    if (core_catalog is None or selected.exists() or os.environ.get("VINCULA_NODE_REGISTRY")
+            or selection.exists()):
+        return selected
+    return core_catalog
+
+
+def catalog(node_id, core_catalog=None):
+    before = nodes.snapshot(catalog_path(core_catalog))
     managed.require(before["registry"] is not None and before["registry"]["local"] == node_id,
                     "This SSH route does not identify the selected node.")
     return before
 
 
-def inspect(request):
+def inspect(request, *, core_catalog=None):
     managed.require(set(request) == {"action", "node_id"}, "Invalid inspect fields.")
     desktop_ssh.canonical_uuid(request["node_id"])
-    before = catalog(request["node_id"])
+    before = catalog(request["node_id"], core_catalog)
     config, artifact, _ = deployment()
     endpoint = supervisor.request(desktop_ssh.default_directory(), {"action": "status"})
     managed.require(endpoint.get("ok") is True and endpoint["session"]["state"] not in supervisor.ACTIVE,
@@ -98,21 +123,61 @@ def inspect(request):
             "port": config["port"]}
 
 
-def provision(request, *, core_grant=None):
+def authenticated_primary_address(connection):
+    fields = connection.split()
+    if len(fields) != 4:
+        raise ValueError("The SSH session has no authenticated primary address.")
+    address = ip_address(fields[0])
+    if isinstance(address, IPv6Address):
+        address = address.ipv4_mapped
+    if (not isinstance(address, IPv4Address) or address.is_unspecified or address.is_multicast
+            or address == IPv4Address("255.255.255.255")):
+        raise ValueError("The desktop data channel needs a unicast IPv4 address.")
+    return str(address)
+
+
+def paired_layout(layout, registry, pairing, node_id):
+    group = node_registry.desktop_from_config(layout, None)
+    if group is None or node_id not in {member.node_id for member in group.members}:
+        raise ValueError("The destination must belong to the selected group.")
+    desktop_layout.compile_desktop(group)
+    members = {member.node_id for member in group.members}
+    known = {node.node_id: node for node in registry.nodes if node.node_id in members}
+    primary = known.get(group.primary)
+    if primary is not None and primary.family != "windows":
+        raise ValueError("This managed desktop build currently requires a Windows primary.")
+    if pairing.node_id != group.primary:
+        # Only the authenticated primary can provide a group the destination
+        # has not already registered or supply its own connection address.
+        if set(known) != members:
+            raise ValueError("The remote primary and members must be registered for this controller.")
+    if group.primary == node_id:
+        return None
+    if primary is not None and primary.route is not None and primary.route.configured():
+        return route_address(registry, group.primary)
+    if pairing.node_id != group.primary:
+        raise ValueError("The client needs a configured route to the primary.")
+    return authenticated_primary_address(os.environ.get("SSH_CONNECTION", ""))
+
+
+def provision(request, *, pairing=None):
     managed.require(set(request) == {"action", "node_id", "session_id", "desktop", "expected_revision"},
                     "Invalid provisioning fields.")
     node_id, session = request["node_id"], request["session_id"]
     desktop_ssh.canonical_uuid(node_id)
     desktop_ssh.canonical_uuid(session)
-    before = catalog(node_id)
+    before = catalog(node_id, pairing.catalog if pairing is not None else None)
     managed.require(before["revision"] == request["expected_revision"], "The destination catalog changed.")
+    if pairing is None:
+        candidate = dict(before["registry"], desktop=request["desktop"])
+        registry = nodes.validate(candidate)
+        managed.require(registry.desktop is not None and node_id in {member.node_id for member in registry.desktop.members},
+                        "The destination must belong to the selected group.")
+        managed.require(registry.get(registry.desktop.primary).family == "windows",
+                        "This managed desktop build currently requires a Windows primary.")
+    else:
+        address = paired_layout(request["desktop"], nodes.validate(before["registry"]), pairing, node_id)
     config, artifact, engine = deployment()
-    candidate = dict(before["registry"], desktop=request["desktop"])
-    registry = nodes.validate(candidate)
-    managed.require(node_id in {member.node_id for member in registry.desktop.members},
-                    "The destination must belong to the selected group.")
-    managed.require(registry.get(registry.desktop.primary).family == "windows",
-                    "This managed desktop build currently requires a Windows primary.")
     status = supervisor.request(desktop_ssh.default_directory(), {"action": "status"})
     managed.require(status.get("ok") is True and status["session"]["state"] not in supervisor.ACTIVE,
                     "A desktop session already owns this node.")
@@ -133,13 +198,13 @@ def provision(request, *, core_grant=None):
                     "Invalid local TLS provisioning receipt.")
     backend.valid_digest(public["fingerprint_sha256"])
     security.private_file(profile / "tls/identity.pem")
-    if before["registry"].get("desktop") != request["desktop"]:
+    if pairing is None and before["registry"].get("desktop") != request["desktop"]:
         before = nodes.execute({"action": "desktop", "desktop": request["desktop"],
                                 "expected_revision": before["revision"]}, desktop_ssh.default_registry_path())
     receipt = {"node_id": node_id, "session_id": session, "desktop": request["desktop"],
                "revision": before["revision"], "pin": public["fingerprint_sha256"]}
-    if core_grant is not None:
-        receipt["core_grant"] = core_grant
+    if pairing is not None:
+        receipt.update(core_grant=pairing.grant, primary_address=address)
     supervisor.atomic_json(profile / "provision.json", receipt)
     return {"node_id": node_id, "session_id": session, "revision": before["revision"],
             "pin": receipt["pin"], "helper_sha256": desktop_ssh.implementation_digest()}
@@ -163,25 +228,31 @@ def route_address(registry, primary):
     return ips.pop()
 
 
-def configure(request, *, core_grant=None):
+def configure(request, *, pairing=None):
     managed.require(set(request) == {"action", "node_id", "group"}, "Invalid profile fields.")
     node_id, group = request["node_id"], backend.GroupManifest.from_document(request["group"])
-    before = catalog(node_id)
+    before = catalog(node_id, pairing.catalog if pairing is not None else None)
     managed.require(dict(group.revisions).get(node_id) == before["revision"], "The destination catalog changed.")
-    registry = nodes.validate(before["registry"])
     profile = home() / "profiles" / group.session_id
     receipt = desktop_ssh.decode(private_read(profile / "provision.json", 32768))
+    session_layout = pairing is not None and "primary_address" in receipt
+    layout = receipt["desktop"] if session_layout else before["registry"]["desktop"]
     expected = {"node_id": node_id, "session_id": group.session_id,
-                "desktop": before["registry"]["desktop"], "revision": before["revision"],
-                "pin": dict(group.tls_pins)[node_id]}
-    if core_grant is not None:
-        expected["core_grant"] = core_grant
+                "desktop": layout, "revision": before["revision"], "pin": dict(group.tls_pins)[node_id]}
+    if pairing is not None:
+        expected["core_grant"] = pairing.grant
+    if session_layout:
+        expected["primary_address"] = receipt["primary_address"]
     managed.require(receipt == expected, "The group differs from the local provision receipt.")
-    managed.require(group.clipboard == registry.desktop.clipboard and group.primary == registry.desktop.primary
+    desktop = node_registry.desktop_from_config(layout, None)
+    managed.require(group.clipboard == desktop.clipboard and group.primary == desktop.primary
                     and {(s.node_id, s.x, s.y) for s in group.screens}
-                    == {(s.node_id, s.x, s.y) for s in registry.desktop.members}, "The desktop layout changed.")
+                    == {(s.node_id, s.x, s.y) for s in desktop.members}, "The desktop layout changed.")
     config, artifact, engine = deployment()
-    primary_address = None if node_id == group.primary else route_address(registry, group.primary)
+    primary_address = None
+    if node_id != group.primary:
+        primary_address = (receipt["primary_address"] if session_layout else
+                           route_address(nodes.validate(before["registry"]), group.primary))
     bind = "0.0.0.0"
     if primary_address is not None:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
@@ -205,42 +276,45 @@ def configure(request, *, core_grant=None):
                       "binary_sha256": dict(artifact.manifest.files)[artifact.manifest.engine_file],
                       "owner_consent": True}
     command = {"name": "engine", "argv": list(prepared.argv), "cwd": str(profile), "managed": managed_config}
-    if core_grant is not None:
+    if pairing is not None:
         supervisor.atomic_json(profile / "paired-command.json",
                                {"node_id": node_id, "revision": before["revision"],
-                                "core_grant": core_grant, "command": command})
+                                "core_grant": pairing.grant, "command": command, "desktop": layout})
     return {"node_id": node_id, "command": command}
 
 
-def paired_command(binding, core_grant):
+def paired_session(binding, core_grant):
     desktop_ssh.canonical_uuid(core_grant)
     profile = home() / "profiles" / desktop_ssh.canonical_uuid(binding["session_id"])
     sealed = desktop_ssh.decode(private_read(profile / "paired-command.json", 65536))
     scope = {name: binding[name] for name in ("node_id", "revision")} | {"core_grant": core_grant}
-    managed.require(isinstance(sealed, dict) and sealed == {**scope, "command": sealed.get("command")}
+    if not isinstance(sealed, dict) or set(sealed) - (scope.keys() | {"command", "desktop"}):
+        raise ValueError("Invalid paired desktop session record.")
+    managed.require(all(sealed.get(name) == value for name, value in scope.items())
                     and isinstance(sealed.get("command"), dict),
                     "The paired desktop command belongs to another session or grant.")
-    return sealed["command"]
+    return sealed
 
 
-def execute(request, *, core_grant=None):
+def execute(request, *, pairing=None, core_catalog=None):
     managed.require(isinstance(request, dict), "Supply a desktop node request.")
     action = request.get("action")
     managed.require(action in {"inspect", "provision", "configure"}, "Unsupported desktop node operation.")
     if action == "inspect":
-        result = inspect(request)
+        result = inspect(request, core_catalog=pairing.catalog if pairing is not None else core_catalog)
     else:
-        if core_grant is not None:
-            desktop_ssh.canonical_uuid(core_grant)
-        result = (provision if action == "provision" else configure)(request, core_grant=core_grant)
+        result = (provision if action == "provision" else configure)(request, pairing=pairing)
     return {"ok": True, "result": result}
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--core-catalog", type=Path)
+    args = parser.parse_args()
     try:
         raw = sys.stdin.buffer.read(65537)
         managed.require(len(raw) <= 65536, "Desktop node request too large.")
-        reply = execute(desktop_ssh.decode(raw))
+        reply = execute(desktop_ssh.decode(raw), core_catalog=args.core_catalog)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         reply = {"ok": False, "error": "Runtime desktop non disponibile, occupato o configurazione cambiata. Verifica il nodo."}
     print(json.dumps(reply, ensure_ascii=True), flush=True)

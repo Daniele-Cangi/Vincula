@@ -84,7 +84,7 @@ class CoreFrameTests(unittest.TestCase):
             identity.return_value = info
             self.assertEqual(self.serve(self.frame(request), state_id=state, key_binding=key),
                              {"result": {"desktop": {"state": "verified"}}})
-            inspect.assert_called_once_with(info)
+            inspect.assert_called_once_with(info, core_catalog=None)
 
     def test_paired_desktop_refuses_foreign_grants_states_and_unsealed_commands(self):
         node, state, grant = [str(uuid4()) for _ in range(3)]
@@ -93,7 +93,7 @@ class CoreFrameTests(unittest.TestCase):
         prepared = {"name": "engine", "argv": ["owner-managed"]}
         outcomes = []
 
-        def control(source, output, directory, catalog, *, mode, initial_binding, authorize):
+        def control(source, output, directory, catalog, *, mode, initial_binding, authorize, session_layout):
             self.assertEqual((mode, initial_binding), ("control", binding))
             authorize({"action": "prepare", "plan": {"commands": [prepared]}})
             outcomes.append("matched")
@@ -105,8 +105,8 @@ class CoreFrameTests(unittest.TestCase):
             if Path(path).name == "desktop_node.py":
                 def command(actual_binding, actual_grant):
                     self.assertEqual((actual_binding, actual_grant), (binding, grant))
-                    return prepared
-                return {"paired_command": command}
+                    return {"command": prepared}
+                return {"paired_session": command, "catalog_path": lambda _: "catalog"}
             return {"serve": control, "default_directory": lambda: "control",
                     "default_registry_path": lambda **_: "catalog"}
 

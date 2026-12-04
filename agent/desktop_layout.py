@@ -13,7 +13,10 @@ DIRECTIONS = (("left", -1, 0), ("right", 1, 0), ("up", 0, -1), ("down", 0, 1))
 
 
 def compile_layout(registry):
-    desktop = registry.desktop
+    return compile_desktop(registry.desktop)
+
+
+def compile_desktop(desktop):
     if desktop is None:
         raise ValueError("Configure a desktop group before previewing its layout.")
     positions = {(member.x, member.y): member.node_id for member in desktop.members}

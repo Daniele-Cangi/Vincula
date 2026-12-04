@@ -2382,7 +2382,7 @@ def _desktop_deployment(directory):
         raise ValueError("Enable the optional desktop runtime on the destination.")
 
 
-def _core_desktop_inspect(info):
+def _core_desktop_inspect(info, *, core_catalog=None):
     """Report one optional desktop deployment using the installed owner helper."""
     reply = {key: info[key] for key in ("node_id", "state_id", "os_family")}
     try:
@@ -2395,8 +2395,11 @@ def _core_desktop_inspect(info):
     try:
         transfer_storage._directory(script.parent / "control", private=True)
         request = json.dumps({"action": "inspect", "node_id": info["node_id"]}).encode("ascii")
+        command = [sys.executable, "-I", "-B", str(script)]
+        if core_catalog is not None:
+            command.extend(("--core-catalog", str(core_catalog)))
         with TemporaryFile() as output:
-            completed = subprocess.run([sys.executable, "-I", "-B", str(script)], input=request, stdout=output,
+            completed = subprocess.run(command, input=request, stdout=output,
                                        stderr=subprocess.DEVNULL, env=node_ssh.environment(), timeout=8,
                                        creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
             output.seek(0)
@@ -2456,17 +2459,20 @@ def core_desktop_serve(source, output, catalog, state_id, key_binding):
             raise ValueError("Desktop control requires the original Core state UUID.")
 
         def authorize():
-            _bound_controller(key_binding)
+            controller = _bound_controller(key_binding)
             _desktop_state_matches(state_id)
+            return controller
 
-        authorize()
+        origin_id = authorize()
         if one_shot:
             info = _core_node_info(catalog)
             if info["node_id"] != payload["node_id"]:
                 raise ValueError("The desktop request belongs to another node.")
             script = _desktop_script("desktop_node.py")
             _desktop_deployment(script.parent)
-            result = runpy.run_path(str(script))["execute"](payload, core_grant=key_binding)
+            node = runpy.run_path(str(script))
+            pairing = node["PairedOrigin"](key_binding, origin_id, catalog)
+            result = node["execute"](payload, pairing=pairing)
             raw = json.dumps(result, ensure_ascii=True, allow_nan=False).encode("ascii")
             if len(raw) > 65536:
                 raise ValueError("Desktop node response too large.")
@@ -2479,22 +2485,26 @@ def core_desktop_serve(source, output, catalog, state_id, key_binding):
             raise ValueError("Invalid Core desktop channel purpose.")
         script = _desktop_script("desktop_ssh.py")
         desktop = runpy.run_path(str(script))
+        session = None
         if mode == "control":
             if _core_node_info(catalog)["node_id"] != payload["node_id"]:
                 raise ValueError("The desktop binding belongs to another node.")
             _desktop_deployment(script.parent)
             node = runpy.run_path(str(_desktop_script("desktop_node.py")))
-            command = node["paired_command"](payload, key_binding)
+            session = node["paired_session"](payload, key_binding)
+            registry_path = node["catalog_path"](catalog)
+        else:
+            registry_path = desktop["default_registry_path"](configured=False)
 
         def authorize_message(message):
             authorize()
-            if mode == "control" and isinstance(message, dict) and message.get("action") == "prepare":
-                if message["plan"]["commands"] != [command]:
+            if session is not None and isinstance(message, dict) and message.get("action") == "prepare":
+                if message["plan"]["commands"] != [session["command"]]:
                     raise ValueError("The desktop request differs from the prepared managed command.")
 
-        desktop["serve"](source, output, desktop["default_directory"](),
-                         desktop["default_registry_path"](configured=mode == "control"),
-                         mode=mode, initial_binding=payload, authorize=authorize_message)
+        desktop["serve"](source, output, desktop["default_directory"](), registry_path,
+                         mode=mode, initial_binding=payload, authorize=authorize_message,
+                         session_layout=session.get("desktop") if session is not None else None)
         return
     except (OSError, ValueError, KeyError, TypeError, RecursionError, ImportError,
             sqlite3.Error, subprocess.SubprocessError):
@@ -2578,7 +2588,7 @@ def _dispatch_core_request(source, original_command, catalog, state_id, key_bind
         result = _core_node_info(catalog)
         if state_id is not None and result["state_id"] != state_id:
             raise ValueError("The destination Core state changed. Reauthorize this route locally.")
-        return _core_desktop_inspect(result) if desktop else result
+        return _core_desktop_inspect(result, core_catalog=catalog) if desktop else result
     expected = request.pop("expected_core_state_id", None)
     if state_id is not None and expected not in (None, state_id):
         raise ValueError("The destination Core state changed. Reverify the node before retrying.")
