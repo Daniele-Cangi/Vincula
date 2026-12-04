@@ -18,10 +18,29 @@ from uuid import uuid4
 
 import core_maintenance as maintenance
 import core_publication as publication
+import core_task_scheduler
 import core_upgrade
 import jobs
 import linux_install
 import transfer_storage as storage
+
+
+class WindowsTaskDefinitionTests(unittest.TestCase):
+    def test_owner_logons_preserve_least_privilege_and_task_limits(self):
+        manager = core_task_scheduler.TaskSchedulerWorker(Path("fixture"))
+        settings = SimpleNamespace(AllowDemandStart=True, RestartCount=0, MultipleInstances=2,
+                                   ExecutionTimeLimit="PT0S")
+        principal = SimpleNamespace(LogonType=3, RunLevel=0)
+        task = SimpleNamespace(Enabled=True, Definition=SimpleNamespace(Settings=settings, Principal=principal))
+        manager.folder = SimpleNamespace(GetTask=lambda _name: task)
+        for logon in (1, 2, 3):
+            with self.subTest(logon=logon):
+                principal.LogonType = logon
+                self.assertIs(manager._task(), task)
+        for logon, level in ((0, 0), (4, 0), (5, 0), (6, 0), (1, 1), (2, 1), (3, 1)):
+            with self.subTest(logon=logon, level=level), self.assertRaises(ValueError):
+                principal.LogonType, principal.RunLevel = logon, level
+                manager._task()
 
 
 class CoreMaintenanceTests(unittest.TestCase):

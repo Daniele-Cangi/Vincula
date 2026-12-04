@@ -41,6 +41,8 @@ def plan(source, pin, catalog, manager, *, probe=False, render_selector=False):
         selector_ready = getattr(manager, "baseline", None) is not None
         authorized = can_start and (installed or selector_ready) and (protection is None or not protection["blocked"])
         preview = {"selector_unit_preview": manager.selector_unit_preview(source, manifest)} if render_selector else {}
+        if manager.scope == "task":
+            preview["task_logon"] = manager.logon_type
         return {**observed, "source_commit": manifest["source_commit"], "artifact_sha256": pin,
                 "unit": manager.unit, "scope": manager.scope, "generation": manager.generation,
                 "entrypoint": manager.original["argv"][-2],

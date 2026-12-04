@@ -24,6 +24,8 @@ import transfer_storage as storage
 
 WORKER_TASK = "Vincula Agent Worker"
 READY, RUNNING = 3, 4
+PASSWORD_LOGON, S4U_LOGON, INTERACTIVE_LOGON = 1, 2, 3
+LOGON_TYPES = {PASSWORD_LOGON: "password", S4U_LOGON: "s4u", INTERACTIVE_LOGON: "interactive"}
 WAIT_OBJECT_0, WAIT_TIMEOUT = 0, 258
 
 
@@ -113,7 +115,7 @@ def _terminated(api, handle):
     return status == WAIT_OBJECT_0
 
 
-def _bind_handle(stack, api, row, owner):
+def _bind_handle(stack, api, row, owner, *, background):
     import win32api
     import win32security
 
@@ -138,6 +140,9 @@ def _bind_handle(stack, api, row, owner):
     try:
         sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
         require(win32security.ConvertSidToStringSid(sid) == owner, "The task worker belongs to a different account.")
+        if background:
+            session = win32security.GetTokenInformation(token, win32security.TokenSessionId)
+            require(session == 0, "The background worker was not started in Windows session 0.")
     finally:
         token.Close()
     require(not _terminated(api, handle), "A worker process exited during capture.")
@@ -164,8 +169,8 @@ class TaskSchedulerWorker:
         settings, principal = task.Definition.Settings, task.Definition.Principal
         require(task.Enabled and settings.AllowDemandStart and settings.RestartCount == 0
                 and settings.MultipleInstances == 2 and settings.ExecutionTimeLimit == "PT0S"
-                and principal.LogonType == 3 and principal.RunLevel == 0,
-                "The task must be an enabled, demand-start interactive worker without an execution timeout or automatic restart.")
+                and principal.LogonType in LOGON_TYPES and principal.RunLevel == 0,
+                "The task needs a supported owner logon, demand start and least privilege, without a timeout or automatic restart.")
         if hasattr(self, "definition"):
             require(sha256(task.Xml.encode("utf-8")).hexdigest() == self.definition, "The selected task definition changed.")
         return task
@@ -231,7 +236,8 @@ class TaskSchedulerWorker:
         require(invocation is None or guid == invocation, "The task manager started a different instance.")
         rows = self._rows(engine)
         with ExitStack() as capture:
-            handles = [_bind_handle(capture, self.api, row, self.owner) for row in rows]
+            handles = [_bind_handle(capture, self.api, row, self.owner, background=self.logon_type != "interactive")
+                       for row in rows]
             process = {"invocation": guid, "engine": engine, "rows": rows, "handles": handles, "argv": self.argv}
             self._verify_processes(process)
             self.handles.enter_context(capture.pop_all())
@@ -254,6 +260,7 @@ class TaskSchedulerWorker:
             self._connect()
         task = self._task()
         self.definition = sha256(task.Xml.encode("utf-8")).hexdigest()
+        self.logon_type = LOGON_TYPES[task.Definition.Principal.LogonType]
         self.argv = self._command(task)
         self.api = _kernel()
         self.owner = storage._windows_account()[1]

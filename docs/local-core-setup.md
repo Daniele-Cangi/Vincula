@@ -148,8 +148,8 @@ I successivi aggiornamenti usano la stessa configurazione systemd. Il
 rilascio indicato nell’override deve restare disponibile come riferimento
 iniziale e sorgente del selettore.
 
-Su Windows, `--scope task` usa il task interattivo esistente
-`Vincula Agent Worker`. Collega il worker alla singola istanza di
+Su Windows, `--scope task` usa il task esistente `Vincula Agent Worker`.
+Collega il worker alla singola istanza di
 Utilità di pianificazione, verifica l’identità dei processi e del lock,
 e controlla il diritto di avviare il task prima del ritiro ordinato.
 Il ripristino
@@ -167,6 +167,20 @@ Se il controllo fallisce, il worker continua a operare e la ricevuta
 `helper-protection.json` identifica i file bloccati.
 `python -B tools/check_task_activation.py` esercita il passaggio e il
 ripristino con task e database isolati.
+
+Il precontrollo riporta `task_logon`. Supporta il task interattivo
+esistente e i task con accesso in background registrati con password o
+S4U. Per i task in background il gestore verifica il SID del proprietario
+e la sessione Windows 0 nei token dei processi effettivi. La credenziale
+del task viene configurata in Utilità di pianificazione e rimane gestita
+da Windows. S4U è adatto a un profilo locale con accesso limitato alla
+rete e ai file cifrati. [Modalità di accesso per i task](https://learn.microsoft.com/windows/win32/taskschd/principal-logontype)
+
+`python -B tools/check_task_activation.py --background` usa task S4U
+temporanei per provare sostituzione, ripristino e l’esecuzione di un
+programma nativo nella sessione 0. La prova usa l’avvio su richiesta.
+L’installazione del task operativo all’avvio e la verifica prima del
+login richiedono un collaudo separato sul nodo reale.
 
 ### Riprendere un’attivazione interrotta
 

@@ -1,10 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Daniele Cangi
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Exercise Windows Core activation with UUID-named interactive tasks."""
+"""Exercise Windows Core activation with UUID-named owner tasks."""
 
+import argparse
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -17,21 +20,22 @@ import core_task_scheduler
 import transfer_storage as storage
 
 
-def register(scheduler, folder, name, root):
+def register(scheduler, folder, name, root, logon):
     definition = scheduler.NewTask(0)
     owner = storage._windows_account()[1]
     definition.Principal.UserId = owner
-    definition.Principal.LogonType = 3  # Interactive token.
+    definition.Principal.LogonType = logon
     definition.Principal.RunLevel = 0  # Least privilege.
     settings = definition.Settings
     settings.ExecutionTimeLimit = "PT0S"
     settings.MultipleInstances = 2  # Ignore another start.
+    settings.Hidden = logon == core_task_scheduler.S4U_LOGON
     settings.DisallowStartIfOnBatteries = False
     settings.StopIfGoingOnBatteries = False
     action = definition.Actions.Create(0)
     action.Path = sys.executable
     action.Arguments = subprocess.list2cmdline(["-I", "-B", str(root / "jobs.py"), "worker"])
-    return folder.RegisterTaskDefinition(name, definition, 2, owner, None, 3)  # Create only.
+    return folder.RegisterTaskDefinition(name, definition, 2, owner, None, logon)  # Create only.
 
 
 def settle(task, root, timeout):
@@ -63,12 +67,40 @@ def retire(task, folder, name, root):
         folder.DeleteTask(name, 0)
 
 
-def check(scheduler, folder, home, fail, *, interruption=None):
+def check_native_background_job():
+    program = """import ctypes, os
+from ctypes import wintypes
+session = wintypes.DWORD()
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+assert kernel.ProcessIdToSessionId(os.getpid(), ctypes.byref(session))
+print(session.value, flush=True)
+"""
+    key = str(uuid4())
+    job = jobs.dispatch("process", operation="execute", protocol_version=1, job_id=key,
+                        argv=[sys.executable, "-c", program], timeout_seconds=15)
+    assert job["state"] in {"queued", "running", "completed"}, job
+    deadline = monotonic() + 15
+    while monotonic() < deadline:
+        job = jobs.dispatch("process", operation="read", protocol_version=1, job_id=key)
+        if job["state"] == "completed":
+            assert job["exit_code"] == 0 and job["stdout"]["text"].strip() == "0", job
+            return 0
+        assert job["state"] in {"queued", "running"}, job
+        sleep(0.1)
+    raise TimeoutError("The session 0 Core worker did not complete the native program.")
+
+
+def check(scheduler, folder, home, fail, *, interruption=None, background=False):
     root, source, pin, catalog, state = prepare(home, fail)
     database = root / "jobs.sqlite3"
     baseline = (root / "jobs.py").read_bytes()
     name = "Vincula Core QA " + uuid4().hex
-    task = register(scheduler, folder, name, root)
+    logon = core_task_scheduler.S4U_LOGON if background else core_task_scheduler.INTERACTIVE_LOGON
+    if background:
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE policy SET mode='full'")
+            jobs.direct_execution.set_enabled(db, True)
+    task = register(scheduler, folder, name, root, logon)
     try:
         original_invocation = str(task.Run(None).InstanceGuid)
         generation = wait_worker(database)
@@ -76,6 +108,7 @@ def check(scheduler, folder, home, fail, *, interruption=None):
         with patch.multiple(jobs, ROOT=root, DATABASE=database):
             preview = core_activation.plan(source, pin, catalog, manager, probe=True)
             assert preview["generation"] == generation and preview["activation_authorized"], preview
+            assert preview["task_logon"] == core_task_scheduler.LOGON_TYPES[logon]
             with patch.object(core_activation.core_publication, "probe_protection",
                               return_value={"checked": [], "blocked": {"jobs.py": 1307}}):
                 refused = core_activation.plan(source, pin, catalog,
@@ -106,16 +139,23 @@ def check(scheduler, folder, home, fail, *, interruption=None):
         assert result["status"] == status, result
         expected = baseline if status != "activated" else (source / "agent/jobs.py").read_bytes()
         assert (root / "jobs.py").read_bytes() == expected
+        report = {}
+        if background:
+            with patch.multiple(jobs, ROOT=root, DATABASE=database):
+                report["native_job_session_id"] = check_native_background_job()
         return {"requested": "fallback" if fail else "candidate", "result": result["status"],
                 "admission_reopened": True, "state_preserved": True, "preflight_kept_original_running": True,
-                "interrupted": interruption}
+                "interrupted": interruption, "task_logon": preview["task_logon"], **report}
     finally:
         retire(task, folder, name, root)
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--background", action="store_true", help="Use disposable S4U tasks in Windows session 0.")
+    args = parser.parse_args()
     if not jobs.WINDOWS:
-        raise SystemExit("Run under the Windows worker account with an interactive session.")
+        raise SystemExit("Run under the Windows worker account.")
     import win32com.client
 
     scheduler = win32com.client.Dispatch("Schedule.Service")
@@ -125,10 +165,13 @@ def main():
     denied = f"O:{owner}G:{owner}D:P(D;;0x20;;;{owner})(A;;FA;;;{owner})"
     assert not core_task_scheduler._can_run(denied)
     reports = []
-    for fail, interruption in ((False, None), (True, None), (False, "fenced"),
-                               (False, "drained_unrecorded"), (False, "ready"), (True, "ready")):
+    cases = [(False, None), (True, None)]
+    if not args.background:
+        cases.extend([(False, "fenced"), (False, "drained_unrecorded"), (False, "ready"), (True, "ready")])
+    for fail, interruption in cases:
         with TemporaryDirectory(prefix="vincula-task-qa-") as directory:
-            reports.append(check(scheduler, folder, Path(directory).resolve(), fail, interruption=interruption))
+            reports.append(check(scheduler, folder, Path(directory).resolve(), fail, interruption=interruption,
+                                 background=args.background))
     print(json.dumps(reports, sort_keys=True))
 
 
