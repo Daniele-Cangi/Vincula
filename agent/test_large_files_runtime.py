@@ -305,9 +305,14 @@ class LargeFilesRuntimeTests(unittest.TestCase):
             key = db.execute("SELECT job_id FROM large_file_jobs WHERE endpoint_id=? AND kind=? ORDER BY rowid DESC LIMIT 1",
                              (endpoint["id"], kind)).fetchone()[0]
         def complete():
-            with self.read_database() as db:
-                row = db.execute("SELECT j.state,j.exit_code,a.cleanup_confirmed,a.outcome FROM jobs j "
-                                 "JOIN large_file_attempts a ON a.id=j.id WHERE j.id=?", (key,)).fetchone()
+            try:
+                with self.read_database() as db:
+                    row = db.execute("SELECT j.state,j.exit_code,a.cleanup_confirmed,a.outcome FROM jobs j "
+                                     "JOIN large_file_attempts a ON a.id=j.id WHERE j.id=?", (key,)).fetchone()
+            except sqlite3.OperationalError as error:
+                if str(error).casefold() != "database is locked":
+                    raise
+                return None  # The observer can retry within its original deadline.
             return row if row[0] not in jobs.ACTIVE and row[2] else None
         result = self.wait(complete)
         self.assertEqual(tuple(result), ("completed", 0, 1, "completed"), jobs.tail(key, "err"))

@@ -226,8 +226,16 @@ letto il codice di uscita 7 del lavoro avviato dal primo. Dopo la revoca
 del primo collegamento, il secondo controller ha eseguito un altro lavoro
 e conservato la propria chiave. Il processo di raccolta ha mostrato
 conteggi e identificativi e ha rimosso il file temporaneo alla chiusura.
-La prova ha usato profili Linux isolati in loopback. Il collaudo sui
-PC fisici resta da completare.
+La prova ha usato profili Linux isolati in loopback.
+
+Con Core `96f4c61`, la finestra GTK ha avviato la stessa raccolta dalle
+due origini selezionate. Il nuovo nodo è comparso nelle due sessioni
+MCP già aperte e il lavoro è rimasto leggibile da entrambe. In una prova
+separata, **Annulla** ha chiuso le due sessioni Discovery ancora in
+attesa e rimosso il ticket privato. Il ricevente ha conservato il worker
+e le proprie autorizzazioni e i cataloghi sono rimasti a tre nodi.
+Le prove hanno usato un display GTK isolato, Discovery 0.13.0 e OpenSSH
+su loopback. Il collaudo sui PC fisici resta da completare.
 
 ### Verifica del desktop
 
