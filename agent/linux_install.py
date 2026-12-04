@@ -174,10 +174,12 @@ def preparation_lock(directory):
 
 def copy_release(source, target, manifest, pin, directory):
     if os.path.lexists(target):
+        STORE._directory(target, private=True)
         release_manifest(target, pin)
         return
-    with TemporaryDirectory(prefix='.release-stage-', dir=directory) as temp:
-        stage = Path(temp)
+    stage = directory / ('.release-stage-' + uuid4().hex)
+    STORE._make_directory(stage)
+    try:
         for name in (*manifest['files'], MANIFEST):
             destination = stage / name
             STORE._directory(destination.parent, create=True, private=True)
@@ -186,7 +188,14 @@ def copy_release(source, target, manifest, pin, directory):
                 outgoing.flush()
                 os.fsync(outgoing.fileno())
         release_manifest(stage, pin)
-        STORE.publish_new(stage, target)
+        try:
+            STORE.publish_new(stage, target)
+        except FileExistsError:
+            STORE._directory(target, private=True)
+            release_manifest(target, pin)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
     STORE._sync_directory(directory)
 
 

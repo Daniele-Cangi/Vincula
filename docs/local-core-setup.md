@@ -66,6 +66,23 @@ Root o catalogo preesistenti senza l'intento originale vengono rifiutati.
 Questo comando prepara un'installazione nuova: non è il percorso di
 aggiornamento dei tre PC già configurati. Non arresta i loro worker o agenti.
 
+## Preparare un aggiornamento
+
+Per un nodo già installato, apri il nuovo rilascio Core verificato con
+l’interprete del proprietario. Usa il pin distribuito con il pacchetto.
+
+```text
+python -I -B agent/core_upgrade.py --manifest-sha256 SHA256_DEL_MANIFEST_CORE
+```
+
+Il comando mette il rilascio candidato in una cartella privata accanto al
+runtime. Verifica prima e dopo l’identità del catalogo, del database e dei
+file in uso. Su una copia locale temporanea controlla che lo schema
+approvato conservi i dati già presenti, gli UUID e il profilo Ask o Full.
+La copia viene eliminata al termine. Il report indica i file modificati e
+i lavori osservati nello snapshot. L’attivazione del worker rimane una
+fase separata.
+
 ## Dal runtime preparato al nodo utilizzabile
 
 Il passo successivo dell'installatore dovrà comporre il
