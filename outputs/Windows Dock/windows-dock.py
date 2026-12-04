@@ -302,7 +302,7 @@ class ProfessionalPairEditor(Gtk.Window):
             self.phase = state
             self.status.set_text("Associazione ricevuta. Verifica del nodo via SSH…")
         elif (state == "options" and self.phase == "options"
-              or state == "active" and self.phase == "verifying"
+              or state in ("active", "activation_pending") and self.phase == "verifying"
               or state == "cancelled" and self.phase in ("pair", "ticket")):
             self.reply = reply
         else:
@@ -337,6 +337,8 @@ class ProfessionalPairEditor(Gtk.Window):
             self.active_node = str(UUID(reply["node"]))
             self.status.set_text(f"Nodo associato e disponibile agli agenti MCP.\n{self.active_node}")
             self.owner.catalog_request({"action": "list"})
+        elif reply["state"] == "activation_pending":
+            self.status.set_text("Associazione salvata. MCP riproverà la verifica automaticamente.")
         else:
             self.status.set_text("Attesa dell’associazione terminata.")
 

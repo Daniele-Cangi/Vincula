@@ -129,7 +129,7 @@ def main(argv=None):
             status = result.pop("status")
             emit(status, **result)
             return 0 if status == "key_withdrawn" else 1
-        from professional_handoff import PairingCancelled, SESSION_SECONDS, pair_core
+        from professional_handoff import ActivationPending, PairingCancelled, SESSION_SECONDS, pair_core
 
         catalog = nodes.registry_path(desktop=True)
         registry = nodes.snapshot(catalog)["registry"]
@@ -167,6 +167,9 @@ def main(argv=None):
 
         try:
             result = pair_core(discovery, options, expected_origin=origin, notify=update, cancelled=cancelled)
+        except ActivationPending:
+            emit("activation_pending")
+            return 0
         except PairingCancelled:
             emit("cancelled")
             return 0

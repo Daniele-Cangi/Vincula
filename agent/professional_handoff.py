@@ -30,9 +30,9 @@ from cryptography.x509.oid import NameOID
 
 import local_process
 import node_enrollment
-import node_setup
 import nodes
 import professional
+import professional_activation
 import transfer_storage
 from professional import require
 
@@ -44,6 +44,10 @@ SESSION_SECONDS = 180
 
 class PairingCancelled(Exception):
     """The local operator ended the wait for an association."""
+
+
+class ActivationPending(ValueError):
+    """The accepted offer is saved for controller recovery."""
 
 
 def decode(raw):
@@ -116,7 +120,7 @@ class Exchange:
     """One D9 association and at most one immutable receiver offer."""
 
     def __init__(self, discovery, association, origin, public_key, release, approved_digest, token, deadline,
-                 cancelled=None):
+                 cancelled=None, save_offer=None):
         self.discovery = discovery
         self.association = association
         self.origin = professional.identity(origin)
@@ -127,6 +131,7 @@ class Exchange:
         self.token = token
         self.deadline = deadline
         self.cancelled = cancelled
+        self.save_offer = save_offer
         self.ready = Event()
         self.receiver = None
 
@@ -144,7 +149,10 @@ class Exchange:
                     "release": self.release, "artifact_sha256": self.approved_digest}
         candidate = {"node_id": node, **offer(value["receiver_offer"])}
         require(self.receiver is None or self.receiver == candidate, "The accepted receiver offer differs.")
-        self.receiver = candidate
+        if self.receiver is None:
+            if self.save_offer is not None:
+                self.save_offer(self, candidate)
+            self.receiver = candidate
         self.ready.set()
         return {"accepted": True}
 
@@ -190,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def listen(discovery, bind, origin_id, public_key, release, approved_digest, *, cancelled=None):
+def listen(discovery, bind, origin_id, public_key, release, approved_digest, *, cancelled=None, save_offer=None):
     address = ip_address(bind)
     require(not address.is_unspecified and not address.is_multicast, "Select a local unicast interface address.")
     require(professional.RELEASE.fullmatch(release) and professional.DIGEST.fullmatch(approved_digest),
@@ -229,7 +237,7 @@ def listen(discovery, bind, origin_id, public_key, release, approved_digest, *, 
             association = discovery.pairing("start")
             token = secrets.token_hex(32)
             exchange = Exchange(discovery, association, origin_id, public_key, release, approved_digest,
-                                token, monotonic() + SESSION_SECONDS, cancelled)
+                                token, monotonic() + SESSION_SECONDS, cancelled, save_offer)
             server.exchange = exchange
             ticket = {"version": VERSION, "host": str(address), "port": server.server_port, "certificate": certificate,
                       "token": token, "d9": association["activation"]["qr_text"],
@@ -357,27 +365,6 @@ def start_presence(python, state, *, loopback=False):
         sleep(.25)
 
 
-def activate(exchange, receiver, catalog, connection, release_directory, *, endpoint_index=0):
-    before = nodes.snapshot(catalog)
-    require(before["registry"] is not None and before["registry"]["local"] == exchange.origin,
-            "The original Core controller catalog changed.")
-    invitation = receiver["invitation"]
-    planned = node_setup.plan(
-        catalog, operation_id=exchange.association["session_id"], expected_revision=before["revision"],
-        invitation=invitation, expected_fingerprint=invitation["ssh_host_key"]["fingerprint"],
-        endpoint_index=endpoint_index, local_connection=connection, requested_profile="full", authorized_roots=[])
-    sealed = exchange.discovery.runtime(receiver["node_id"], exchange.release, release_directory,
-                                        exchange.approved_digest)
-    with TemporaryDirectory(prefix="vincula-core-provision-") as directory:
-        grant = Path(directory) / "grant.json"
-        with transfer_storage._open(grant, create=True, write=True, private=True) as stream:
-            stream.write(json.dumps(sealed, ensure_ascii=True).encode("ascii"))
-        return exchange.discovery.verify_destination(
-            catalog, planned["plan"], planned["plan_sha256"], session=exchange.association["session_id"],
-            state_id=receiver["state_id"], release=exchange.release, release_directory=release_directory,
-            approved_digest=exchange.approved_digest, grant=grant, activate=True)
-
-
 def pair_core(discovery, args, *, expected_origin=None, notify=lambda _state: None, cancelled=None):
     """Run the controller side of a Core association from its existing catalog."""
     catalog = Path(args.registry).resolve()
@@ -398,8 +385,12 @@ def pair_core(discovery, args, *, expected_origin=None, notify=lambda _state: No
     transfer_storage._directory(ticket_path.parent)
     if cancelled is not None and cancelled.is_set():
         raise PairingCancelled()
+    def save_offer(exchange, receiver):
+        professional_activation.prepare(
+            catalog, exchange, receiver, connection, release_directory, args.endpoint_index)
+
     with listen(discovery, args.bind, before["local"], line, args.release, args.approved_sha256,
-                cancelled=cancelled) as (ticket, exchange):
+                cancelled=cancelled, save_offer=save_offer) as (ticket, exchange):
         stage = ticket_path.with_name(".core-ticket-" + uuid4().hex)
         try:
             with transfer_storage._open(stage, create=True, write=True, private=True) as stream:
@@ -408,12 +399,19 @@ def pair_core(discovery, args, *, expected_origin=None, notify=lambda _state: No
             transfer_storage.publish_new(stage, ticket_path)
             try:
                 notify("ticket")
-                receiver = exchange.wait()
-                notify("verifying")
-                return activate(exchange, receiver, catalog, connection, release_directory, endpoint_index=args.endpoint_index)
+                exchange.wait()
             finally:
                 with suppress(FileNotFoundError):
                     if os.path.samestat(original, ticket_path.lstat()):
                         ticket_path.unlink()
+            notify("verifying")
+            try:
+                result = professional_activation.activate(catalog, ticket["session_id"])
+            except professional_activation.RECOVERABLE as error:
+                raise ActivationPending(
+                    "The accepted offer is saved. MCP will retry activation with the same catalog."
+                ) from error
+            require(result["status"] == "active", "The Professional association was revoked.")
+            return result
         finally:
             stage.unlink(missing_ok=True)

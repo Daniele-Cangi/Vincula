@@ -67,9 +67,18 @@ l’installazione avviene con un token elevato e l’attività gira con
 privilegi ordinari.
 
 Chiudere la finestra durante l’attesa rende inutilizzabile il ticket locale.
-Se il ricevente ha già inviato i dati, il controller porta a termine la
-verifica e mostra l’esito. I due profili Ask e Full restano selezionabili
-nei flussi generici di configurazione.
+Prima di confermare la ricezione dei dati, il controller salva il piano
+di configurazione nel profilo privato del catalogo. Dopo la ricezione
+rimuove il ticket e prosegue con la verifica SSH.
+
+Se il processo si chiude durante la verifica, il server MCP riprende
+l’associazione mentre è in esecuzione o al successivo avvio con lo stesso
+catalogo. L’UUID di operazione, il nodo, l’impronta SSH e lo stato Core
+restano quelli confermati. Core conserva il passaggio Discovery prima
+di consumarlo e riutilizza lo stesso passaggio finché è valido. Al
+ripristino ricontrolla l’associazione e verifica il worker prima di
+pubblicare il nodo. Una revoca interrompe il recupero. I due profili Ask e
+Full restano selezionabili nei flussi generici di configurazione.
 
 ### Revoca dall’origine Core
 

@@ -3021,6 +3021,9 @@ internal sealed class DockWindow : Form
                             Associated = true;
                             status.Text = "Nodo associato e disponibile agli agenti MCP.\r\n" + node;
                             return true;
+                        case "activation_pending":
+                            status.Text = "Associazione salvata. MCP riproverà la verifica automaticamente.";
+                            return true;
                         case "cancelled":
                             status.Text = "Attesa dell’associazione terminata.";
                             return true;

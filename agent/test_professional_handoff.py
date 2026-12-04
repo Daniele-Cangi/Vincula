@@ -15,6 +15,8 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import node_enrollment
+import nodes
+import professional_activation as activation
 import professional_handoff as handoff
 
 
@@ -78,6 +80,77 @@ class CoreHandoffTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "rejected"):
                 handoff.request(ticket, "/offer", self.discovery.node, receiver_offer=self.receiver)
 
+    def test_offer_is_acknowledged_only_after_its_activation_record_is_saved(self):
+        saved = []
+
+        def save(_, candidate):
+            if not saved:
+                saved.append(None)
+                raise OSError("Temporary storage failure")
+            saved.append(candidate)
+
+        with handoff.listen(self.discovery, "127.0.0.1", self.origin, self.public,
+                            "1.0", "a" * 64, save_offer=save) as (ticket, exchange):
+            self.discovery.state = "associated"
+            with self.assertRaisesRegex(ValueError, "rejected"):
+                handoff.request(ticket, "/offer", self.discovery.node, receiver_offer=self.receiver)
+            self.assertIsNone(exchange.receiver)
+            self.assertFalse(exchange.ready.is_set())
+            for _ in range(2):
+                reply = handoff.request(ticket, "/offer", self.discovery.node, receiver_offer=self.receiver)
+                self.assertEqual(reply, {"accepted": True})
+            self.assertEqual(saved, [None, exchange.wait()])
+
+    def test_activation_recovery_reuses_saved_offer_and_original_grant(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            self.discovery.python = root / "python"
+            self.discovery.state = root / "discovery"
+            catalog = root / "nodes.json"
+            nodes.execute({"action": "add", "local": True,
+                           "node": {"id": self.origin, "family": "linux", "label": "Origin"}}, catalog)
+            session = self.discovery.session
+            exchange = SimpleNamespace(association={"session_id": session,
+                "controller_id": str(self.discovery.controller)}, origin=self.origin,
+                discovery=self.discovery, release="1.0", approved_digest="a" * 64)
+            receiver = {"node_id": self.discovery.node, **self.receiver}
+            activation.prepare(catalog, exchange, receiver, {"identity_file": str(root / "identity")}, root, 0)
+            pending = activation._directory(catalog) / (session + ".pending")
+            pass_data = {"grant": {"expires_at": 200}, "signature": "fixture"}
+            attempts = []
+
+            def verify(registry, plan, plan_digest, *, grant, **kwargs):
+                self.assertEqual(registry, catalog)
+                self.assertEqual(plan["operation_id"], session)
+                self.assertEqual(kwargs["session"], session)
+                self.assertEqual(kwargs["state_id"], self.receiver["state_id"])
+                self.assertEqual(json.loads(grant.read_bytes()), pass_data)
+                self.assertEqual(activation._load(pending)["grant"], pass_data)
+                attempts.append((plan, plan_digest))
+                if len(attempts) == 1:
+                    raise OSError("Activation response lost")
+                return {"status": "active", "operation_id": session}
+
+            provider = SimpleNamespace(
+                pairing=lambda *_: {"state": "associated", "node_id": self.discovery.node,
+                                    "controller_id": str(self.discovery.controller)},
+                verify_destination=verify,
+            )
+            with patch.object(activation.professional, "Discovery", return_value=provider), \
+                    patch.object(activation, "time", return_value=100), \
+                    patch.object(provider, "runtime", return_value=pass_data, create=True) as prepare:
+                with self.assertRaisesRegex(OSError, "response lost"):
+                    activation.activate(catalog, session)
+                self.assertTrue(pending.is_file())
+                activation.reconcile(root / "another.json", lambda: False)
+                activation.reconcile(catalog, lambda: True)
+                self.assertEqual(len(attempts), 1)
+                activation.reconcile(catalog, lambda: False)
+                self.assertFalse(pending.exists())
+                self.assertEqual(activation.activate(catalog, session), {"status": "active", "operation_id": session})
+                self.assertEqual(attempts, [attempts[0]] * 2)
+                prepare.assert_called_once()
+
     def test_rejects_another_tls_certificate_and_cancels_unused_pairing(self):
         with self.listen() as (ticket, _), self.listen(DiscoveryFixture()) as (other, _):
             substituted = {**ticket, "certificate": other["certificate"]}
@@ -103,7 +176,7 @@ class CoreHandoffTests(unittest.TestCase):
 
             with patch.object(handoff.nodes, "snapshot", return_value={"registry": {"local": self.origin}}), \
                     patch.object(handoff.professional, "verify_runtime_artifact"), \
-                    patch.object(handoff, "activate", side_effect=AssertionError("Cancelled ticket reached activation")):
+                    patch.object(handoff.professional_activation, "activate", side_effect=AssertionError("Cancelled ticket reached activation")):
                 with self.assertRaises(handoff.PairingCancelled):
                     handoff.pair_core(self.discovery, args, cancelled=cancelled, notify=notify)
             self.assertFalse(output.exists())

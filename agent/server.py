@@ -35,6 +35,7 @@ import execution_plans
 import large_transfer_plans
 import discovery_bridge
 import nodes
+import professional_activation
 import professional_revocation
 
 dock_dir = Path(__file__).resolve().parents[1] / "outputs" / "Windows Dock"
@@ -61,11 +62,14 @@ REVOCATION_SCAN_SECONDS = 30
 
 async def _reconcile_professional_access(stopped):
     while not stopped.is_set():
-        try:
-            await anyio.to_thread.run_sync(professional_revocation.reconcile, nodes.registry_path(), stopped.is_set,
-                                           abandon_on_cancel=True)
-        except professional_revocation.RECOVERABLE:
-            pass
+        for reconcile in (professional_revocation.reconcile, professional_activation.reconcile):
+            if stopped.is_set():
+                return
+            try:
+                await anyio.to_thread.run_sync(reconcile, nodes.registry_path(), stopped.is_set,
+                                               abandon_on_cancel=True)
+            except professional_revocation.RECOVERABLE:
+                pass
         await anyio.sleep(REVOCATION_SCAN_SECONDS)
 
 
