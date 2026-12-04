@@ -184,8 +184,9 @@ L’anteprima fa soltanto letture delle risorse. L’invio ricontrolla le
 risorse e, quando riceve `expected_destination_states`, verifica il
 vincolo prima di salvare il piano o di avviare i job di un piano già
 salvato. Se il nodo è stato ripristinato con un’identità diversa, verifica
-di nuovo i file preparati e genera una nuova anteprima. I file possono
-cambiare anche a parità di identità del nodo, quindi usa l’hash del
+di nuovo i file preparati e genera una nuova anteprima. Se l’autorità
+ha già salvato il vecchio piano, usa un nuovo UUID per la nuova esecuzione.
+I file possono cambiare anche a parità di identità del nodo, quindi usa l’hash del
 contenuto quando il lavoro richiede input esatti. Il formato del piano
 salvato e l’applicazione di Ask o Full sul destinatario restano compatibili
 con gli invii diretti.
@@ -199,6 +200,43 @@ input già presenti sui candidati ha scelto il Lenovo. Le tre richieste
 usate per isolare i costi e confrontare le due scelte hanno lasciato gli
 UUID disponibili per un invio futuro. I valori sono stime di pianificazione
 con risorse correnti e tempi del benchmark del 22 novembre.
+
+### Collaudo end to end della scelta
+
+Per ripetere il confronto servono due worker raggiungibili, Python e una
+cartella autorizzata per i trasferimenti su ciascun nodo. Usa file di
+prova e nomi di destinazione univoci per ogni misura.
+
+1. Crea sull’origine un file binario con `bytes(range(256)) * 8192`
+   (2 MiB). Misura una copia campione con `transfer_file`, dal momento
+   della richiesta alla ricevuta di pubblicazione. Verifica l’hash SHA-256
+   della ricevuta.
+2. Chiedi un’anteprima con due candidati per lo stesso task. Entrambi
+   hanno la stessa stima di calcolo e leggono un file dalle rispettive
+   cartelle. Aggiungi al candidato remoto il campione misurato e indica
+   la dimensione del file come `bytes_to_copy`. Il programma legge i byte,
+   calcola SHA-256 50 volte e restituisce l’ultimo digest.
+3. Cronometra dall’inizio dell’anteprima all’uscita del job. Copia il file
+   sul destinatario solo se è stato scelto il candidato remoto, poi invia
+   `submission` e osserva lo stato fino all’uscita. Conserva separatamente
+   il tempo di copia. Ripeti con un UUID nuovo e il solo candidato remoto
+   come controllo. Il risultato deve coincidere in entrambi i casi.
+
+Il 5 dicembre 2026 la procedura è stata ripetuta tre volte con il server
+MCP stdio e due worker Linux indipendenti sullo stesso host, collegati
+tramite OpenSSH su loopback. Il cronometro include anteprima, eventuale
+copia, invio e lettura dell’esito. Il campione iniziale è misurato a parte.
+
+| Scenario | Copia durante il piano | Tempo totale mediano | Intervallo osservato |
+|---|---:|---:|---:|
+| Scelta dello scheduler, sempre locale | 0 byte | 1,55 s | 1,49–1,56 s |
+| Candidato remoto imposto | 2 MiB in 2,84–2,86 s | 6,80 s | 6,70–6,81 s |
+
+Tutti e sei i job sono usciti con codice zero e SHA-256
+`91d3beb88a9b2f778a6c44a1c53b63d3c79931845a9aef84b3fb414610bd1938`.
+Il collaudo verifica il percorso di scelta, copia e avvio. Il confronto
+prestazionale con il parallelo locale su Ubuntu, Lenovo e Kali richiede
+ancora una misura con carichi rappresentativi sulla loro rete.
 
 ## Autorità, ripetizione e cambio di origine
 
