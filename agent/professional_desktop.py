@@ -123,7 +123,9 @@ def main(argv=None):
         return receive(["join", "--installed"])
     try:
         if args.action == "revoke":
-            result = professional.revoke_route(nodes.registry_path(desktop=True), args.node)
+            from professional_revocation import revoke_route
+
+            result = revoke_route(nodes.registry_path(desktop=True), args.node)
             status = result.pop("status")
             emit(status, **result)
             return 0 if status == "key_withdrawn" else 1

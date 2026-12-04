@@ -6,17 +6,19 @@
 import asyncio
 import base64
 from collections import OrderedDict, defaultdict
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 import json
 import os
 import subprocess
 import sys
 from time import monotonic
 from pathlib import Path
+from threading import Event
 from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 from uuid import UUID, uuid5
 
+import anyio
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -32,6 +34,8 @@ import capability_workflow
 import execution_plans
 import large_transfer_plans
 import discovery_bridge
+import nodes
+import professional_revocation
 
 dock_dir = Path(__file__).resolve().parents[1] / "outputs" / "Windows Dock"
 sys.path.insert(0, str(dock_dir))
@@ -52,7 +56,33 @@ def _literal_optional_text(value):
 # the validator and published schema retain the existing nullable contract.
 OptionalLiteralText = Annotated[str, PlainValidator(_literal_optional_text, json_schema_input_type=str | None)]
 
-mcp = MCPServer("vincula", instructions="Inspect Vincula nodes and execute work under each node owner's access policy.")
+REVOCATION_SCAN_SECONDS = 30
+
+
+async def _reconcile_professional_access(stopped):
+    while not stopped.is_set():
+        try:
+            await anyio.to_thread.run_sync(professional_revocation.reconcile, nodes.registry_path(), stopped.is_set,
+                                           abandon_on_cancel=True)
+        except professional_revocation.RECOVERABLE:
+            pass
+        await anyio.sleep(REVOCATION_SCAN_SECONDS)
+
+
+@asynccontextmanager
+async def _server_lifespan(_server):
+    stopped = Event()
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(_reconcile_professional_access, stopped)
+        try:
+            yield
+        finally:
+            stopped.set()
+            tasks.cancel_scope.cancel()
+
+
+mcp = MCPServer("vincula", instructions="Inspect Vincula nodes and execute work under each node owner's access policy.",
+                lifespan=_server_lifespan)
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
 WINDOWS_NVIDIA_LOCATOR = r"""

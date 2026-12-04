@@ -85,10 +85,15 @@ conferma la rimozione di quella sola chiave. I programmi già avviati
 continuano secondo la policy del worker.
 
 Se il ricevente è offline o manca la ricevuta, Vincula restituisce
-`withdrawal_unconfirmed`. Il blocco delle richieste Core resta in vigore
-e l’operatore può ripetere il comando quando il ricevente torna raggiungibile.
-La sospensione avviata direttamente in Discovery blocca subito la rotta al
-controller aggiornato. Il comando sopra completa il ritiro della chiave.
+`withdrawal_unconfirmed` e conserva il tentativo nel profilo del controller.
+Un server MCP aggiornato riprova mentre è in esecuzione e riprende i
+tentativi al successivo avvio con lo stesso catalogo. Applica anche le
+revoche registrate direttamente in Discovery. La verifica avviene ogni
+30 secondi e trascorre almeno un minuto tra i tentativi automatici
+sulla stessa associazione. Il blocco delle richieste
+Core resta in vigore durante l’attesa. La ricevuta del ricevente viene
+conservata, così una seconda richiesta restituisce lo stesso esito.
+Un collegamento SSH fallito da solo lascia l’esito da confermare.
 Le rotte manuali e le chiavi create prima del vincolo al singolo controller
 mantengono il proprio flusso di revoca locale.
 

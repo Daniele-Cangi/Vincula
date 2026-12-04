@@ -361,30 +361,6 @@ def _probe_destination(entry, pin_content):
             "mode": "full", "native_execution_enabled": True, "worker_generation": worker["generation"]}
 
 
-def revoke_route(catalog, node_id):
-    """Revoke one owner-selected association and withdraw its receiver key."""
-    snapshot = nodes.snapshot(catalog)
-    registry = snapshot["registry"]
-    require(registry is not None and node_id != registry["local"], "Select a remote Professional Core node.")
-    entry = next((node for node in registry["nodes"] if node["id"] == node_id), None)
-    require(entry is not None and "discovery" in entry.get("ssh", {}), "Select a linked Professional Core node.")
-    route = node_registry.ssh_route(entry["ssh"], node_ssh.EMPTY_CONFIG, node_id)
-    link = route.discovery
-    require(link is not None, "Select a linked Professional Core node.")
-    if node_ssh.discovery_authorization(link) == "associated":
-        client = Discovery(link.python, link.state_directory)
-        response = client.call("revoke", **{"node-id": link.node_id})
-        require(response == {"status": "revoked", "node_id": link.node_id},
-                "Discovery did not confirm revocation of this node.")
-    if nodes.snapshot(catalog)["revision"] != snapshot["revision"]:
-        raise ValueError("The catalog changed after revocation. Select the same node again to retry withdrawal.")
-    try:
-        receipt = node_ssh.withdraw_core_route(route, node_id, registry["local"])
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return {"node_id": node_id, "status": "withdrawal_unconfirmed"}
-    return {"node_id": node_id, "status": "key_withdrawn", "receipt": receipt}
-
-
 def update_mirror(client, path):
     path = Path(path).resolve()
     location = path.as_uri() + "?mode=rwc"
