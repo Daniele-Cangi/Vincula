@@ -109,6 +109,19 @@ class PrepareCoreUpgradeTests(unittest.TestCase):
                 self.prepare()
         self.assert_original(original_helper)
 
+    def test_additive_reservation_history_migration_preserves_existing_rows(self):
+        with jobs.transaction() as db:
+            for statement in jobs.schema_statements():
+                db.execute(statement)
+            db.execute("DROP TABLE copy_io_abandoned_reservations")
+        rehearsal = self.prepare()["rehearsal"]
+        self.assertEqual(rehearsal["added_schema"], [["table", "copy_io_abandoned_reservations"]])
+        migration = core_upgrade.additive_migration(rehearsal, json.loads(self.manifest))
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.assertEqual(core_upgrade.apply_additive_migration(db, migration), rehearsal["added_schema"])
+            self.assertEqual(db.execute("SELECT id,state FROM jobs").fetchall(), [(self.job_id, "running")])
+
     @unittest.skipIf(jobs.WINDOWS, "Legacy POSIX file permissions")
     def test_reads_legacy_linux_files_inside_a_private_runtime_without_changing_modes(self):
         helper = self.root / "jobs.py"

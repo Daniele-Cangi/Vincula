@@ -27,25 +27,37 @@ from uuid import uuid4
 import jobs
 
 
-HOLD_COPY_FINISH = """
+COPY_WORKER_BARRIERS = """
 import runpy
 import sys
 import time
 from pathlib import Path
 
 module = runpy.run_path(sys.argv[1])
-gate = Path(sys.argv[2])
+home = Path(sys.argv[2])
 worker = module["copy_io_worker"].Runtime
 finish = worker._finish
+prepare = module["prepare_io_launch"]
 
-def paused_finish(self, ticket, receipt, outcome):
-    if outcome == "completed" and gate.exists():
+def hold(name):
+    gate = home / name
+    if gate.exists():
         gate.with_suffix(".entered").touch()
         while gate.exists():
             time.sleep(.025)
+
+def paused_prepare(claim):
+    ticket = prepare(claim)
+    hold("copy-launch-hold")
+    return ticket
+
+def paused_finish(self, ticket, receipt, outcome):
+    if outcome == "completed":
+        hold("copy-finish-hold")
     return finish(self, ticket, receipt, outcome)
 
 worker._finish = paused_finish
+module["work"].__globals__["prepare_io_launch"] = paused_prepare
 module["work"]()
 """
 
@@ -160,11 +172,11 @@ class CopyNodeRuntimeTests(unittest.TestCase):
             self.start_worker(side)
         self.wait(lambda: self.ready())
 
-    def start_worker(self, side, *, pause_finish=False):
+    def start_worker(self, side, *, barriers=False):
         root = self.roots[side]
         command = [str(self.python), "-I", "-B"]
-        if pause_finish:
-            command.extend(("-c", HOLD_COPY_FINISH, str(root / "jobs.py"), str(self.home / "copy-finish-hold")))
+        if barriers:
+            command.extend(("-c", COPY_WORKER_BARRIERS, str(root / "jobs.py"), str(self.home)))
         else:
             command.extend((str(root / "jobs.py"), "worker"))
         output = self.handles.enter_context((self.homes[side] / "worker.log").open("ab"))
@@ -345,7 +357,7 @@ class CopyNodeRuntimeTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM large_copy_controllers WHERE phase='enrolling'").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
 
-    def test_worker_crash_recovers_the_original_completed_copy_from_persisted_evidence(self):
+    def start_small_copy_with_authority_barrier(self, stage):
         source = self.homes["source"] / "data/source.bin"
         self.size = jobs.large_transfer_plans.BLOCK_SIZE + 257
         os.truncate(source, self.size)
@@ -354,28 +366,36 @@ class CopyNodeRuntimeTests(unittest.TestCase):
         (self.roots["authority"] / "worker.stop").touch()
         self.assertEqual(original.wait(timeout=15), 0)
         self.workers.remove(("authority", original))
-        authority = self.start_worker("authority", pause_finish=True)
+        authority = self.start_worker("authority", barriers=True)
         self.wait(self.ready)
         self.prepare()
         enrollment = self.enqueue("enrollment")
         self.wait(lambda: self.finished(enrollment))
-        gate = self.home / "copy-finish-hold"
+        gate = self.home / ("copy-" + stage + "-hold")
         gate.touch()
         copying = self.enqueue("copy")
         self.wait(gate.with_suffix(".entered").exists)
         with jobs.transaction() as db:
             raw, = db.execute("SELECT document FROM copy_io_claims WHERE run_id=?", (copying,)).fetchone()
             ticket = jobs.copy_io_state.launch_ticket(json.loads(raw))
-            calls = jobs.copy_io_state.calls_sha256(db, copying)
             self.assertTrue(jobs.copy_io_state.status(db, copying)["local_slot_held"])
-        receipt = jobs.read_cleanup(ticket["claim"], intent_sha256=ticket["intent_sha256"])
-        self.assertEqual(receipt["proof"], "guardian-tree-quiescent")
-        self.assertEqual(jobs.copy_controller.load_result(jobs.LOCAL_RUNTIME, ticket)["receipt"]["sha256"], self.digest)
+        return authority, gate, copying, ticket
+
+    def restart_crashed_authority(self, authority, gate):
         authority.kill()
         self.assertEqual(authority.wait(timeout=10), -signal.SIGKILL)
         self.workers.remove(("authority", authority))
         gate.unlink()
         self.start_worker("authority")
+
+    def test_worker_crash_recovers_the_original_completed_copy_from_persisted_evidence(self):
+        authority, gate, copying, ticket = self.start_small_copy_with_authority_barrier("finish")
+        with jobs.transaction() as db:
+            calls = jobs.copy_io_state.calls_sha256(db, copying)
+        receipt = jobs.read_cleanup(ticket["claim"], intent_sha256=ticket["intent_sha256"])
+        self.assertEqual(receipt["proof"], "guardian-tree-quiescent")
+        self.assertEqual(jobs.copy_controller.load_result(jobs.LOCAL_RUNTIME, ticket)["receipt"]["sha256"], self.digest)
+        self.restart_crashed_authority(authority, gate)
         result = self.wait(lambda: self.finished(copying))
         self.assertEqual(result["outcome"], "completed")
         self.assertFalse(result["local_slot_held"])
@@ -388,10 +408,34 @@ class CopyNodeRuntimeTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM copy_io_claims WHERE run_id=?", (copying,)).fetchone()[0], 1)
             self.assertEqual(jobs.large_copy_state.status(db, self.controller["controller_id"])["phase"], "stopped")
 
+    def test_worker_crash_before_launch_requeues_the_same_run_with_a_new_ticket(self):
+        authority, gate, copying, ticket = self.start_small_copy_with_authority_barrier("launch")
+        target = self.homes["destination"] / "data/received.bin"
+        self.assertFalse(target.exists())
+        with jobs.transaction() as db:
+            self.assertFalse(jobs.copy_io_state.status(db, copying)["launch_possible"])
+            self.assertFalse(jobs.copy_io_state.calls(db, copying))
+        self.restart_crashed_authority(authority, gate)
+        result = self.wait(lambda: self.finished(copying))
+        self.assertEqual(result["outcome"], "completed")
+        self.assertFalse(result["local_slot_held"])
+        self.assertEqual(sha256(target.read_bytes()).hexdigest(), self.digest)
+        with jobs.transaction() as db:
+            raw, pin = db.execute("SELECT document,document_sha256 FROM copy_io_abandoned_reservations "
+                                  "WHERE run_id=?", (copying,)).fetchone()
+            archived = json.loads(raw)
+            self.assertEqual(jobs.copy_io_state.digest(archived), pin)
+            self.assertEqual(archived["ticket"], ticket)
+            current, = db.execute("SELECT document FROM copy_io_claims WHERE run_id=?", (copying,)).fetchone()
+            claim = json.loads(current)
+            self.assertEqual(claim["generation"], archived["recovered_by_generation"])
+            self.assertNotEqual(claim["cleanup_nonce"], ticket["claim"]["cleanup_nonce"])
+
     def cleanup(self):
         try:
             (self.home / "copy-hold").unlink(missing_ok=True)
             (self.home / "copy-finish-hold").unlink(missing_ok=True)
+            (self.home / "copy-launch-hold").unlink(missing_ok=True)
             for root in self.roots.values():
                 if root.exists():
                     (root / "worker.stop").touch()

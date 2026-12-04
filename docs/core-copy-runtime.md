@@ -92,6 +92,14 @@ chiude in una sola transazione lo slot I/O e il run. Il recupero non invia
 chiamate agli endpoint. Con una ricevuta locale e un risultato finale
 assente o incoerente, il run resta `unconfirmed`.
 
+Se il worker cade dopo aver riservato uno slot ma prima di autorizzare
+l'avvio del processo, il successore può rimettere in coda lo stesso UUID.
+Deve acquisire i lock del worker e del controller e verificare che
+il registro sia privo di prove di esecuzione. Il database conserva la
+vecchia riserva. La ripartenza usa una nuova autorizzazione di avvio e
+ripete i controlli Ask o Full, delle risorse e dei binding. Se era già
+stato richiesto Stop, il run viene annullato senza avviare la copia.
+
 ## Limiti della prima versione
 
 Non sono implementati rilancio automatico di copie interrotte, elezione di una nuova
@@ -146,6 +154,13 @@ la pubblicazione e la ricevuta locale, prima della scrittura dello stato
 finale. Il nuovo worker chiude il run originale, conserva il registro
 delle chiamate e libera lo slot I/O. Il file di destinazione mantiene
 lo SHA-256 atteso. Il trasporto locale della prova sostituisce OpenSSH.
+
+Un secondo collaudo invia `SIGKILL` all'autorità alla stessa scala,
+dopo aver scritto il permesso di avvio su disco e mentre SQLite indica
+ancora che l'avvio è inibito. Il nuovo worker conserva il vecchio permesso
+nel registro, usa lo stesso UUID con una nuova riserva e pubblica il file
+con lo SHA-256 atteso. La nuova tabella del registro si aggiunge con una
+migrazione che conserva le righe già presenti.
 
 La suite completa precedente agli ultimi due fix del pool passa 841 test,
 con 21 esclusioni di piattaforma; la ricevuta distingue questa baseline dalla

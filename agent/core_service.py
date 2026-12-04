@@ -267,7 +267,7 @@ def copy_io_busy(db):
     busy += db.execute("SELECT count(*) FROM copy_io_runs WHERE phase!='finished' "
                        "OR finished IS NULL OR reconciled!=1").fetchone()[0]
     busy += db.execute("SELECT count(*) FROM copy_io_claims WHERE released IS NULL").fetchone()[0]
-    for table in required:
+    for table in required | ({"copy_io_abandoned_reservations"} & tables):
         require(db.execute("SELECT count(*) FROM " + table + " AS evidence LEFT JOIN copy_io_runs AS run "
                            "ON run.run_id=evidence.run_id WHERE run.run_id IS NULL").fetchone()[0] == 0,
                 "Orphan copy I/O evidence prevents setup")

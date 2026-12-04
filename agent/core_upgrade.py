@@ -108,17 +108,23 @@ def additive_migration(rehearsal, manifest):
     additions = rehearsal["added_schema"]
     if not additions:
         return None
-    expected = manifest["files"]["agent/direct_execution.py"]["sha256"]
-    actual = sha256(Path(jobs.direct_execution.__file__).read_bytes()).hexdigest()
-    require(expected == actual, "Use the activation command shipped with the selected migration release.")
-    with closing(sqlite3.connect(":memory:")) as example:
-        example.executescript(jobs.direct_execution.TERMINAL_SCHEMA)
-        definitions = _schema(example)
     requested = {tuple(entry) for entry in additions}
+    definitions = {}
+    for module, schema in ((jobs.direct_execution, jobs.direct_execution.TERMINAL_SCHEMA),
+                           (jobs.copy_io_state, jobs.copy_io_state.RESERVATION_HISTORY_SCHEMA)):
+        with closing(sqlite3.connect(":memory:")) as example:
+            example.executescript(schema)
+            registered = _schema(example)
+        if requested & registered.keys():
+            path = Path(module.__file__)
+            expected = manifest["files"]["agent/" + path.name]["sha256"]
+            require(expected == sha256(path.read_bytes()).hexdigest(),
+                    "Use the activation command shipped with the selected migration release.")
+            definitions.update(registered)
     require(len(requested) == len(additions) and requested <= definitions.keys(),
             "The rehearsal contains a schema addition this activation does not support.")
     require(rehearsal["added_schema_definitions"] == [[*key, definitions[key]] for key in sorted(requested)],
-            "The rehearsed SQL differs from the registered terminal migration.")
+            "The rehearsed SQL differs from the registered migration.")
     return definitions, requested
 
 
@@ -128,7 +134,7 @@ def apply_additive_migration(db, migration):
     before_schema, before_rows = _schema(db), _rows(db)
     require(definitions.keys() - before_schema.keys() == requested
             and all(before_schema[key] == definitions[key] for key in definitions.keys() & before_schema.keys()),
-            "The terminal schema changed after rehearsal.")
+            "The registered schema changed after rehearsal.")
     # Tables precede indexes. Every definition comes from the registered, pinned migration.
     for key in sorted(requested, key=lambda key: (key[0] != "table", key)):
         db.execute(definitions[key])

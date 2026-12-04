@@ -5,8 +5,8 @@
 No process, filesystem, network, job or remote quota operations occur here.
 Binding observations/cleanup/reconciliation are trusted LOCAL wrapper inputs,
 never assertions accepted from wire clients. Same-account full agents are not
-isolated by these cooperative fences. No lease, PID adoption or automatic
-worker-crash relaunch exists. A released local slot does not reconcile a run.
+isolated by these cooperative fences. Recovery can requeue an unlaunched
+reservation. A released local slot does not reconcile a launched run.
 """
 from hashlib import sha256
 import json
@@ -25,6 +25,11 @@ SIDES = ("source", "destination")
 MAX_JSON = 128 * 1024
 CLAIM_FIELDS = {"kind", "run_id", "controller_id", "controller_epoch", "authority_state_id",
                 "generation", "cleanup_nonce", "context_sha256"}
+RESERVATION_HISTORY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS copy_io_abandoned_reservations(
+ run_id TEXT NOT NULL,generation TEXT NOT NULL,document TEXT NOT NULL,document_sha256 TEXT NOT NULL,
+ PRIMARY KEY(run_id,generation));
+"""
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS copy_io_policy(id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS copy_io_workers(generation TEXT PRIMARY KEY,state_id TEXT NOT NULL,capability TEXT NOT NULL,seen REAL NOT NULL);
@@ -43,7 +48,7 @@ CREATE TABLE IF NOT EXISTS copy_io_bindings(run_id TEXT NOT NULL,side TEXT NOT N
 CREATE TABLE IF NOT EXISTS copy_io_content(run_id TEXT PRIMARY KEY,header TEXT NOT NULL,header_sha256 TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS copy_io_cleanup(run_id TEXT PRIMARY KEY,document TEXT NOT NULL,document_sha256 TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS copy_io_reconciliations(run_id TEXT PRIMARY KEY,document TEXT NOT NULL,document_sha256 TEXT NOT NULL);
-"""
+""" + RESERVATION_HISTORY_SCHEMA
 
 
 def canonical(value):
@@ -248,7 +253,7 @@ def _scope(db, row):
     return controller
 
 
-def _data(db, row, now, generation=None, *, endpoint_permission=True):
+def _data(db, row, now, generation=None, *, endpoint_permission=True, claiming=False):
     if type(endpoint_permission) is not bool:
         raise ValueError("Use an explicit trusted local endpoint-permission mode.")
     controller = _scope(db, row)
@@ -260,11 +265,16 @@ def _data(db, row, now, generation=None, *, endpoint_permission=True):
         raise ValueError("Copy I/O data policy, consent, epoch or lifetime is unavailable.")
     worker = worker_info(db, now)
     if (not worker["fresh"] or worker["capability"]["helpers_sha256"] != context["helpers_sha256"]
-            or generation is not None and worker["generation"] != generation
-            or controller["worker_generation"] not in {None, worker["generation"]}):
+            or generation is not None and worker["generation"] != generation):
+        raise ValueError("The original feature-aware worker is unavailable.")
+    owner = controller["worker_generation"]
+    enrollment_generation = worker["generation"]
+    if claiming and owner not in {None, enrollment_generation} and _recovered_reservation(db, row, owner):
+        enrollment_generation = owner
+    if owner not in {None, enrollment_generation}:
         raise ValueError("The original feature-aware worker is unavailable.")
     if definition["purpose"] == "copy":
-        if controller["worker_generation"] != worker["generation"]:
+        if owner != enrollment_generation:
             raise ValueError("Copy cannot replace the sticky enrollment generation.")
         if controller["runtime_run_id"] not in {None, row["run_id"]}:
             raise ValueError("Another runtime owns the metadata controller.")
@@ -344,11 +354,31 @@ def launch_ticket(claim):
     return {"claim": claim, "intent_sha256": digest({"version": 1, "kind": "copy-io-launch", "claim": claim})}
 
 
+def _recovered_reservation(db, row, generation):
+    saved = db.execute("SELECT document,document_sha256 FROM copy_io_abandoned_reservations "
+                       "WHERE run_id=? AND generation=?", (row["run_id"], generation)).fetchone()
+    if saved is None:
+        return False
+    document = json.loads(saved[0])
+    _fields(document, {"version", "ticket", "acquired", "recovered_by_generation", "recovered_at"})
+    ticket, definition = document["ticket"], row["definition"]
+    _fields(ticket, {"claim", "intent_sha256"})
+    claim = ticket["claim"]
+    if (type(document["version"]) is not int or document["version"] != 1
+            or digest(document) != saved[1] or canonical(launch_ticket(claim)) != canonical(ticket)
+            or claim["run_id"] != row["run_id"] or claim["controller_id"] != row["controller_id"]
+            or claim["generation"] != generation or claim["controller_epoch"] != definition["controller_epoch"]
+            or claim["authority_state_id"] != definition["authority_state_id"]
+            or claim["context_sha256"] != digest(definition["runtime_context"])):
+        raise ValueError("The retired reservation no longer matches the original run.")
+    return True
+
+
 def claim_io(db, run_id, generation, expected_context_sha256, now=None):
     row, now = _row(db, run_id), _clock(now)
     if row["phase"] != "queued" or row["finished"] is not None or row["reconciled"]:
         raise ValueError("Only a queued original run can claim I/O.")
-    controller, worker = _data(db, row, now, _uuid(generation))
+    controller, worker = _data(db, row, now, _uuid(generation), claiming=True)
     context_sha = digest(row["definition"]["runtime_context"])
     if _sha(expected_context_sha256) != context_sha:
         raise ValueError("The private runtime context differs.")
@@ -362,8 +392,8 @@ def claim_io(db, run_id, generation, expected_context_sha256, now=None):
     db.execute("INSERT INTO copy_io_claims VALUES(?,?,?,NULL)", (run_id, canonical(claim), now))
     db.execute("INSERT INTO copy_io_launches VALUES(?,?,0)", (run_id, ticket["intent_sha256"]))
     db.execute("UPDATE copy_io_runs SET phase='claimed' WHERE run_id=?", (run_id,))
-    if controller["worker_generation"] is None:
-        db.execute("UPDATE large_copy_controllers SET worker_generation=? WHERE id=? AND worker_generation IS NULL", (generation, row["controller_id"]))
+    if controller["worker_generation"] != generation:
+        db.execute("UPDATE large_copy_controllers SET worker_generation=? WHERE id=?", (generation, row["controller_id"]))
     return claim
 
 
@@ -385,6 +415,49 @@ def _ticket(db, ticket, *, held=True):
             or claim["authority_state_id"] != definition["authority_state_id"] or claim["context_sha256"] != digest(definition["runtime_context"])):
         raise ValueError("Claim scope differs from the original run.")
     return row, bool(launch[1])
+
+
+def recover_unlaunched(db, ticket, generation, now=None):
+    """Local only. The caller holds the successor's worker lock and the exact controller lock."""
+    row, launched = _ticket(db, ticket, held=False)
+    if launched or row["finished"] is not None:
+        return False
+    now, generation = _clock(now), _uuid(generation)
+    claim, key = ticket["claim"], row["run_id"]
+    worker = worker_info(db, now)
+    controller = _scope(db, row)
+    acquired = db.execute("SELECT acquired FROM copy_io_claims WHERE run_id=? AND released IS NULL", (key,)).fetchone()
+    if (generation == claim["generation"] or not worker["fresh"] or worker["generation"] != generation
+            or acquired is None or controller["worker_generation"] != claim["generation"]
+            or row["phase"] not in {"claimed", "stopping"} or row["reconciled"]):
+        raise ValueError("Recovery requires the previous unlaunched reservation and the current worker.")
+    if any(db.execute(f"SELECT 1 FROM {table} WHERE run_id=? LIMIT 1", (key,)).fetchone() for table in (
+            "copy_io_calls", "copy_io_results", "copy_io_bindings", "copy_io_content", "copy_io_cleanup",
+            "copy_io_reconciliations")):
+        raise ValueError("A reservation with existing run evidence cannot be requeued.")
+    stopping = row["phase"] == "stopping"
+    expected_run = key if row["definition"]["purpose"] == "copy" else None
+    if stopping != (row["stop_reason"] is not None) or (
+            not stopping and (controller["phase"] != "enrolling" or controller["runtime_run_id"] != expected_run)):
+        raise ValueError("The original controller or stop state changed.")
+    evidence = {"version": 1, "ticket": ticket, "acquired": acquired[0],
+                "recovered_by_generation": generation, "recovered_at": now}
+    db.execute("INSERT INTO copy_io_abandoned_reservations VALUES(?,?,?,?)",
+               (key, claim["generation"], canonical(evidence), digest(evidence)))
+    if stopping:
+        # The successor's lock proves the old executor can no longer launch.
+        receipt = dict(claim, kind="copy-io-cleanup", protocol_version=1,
+                       intent_sha256=ticket["intent_sha256"], proof="executor-drained-never-launched")
+        finish_local(db, receipt, "cancelled", now)
+        reconcile_run(db, key, {"version": 1, "kind": "copy-io-reconciliation", **ticket,
+            "calls_sha256": calls_sha256(db, key), "endpoints": None, "relay": None}, now)
+        return True
+    db.execute("DELETE FROM copy_io_launches WHERE run_id=?", (key,))
+    db.execute("DELETE FROM copy_io_claims WHERE run_id=?", (key,))
+    # Keep generation custody attached to the archived reservation until the
+    # next claim. Another worker can then recover even if this one exits first.
+    db.execute("UPDATE copy_io_runs SET phase='queued' WHERE run_id=?", (key,))
+    return True
 
 
 def guard_run(db, ticket, now=None, *, control=False):

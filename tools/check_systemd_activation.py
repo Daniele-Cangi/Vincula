@@ -79,6 +79,7 @@ def prepare(home, fail, *, migrate=False):
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("DROP TABLE terminal_controls")
             db.execute("DROP TABLE terminal_worker")
+            db.execute("DROP TABLE copy_io_abandoned_reservations")
             db.execute("INSERT INTO jobs(id,program,argv,state,exit_code,created,finished) VALUES(?,?,?,?,?,?,?)",
                        (node_id, "existing-job", "[]", "completed", 23, 1, 2))
             db.execute("UPDATE direct_execution_policy SET enabled=1")
@@ -309,12 +310,14 @@ def check(home, fail, *, versioned=False, previously_selected=False, interruptio
         assert not list(root.glob(".core-helper-*"))
         if migrate:
             assert result["added_schema"] == [
-                ["index", "terminal_control_queue"], ["table", "terminal_controls"], ["table", "terminal_worker"]]
+                ["index", "terminal_control_queue"], ["table", "copy_io_abandoned_reservations"],
+                ["table", "terminal_controls"], ["table", "terminal_worker"]]
             with closing(sqlite3.connect(root / "jobs.sqlite3")) as db:
                 assert db.execute("SELECT program,state,exit_code FROM jobs").fetchall() == [("existing-job", "completed", 23)]
                 assert db.execute("SELECT mode FROM policy").fetchone()[0] == ("ask" if fail else "full")
                 assert db.execute("SELECT enabled FROM direct_execution_policy").fetchone()[0] == 1
                 assert db.execute("SELECT COUNT(*) FROM terminal_controls").fetchone()[0] == 0
+                assert db.execute("SELECT COUNT(*) FROM copy_io_abandoned_reservations").fetchone()[0] == 0
                 assert db.execute("SELECT generation FROM terminal_worker").fetchall() == (
                     [] if restored else [(result["generation"],)])
         if versioned:

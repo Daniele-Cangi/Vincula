@@ -9,6 +9,7 @@ import unittest
 from uuid import uuid4
 
 import copy_io_state as io
+import core_service
 import large_copy_state as metadata
 import resource_policy
 import transfer_state as files
@@ -111,6 +112,57 @@ class CopyIOStateTests(unittest.TestCase):
         changed=deepcopy(context);changed['provider_sha256']='f'*64
         with self.assertRaises(ValueError):self.enqueue(value,changed,key=key)
         with self.assertRaises(ValueError):self.enqueue(value,context,'recovery')
+
+    def replacement_worker(self):
+        generation = str(uuid4())
+        resource_policy.worker_start(self.db, generation, "linux", now=self.now)
+        io.worker_seen(self.db, generation, self.capability, expected_state_id=self.state, now=self.now)
+        return generation
+
+    def test_unlaunched_copy_can_requeue_across_restarts_without_reusing_the_old_ticket(self):
+        value, context = self.controller(ready=True)
+        key = self.enqueue(value, context, "copy")
+        original = io.launch_ticket(io.claim_io(self.db, key, self.generation, io.digest(context), self.now))
+        with self.assertRaises(ValueError):
+            io.recover_unlaunched(self.db, original, self.generation, self.now)
+        self.assertTrue(io.recover_unlaunched(self.db, original, self.replacement_worker(), self.now))
+        self.assertEqual(io.status(self.db, key)["phase"], "queued")
+        self.assertFalse(io.status(self.db, key)["local_slot_held"])
+        self.assertEqual(self.enqueue(value, context, "copy", key), key)
+        successor = self.replacement_worker()
+        io.set_policy(self.db, io.DEFAULT_POLICY)
+        with self.assertRaises(ValueError):
+            io.claim_io(self.db, key, successor, io.digest(context), self.now)
+        io.set_policy(self.db, dict(io.DEFAULT_POLICY, enabled=True))
+        self.db.execute("UPDATE policy SET mode='ask'")
+        with self.assertRaises(ValueError):
+            io.claim_io(self.db, key, successor, io.digest(context), self.now)
+        self.db.execute("UPDATE policy SET mode='full'")
+        replacement = io.launch_ticket(io.claim_io(self.db, key, successor, io.digest(context), self.now))
+        self.assertNotEqual(replacement, original)
+        with self.assertRaises(ValueError):
+            io.authorize_launch(self.db, original, self.now)
+        self.assertEqual(io.authorize_launch(self.db, replacement, self.now), replacement)
+        self.assertFalse(io.recover_unlaunched(self.db, replacement, self.replacement_worker(), self.now))
+
+    def test_stop_of_abandoned_reservation_reconciles_without_launching(self):
+        value, context = self.controller()
+        key = self.enqueue(value, context)
+        ticket = io.launch_ticket(io.claim_io(self.db, key, self.generation, io.digest(context), self.now))
+        self.stop(key)
+        self.assertTrue(io.recover_unlaunched(self.db, ticket, self.replacement_worker(), self.now))
+        result = io.status(self.db, key)
+        self.assertEqual(result["outcome"], "cancelled")
+        self.assertTrue(result["reconciled"])
+        self.assertFalse(result["local_slot_held"])
+        self.assertFalse(io.calls(self.db, key))
+        controller_id = value["controller_id"]
+        row = metadata._row(self.db, controller_id)
+        metadata.confirm_cleanup(self.db, controller_id, {
+            "controller_id": controller_id, "controller_epoch": row["epoch"],
+            "previous_controller_epoch": row["stopped_from_epoch"], "worker_generation": row["worker_generation"],
+            "runtime_run_id": None}, expected_controller_epoch=row["epoch"], expected_authority_state_id=self.state)
+        self.assertEqual(core_service.copy_io_busy(self.db), 0)
 
     def test_cpu_claim_and_remote_quota_never_released_by_io(self):
         cpu=str(uuid4());requirements=dict(cpu_millis=1,memory_bytes=0,gpus=[])
