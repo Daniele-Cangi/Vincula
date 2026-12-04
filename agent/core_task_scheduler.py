@@ -247,21 +247,25 @@ class TaskSchedulerWorker:
                 and self._rows(process["engine"]) == process["rows"] and self._lock_held(),
                 "The captured task instance, process tree or worker lock changed.")
 
-    def __enter__(self):
+    def _bind_task(self):
         import win32com.client
 
-        try:
+        if not hasattr(self, "folder"):
             self._connect()
-            task = self._task()
-            self.definition = sha256(task.Xml.encode("utf-8")).hexdigest()
-            self.argv = self._command(task)
-            self.api = _kernel()
-            self.owner = storage._windows_account()[1]
-            self.wmi = win32com.client.GetObject("winmgmts:")
-            self.process_count = 2 if (Path(self.argv[0]).parent.parent / "pyvenv.cfg").is_file() else 1
-            with storage._open(self.root / "worker.lock", private=True) as lock:
-                info = os.fstat(lock.fileno())
-                self.lock = (info.st_dev, info.st_ino)
+        task = self._task()
+        self.definition = sha256(task.Xml.encode("utf-8")).hexdigest()
+        self.argv = self._command(task)
+        self.api = _kernel()
+        self.owner = storage._windows_account()[1]
+        self.wmi = win32com.client.GetObject("winmgmts:")
+        self.process_count = 2 if (Path(self.argv[0]).parent.parent / "pyvenv.cfg").is_file() else 1
+        with storage._open(self.root / "worker.lock", private=True) as lock:
+            info = os.fstat(lock.fileno())
+            self.lock = (info.st_dev, info.st_ino)
+
+    def __enter__(self):
+        try:
+            self._bind_task()
             self.original = self._capture()
             worker = self._worker()
             require(worker and worker["fresh"] and worker["observation_fresh"], "The original Windows worker is not ready.")
@@ -279,6 +283,24 @@ class TaskSchedulerWorker:
 
     def require_installed_helpers(self):
         require(self.uses_installed_helpers(), "The task must launch the installed Core helper.")
+
+    def idle_for_recovery(self):
+        if not hasattr(self, "folder"):
+            self._connect()
+        task = self._task()
+        return task.State == READY and task.GetInstances(0).Count == 0
+
+    def bind_retired(self, intent):
+        self.definition = intent["definition_sha256"]
+        self._bind_task()
+        self.original = {"argv": intent["original_argv"], "invocation": intent["original_invocation"]}
+        self.generation = intent["original_generation"]
+        task = self._task()
+        worker = self._worker()
+        require(task.State == READY and task.GetInstances(0).Count == 0 and task.LastTaskResult == 0
+                and not self._lock_held() and self.argv == self.original["argv"]
+                and worker and worker["stopped"] and worker["generation"] == self.generation,
+                "The retired Windows worker could not be bound to the original activation.")
 
     def drain(self, timeout=30):
         self._verify_processes(self.original)
@@ -331,7 +353,14 @@ class TaskSchedulerWorker:
 
     def verify_selected(self, receipt):
         require(receipt["invocation"] == self.selected["invocation"], "The original Task Scheduler receipt changed.")
-        self._verify_processes(self.selected)
+        self._verify_generation(self.selected, receipt["generation"])
+
+    def _verify_generation(self, process, generation):
+        self._verify_processes(process)
         worker = self._worker()
-        require(worker and worker["generation"] == receipt["generation"] and worker["fresh"] and worker["observation_fresh"],
+        require(worker and worker["generation"] == generation and worker["fresh"] and worker["observation_fresh"],
                 "The selected task worker is not ready.")
+
+    def verify_current(self):
+        self._verify_generation(self.original, self.generation)
+        return {"invocation": self.original["invocation"], "generation": self.generation}

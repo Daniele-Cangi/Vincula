@@ -222,6 +222,24 @@ class SystemdWorker:
         return (status["ActiveState"] in {"inactive", "failed"} and status["MainPID"] == "0"
                 and status.get("ControlPID") == "0" and not status.get("Job"))
 
+    def idle_for_recovery(self):
+        return self._idle_unit(self._show())
+
+    def bind_retired(self, intent):
+        self.definition = intent["definition_sha256"]
+        self._check_definition()
+        self.original = {"argv": intent["original_argv"], "invocation": intent["original_invocation"]}
+        self.generation = intent["original_generation"]
+        command = self._launch_command()
+        self.baseline = self._baseline(command)
+        worker = self._worker()
+        status = self._show()
+        require(self._idle_unit(status) and status["Result"] == "success" and not self._lock_owners()
+                and worker and worker["stopped"] and worker["generation"] == self.generation
+                and self._expected_argv() == self.original["argv"]
+                and (self.baseline is not None or command == self.original["argv"]),
+                "The retired systemd worker could not be bound to the original activation.")
+
     def start(self, timeout=40):
         self.require_installed_helpers()
         expected = self._expected_argv()
@@ -259,3 +277,8 @@ class SystemdWorker:
                 {name: receipt[name] for name in ("pid", "invocation")}, "The original start receipt changed.")
         require(self.selected["argv"] == self._expected_argv(), "The selected systemd release reference changed.")
         self._verify_running(self.selected, receipt["generation"])
+
+    def verify_current(self):
+        require(self.original["argv"] == self._expected_argv(), "The current systemd release reference changed.")
+        self._verify_running(self.original, self.generation)
+        return {"pid": self.original["pid"], "invocation": self.original["invocation"], "generation": self.generation}

@@ -12,7 +12,7 @@ from time import monotonic, sleep
 from unittest.mock import patch
 from uuid import uuid4
 
-from check_systemd_activation import core_activation, jobs, prepare, wait_worker
+from check_systemd_activation import core_activation, jobs, prepare, recover_interruption, wait_worker
 import core_task_scheduler
 import transfer_storage as storage
 
@@ -63,7 +63,7 @@ def retire(task, folder, name, root):
         folder.DeleteTask(name, 0)
 
 
-def check(scheduler, folder, home, fail):
+def check(scheduler, folder, home, fail, *, interruption=None):
     root, source, pin, catalog, state = prepare(home, fail)
     database = root / "jobs.sqlite3"
     baseline = (root / "jobs.py").read_bytes()
@@ -90,14 +90,25 @@ def check(scheduler, folder, home, fail):
                     raise AssertionError("The protection failure allowed activation.")
             assert not (root / "worker.stop").exists()
             assert str(task.GetInstances(0).Item(1).InstanceGuid) == original_invocation
-            result = core_activation.activate(source, pin, catalog, home / "candidates",
-                                             core_task_scheduler.TaskSchedulerWorker(root, name))
-        assert result["generation"] != generation and result["state_id"] == state and result["admission_reopened"]
-        assert result["status"] == ("restored_previous" if fail else "activated"), result
-        expected = baseline if fail else (source / "agent/jobs.py").read_bytes()
+            if interruption is None:
+                result = core_activation.activate(source, pin, catalog, home / "candidates",
+                                                  core_task_scheduler.TaskSchedulerWorker(root, name))
+            else:
+                result = recover_interruption(home, interruption, name, root, source, pin, catalog, scope="task")
+        if interruption == "fenced":
+            status = "retained_previous"
+        elif fail or interruption == "drained_unrecorded":
+            status = "restored_previous"
+        else:
+            status = "activated"
+        assert (result["generation"] == generation) == (status == "retained_previous")
+        assert result["state_id"] == state and result["admission_reopened"]
+        assert result["status"] == status, result
+        expected = baseline if status != "activated" else (source / "agent/jobs.py").read_bytes()
         assert (root / "jobs.py").read_bytes() == expected
         return {"requested": "fallback" if fail else "candidate", "result": result["status"],
-                "admission_reopened": True, "state_preserved": True, "preflight_kept_original_running": True}
+                "admission_reopened": True, "state_preserved": True, "preflight_kept_original_running": True,
+                "interrupted": interruption}
     finally:
         retire(task, folder, name, root)
 
@@ -114,9 +125,10 @@ def main():
     denied = f"O:{owner}G:{owner}D:P(D;;0x20;;;{owner})(A;;FA;;;{owner})"
     assert not core_task_scheduler._can_run(denied)
     reports = []
-    for fail in (False, True):
+    for fail, interruption in ((False, None), (True, None), (False, "fenced"),
+                               (False, "drained_unrecorded"), (False, "ready"), (True, "ready")):
         with TemporaryDirectory(prefix="vincula-task-qa-") as directory:
-            reports.append(check(scheduler, folder, Path(directory).resolve(), fail))
+            reports.append(check(scheduler, folder, Path(directory).resolve(), fail, interruption=interruption))
     print(json.dumps(reports, sort_keys=True))
 
 

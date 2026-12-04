@@ -19,6 +19,7 @@ from uuid import uuid4
 AGENT = Path(__file__).resolve().parents[1] / "agent"
 sys.path.insert(0, str(AGENT))
 import core_activation
+import core_activation_recovery
 import core_maintenance
 import core_release_selector
 import core_systemd
@@ -127,7 +128,77 @@ def check_legacy_preview(home):
         command("/usr/bin/systemctl", "--no-ask-password", "stop", unit, check=False)
 
 
-def check(home, fail, *, versioned=False, previously_selected=False):
+def child(unit, arguments, home, scope):
+    env = {**os.environ, "HOME": str(home), "LOCALAPPDATA": str(home)}
+    return subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "--child", scope, unit, *arguments],
+                          env=env, capture_output=True, timeout=90)
+
+
+def interrupt(arguments):
+    scope, unit, phase, *args = arguments
+    core_activation.UNITS[scope] = unit
+    if phase == "recover":
+        return core_activation.main(["--scope", scope, "--recover", *args])
+    before_write = phase in {"drained_unrecorded", "ready", "reopened"}
+    module, record = {
+        "fenced": (core_maintenance, "admission-closed.json"),
+        "drained": (core_activation, "worker-drained.json"),
+        "drained_unrecorded": (core_activation, "worker-drained.json"),
+        "ready": (core_activation_recovery, "worker-selected.json"),
+        "reopened": (core_activation_recovery, "activation-result.json"),
+    }[phase]
+    original = module.publish_record
+
+    def write_or_exit(path, data):
+        if path.name == record and before_write:
+            os._exit(73)
+        original(path, data)
+        if path.name == record:
+            os._exit(73)
+
+    source, pin, catalog = args
+    with patch.object(module, "publish_record", write_or_exit):
+        return core_activation.main(["--scope", scope, "--release-dir", source, "--manifest-sha256", pin,
+                                     "--catalog", catalog, "--apply"])
+
+
+def recover_interruption(home, phase, unit, root, source, pin, catalog, *, scope="user"):
+    interrupted = child(unit, [phase, str(source), pin, str(catalog)], home, scope)
+    assert interrupted.returncode == 73, (interrupted.stdout, interrupted.stderr)
+    candidates = root.parent / "Vincula-Candidates/core-upgrades"
+    directory, = candidates.glob("activation-*")
+    operation = directory.name.removeprefix("activation-")
+    database = root / "jobs.sqlite3"
+    with closing(sqlite3.connect(database)) as db:
+        assert bool(core_maintenance._gates(db)) == (phase != "reopened")
+    if phase == "fenced":
+        with core_maintenance.AdmissionFence(root, directory, operation) as held:
+            held.lock_operation()
+            competing = child(unit, ["recover", operation], home, scope)
+        assert competing.returncode == 1, (competing.stdout, competing.stderr)
+    if scope == "user" and phase == "ready":
+        entrypoint = root / "jobs.py"
+        mode = entrypoint.stat().st_mode & 0o777
+        try:
+            entrypoint.chmod(mode | 0o040)
+            changed = child(unit, ["recover", operation], home, scope)
+            assert changed.returncode == 1 and b"published helper" in changed.stderr, (
+                changed.stdout, changed.stderr)
+            with closing(sqlite3.connect(database)) as db:
+                assert core_maintenance._gates(db)
+        finally:
+            entrypoint.chmod(mode)
+    recovered = child(unit, ["recover", operation], home, scope)
+    assert recovered.returncode == 0, (recovered.stdout, recovered.stderr)
+    repeat = child(unit, ["recover", operation], home, scope)
+    assert repeat.returncode == 0 and json.loads(repeat.stdout) == json.loads(recovered.stdout), (
+        repeat.stdout, repeat.stderr)
+    with closing(sqlite3.connect(database)) as db:
+        assert not core_maintenance._gates(db)
+    return json.loads(recovered.stdout)
+
+
+def check(home, fail, *, versioned=False, previously_selected=False, interruption=None):
     root, source, pin, catalog, state = prepare(home, fail)
     nonce = uuid4().hex
     unit, anchor = f"vincula-worker-qa-{nonce}.service", f"vincula-anchor-qa-{nonce}.service"
@@ -151,20 +222,33 @@ def check(home, fail, *, versioned=False, previously_selected=False):
         with patch.multiple(jobs, ROOT=root, DATABASE=root / "jobs.sqlite3"):
             preview = core_activation.plan(source, pin, catalog, core_systemd.SystemdWorker(root, "user", unit))
             assert preview["activation_authorized"] and preview["release_selector_ready"] == versioned, preview
-            result = core_activation.activate(source, pin, catalog, home / "candidates", manager)
-        assert result["generation"] != generation and result["state_id"] == state and result["admission_reopened"]
-        assert result["status"] == ("restored_previous" if fail else "activated"), result
-        expected = (AGENT / "jobs.py") if fail else source / "agent/jobs.py"
+            if interruption is None:
+                result = core_activation.activate(source, pin, catalog, home / "candidates", manager)
+            else:
+                result = recover_interruption(home, interruption, unit, root, source, pin, catalog)
+        if interruption == "fenced":
+            wanted = "retained_previous"
+        elif fail or interruption in {"drained", "drained_unrecorded"}:
+            wanted = "restored_previous"
+        else:
+            wanted = "activated"
+        restored = wanted != "activated"
+        assert (result["generation"] == generation) == (wanted == "retained_previous")
+        assert result["state_id"] == state and result["admission_reopened"]
+        assert result["status"] == wanted, result
+        expected = (AGENT / "jobs.py") if restored else source / "agent/jobs.py"
         assert (root / "jobs.py").read_bytes() == expected.read_bytes()
         if versioned:
             selected, _ = core_release_selector.selection(root)
-            assert selected == (previous if fail else {
-                "directory": str(home / "candidates" / ("release-" + pin)), "manifest_sha256": pin})
+            candidate_root = home / "candidates" if interruption is None else root.parent / "Vincula-Candidates/core-upgrades"
+            assert selected == (previous if restored else {
+                "directory": str(candidate_root / ("release-" + pin)), "manifest_sha256": pin})
             selected_job = core_release_selector.entrypoint(root, baseline, selected)
-            assert str(selected_job) == manager.selected["argv"][-2]
+            with core_systemd.SystemdWorker(root, "user", unit) as current:
+                assert str(selected_job) == current.original["argv"][-2]
         return {"requested": "fallback" if fail else "candidate", "result": result["status"],
                 "admission_reopened": True, "state_preserved": True, "versioned": versioned,
-                "previously_selected": previously_selected}
+                "previously_selected": previously_selected, "interrupted": interruption}
     finally:
         command("/usr/bin/systemctl", "--no-ask-password", "stop", anchor, unit, check=False)
         command("/usr/bin/systemctl", "--no-ask-password", "reset-failed", anchor, unit, check=False)
@@ -182,8 +266,13 @@ def main():
                                  previously_selected=previously_selected))
     with TemporaryDirectory(prefix="vincula-systemd-preview-") as directory:
         reports.append(check_legacy_preview(Path(directory).resolve()))
+    for phase in ("fenced", "drained", "drained_unrecorded", "ready", "reopened"):
+        with TemporaryDirectory(prefix="vincula-systemd-recovery-") as directory:
+            reports.append(check(Path(directory).resolve(), False, versioned=True, interruption=phase))
     print(json.dumps(reports, sort_keys=True))
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--child"]:
+        raise SystemExit(interrupt(sys.argv[2:]))
     main()

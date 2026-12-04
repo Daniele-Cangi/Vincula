@@ -162,6 +162,31 @@ Se il controllo fallisce, il worker continua a operare e la ricevuta
 `python -B tools/check_task_activation.py` esercita il passaggio e il
 ripristino con task e database isolati.
 
+### Riprendere un’attivazione interrotta
+
+L’attivazione registra un UUID nella directory privata
+`Vincula-Candidates/core-upgrades/activation-UUID`, accanto alla
+directory del worker. Dallo stesso account si può riprendere
+l’operazione usando il gestore nativo originale.
+
+```text
+python -I -B agent/core_activation.py --scope system --recover UUID
+```
+
+Il recupero riapre l’ammissione quando l’identità del worker e i file
+corrispondono alla fase registrata. Se la procedura si è fermata prima
+del drenaggio, conserva il worker originale. Se il candidato o il
+predecessore ripristinato è già attivo, verifica la sua generazione e
+completa la ricevuta. Può anche riavviare il predecessore
+quando il ritiro è confermato e la pubblicazione degli helper deve
+ancora iniziare. Usa in quel caso i diritti di avvio del gestore già
+previsti. Una pubblicazione incompleta o un avvio di esito incerto
+mantiene chiusa l’ammissione per la riconciliazione.
+
+Le prove native interrompono il processo che applica l’aggiornamento
+e avviano un secondo processo sullo stesso UUID. Verificano la
+conservazione del database e la ripetibilità del recupero.
+
 ## Dal runtime preparato al nodo utilizzabile
 
 Il passo successivo dell'installatore dovrà comporre il

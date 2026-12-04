@@ -4,6 +4,7 @@
 """Owner-side admission fence for a Core worker replacement."""
 
 from contextlib import ExitStack, closing, contextmanager
+import json
 import os
 import sqlite3
 import stat
@@ -12,7 +13,7 @@ from uuid import UUID
 import core_service
 import core_upgrade
 import jobs
-from linux_install import publish_record, require
+from linux_install import canonical, publish_record, require
 import resource_policy
 import transfer_storage as storage
 
@@ -23,6 +24,21 @@ CUSTODY = {
     "file-transfer-locks": "file_transfers",
 }
 LIVE_TABLES = {*core_service.ATTESTATIONS, "resource_worker", "worker_environment", "resource_worker_stops"}
+RECORD_LIMIT = 32 * 1024 * 1024
+
+
+def read_record(directory, name, *, optional=False):
+    path = directory / name
+    try:
+        with storage._open(path, private=True) as stream:
+            raw = stream.read(RECORD_LIMIT + 1)
+    except FileNotFoundError:
+        require(optional and not os.path.lexists(path), f"The original {name} is unavailable.")
+        return None
+    require(len(raw) <= RECORD_LIMIT, f"The maintenance record {name} exceeds its byte limit.")
+    value = json.loads(raw)
+    require(isinstance(value, dict) and canonical(value) == raw, f"The maintenance record {name} is invalid.")
+    return value
 
 
 def _idle(db):
@@ -114,6 +130,9 @@ class AdmissionFence:
     def __exit__(self, *_failure):
         self.closed = True
         self.stack.close()  # Any committed admission fence remains in the database.
+
+    def lock_operation(self):
+        self._lock(self.stack, self.directory / "activation.lock", create=True)
 
     def _identity(self):
         # Do not open and close a second descriptor on the SQLite database:
@@ -213,6 +232,23 @@ class AdmissionFence:
         self.record = record
         publish_record(self.directory / "admission-closed.json", record)
         return record
+
+    def resume(self):
+        require(self.record is None, "Select a new handle for the interrupted operation.")
+        record = read_record(self.directory, "admission-intent.json")
+        require(record["operation_id"] == self.operation_id, "The maintenance record belongs to another operation.")
+        committed = read_record(self.directory, "admission-closed.json", optional=True)
+        require(committed is None or committed == record, "The original admission records differ.")
+        self.record = record
+        with self._transaction() as (db, _identity):
+            require(record["gates"], "The maintenance record has no admission triggers.")
+            if not _gates(db):
+                require(resource_policy.state_id(db) == record["state_id"], "The runtime's identity changed.")
+                return False
+            self._verify_closed(db)
+            self._retain_custody(db)
+        publish_record(self.directory / "admission-closed.json", record)
+        return True
 
     def _verify_closed(self, db):
         require(self.record is not None, "Use the original admission fence.")

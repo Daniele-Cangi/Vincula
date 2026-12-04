@@ -14,10 +14,10 @@ import sys
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import core_activation_recovery
 import core_maintenance
 import core_publication
 import core_release_selector
-import core_service
 import core_systemd
 import core_task_scheduler
 import core_upgrade
@@ -29,11 +29,6 @@ import transfer_storage as storage
 
 UNITS = {"user": "vincula-agent-worker.service", "system": "vincula-core-worker.service",
          "task": core_task_scheduler.WORKER_TASK}
-
-
-def _capability(pins):
-    return core_service.release_io_capability({"files": {"agent/" + name: {"sha256": digest}
-                                                         for name, digest in pins.items()}})
 
 
 def plan(source, pin, catalog, manager, *, probe=False, render_selector=False):
@@ -71,6 +66,7 @@ def activate(source, pin, catalog, directory, manager):
             core_release_selector.entrypoint(manager.root, baseline, candidate)
         directory = storage._directory(directory / ("activation-" + operation), private=True, create=True)
         fence = custody.enter_context(core_maintenance.AdmissionFence(manager.root, directory, operation))
+        fence.lock_operation()
         require(staged["rehearsal"]["worker_generation"] == manager.generation,
                 "The Core worker changed after the rehearsal.")
         protection = core_publication.probe_protection(manager.root, release_manifest(release, pin))
@@ -78,12 +74,14 @@ def activate(source, pin, catalog, directory, manager):
         require(not protection["blocked"],
                 "The worker was left running because its helper protection could not be preserved. See helper-protection.json.")
         require(manager.authorize(), "The caller can no longer start the selected Core worker.")
-        publish_record(directory / "activation-intent.json", {
-            "operation_id": operation, "unit": manager.unit, "scope": manager.scope,
+        intent = {
+            "version": 1, "operation_id": operation, "unit": manager.unit, "scope": manager.scope,
             "definition_sha256": manager.definition, "original_invocation": manager.original["invocation"],
-            "original_generation": manager.generation,
+            "original_generation": manager.generation, "original_argv": manager.original["argv"],
+            "installed_helpers": staged["installed_helpers"],
             "release_selector": {"previous": prior, "candidate": candidate} if baseline is not None else None,
-            "source_commit": staged["source_commit"], "artifact_sha256": pin})
+            "source_commit": staged["source_commit"], "artifact_sha256": pin}
+        publish_record(directory / "activation-intent.json", intent)
         fence.acquire(manager.generation)
         change = core_publication.HelperPublication(fence, release, staged)
         publish_record(directory / "worker-drain-requested.json", {"invocation": manager.original["invocation"]})
@@ -119,31 +117,31 @@ def activate(source, pin, catalog, directory, manager):
             expected = {name: change.manifest["files"]["agent/" + name]["sha256"] for name in jobs.HELPERS}
         require(core_upgrade._installed_helpers(manager.root) == expected, "The selected helper set changed before reopening.")
         manager.verify_selected(running)
-        publish_record(directory / "worker-selected.json", running)
-        capability = _capability(expected)
-        if restored and baseline is not None:
-            original = next(row for row in fence.record["attestations"]["copy_io_workers"]["rows"]
-                            if row[0] == manager.generation)
-            capability = core_service.validate_io_capability(original[-2])
-        ready = fence.release(running["generation"], expected_capability=capability)
-        result = {**ready, "activated": not restored, "status": "restored_previous" if restored else "activated",
-                  "source_commit": staged["source_commit"], "manager_invocation": running["invocation"]}
-        publish_record(directory / "activation-result.json", result)
-        return result
+        capability = (core_activation_recovery._original_capability(fence, intent) if restored
+                      else core_activation_recovery.capability(expected))
+        status = "restored_previous" if restored else "activated"
+        return core_activation_recovery.complete(fence, intent, running, status, capability)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scope", choices=tuple(UNITS), required=True)
-    parser.add_argument("--release-dir", type=Path, required=True)
-    parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--release-dir", type=Path)
+    parser.add_argument("--manifest-sha256")
     parser.add_argument("--catalog", type=Path)
-    parser.add_argument("--apply", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true")
+    mode.add_argument("--recover", metavar="ACTIVATION_UUID")
     parser.add_argument("--probe-protection", action="store_true")
     parser.add_argument("--render-selector", action="store_true")
     args = parser.parse_args(argv)
     if args.render_selector and (args.apply or args.scope == "task"):
         parser.error("--render-selector is a systemd planning option.")
+    if args.recover:
+        if args.release_dir or args.manifest_sha256 or args.catalog or args.probe_protection or args.render_selector:
+            parser.error("--recover uses the original activation records and takes only --scope and the UUID.")
+    elif not (args.release_dir and args.manifest_sha256):
+        parser.error("--release-dir and --manifest-sha256 are required to plan or apply a release.")
     errors = (OSError, ValueError, KeyError, TypeError, ImportError, sqlite3.Error, subprocess.SubprocessError)
     if jobs.WINDOWS:
         try:
@@ -155,24 +153,27 @@ def main(argv=None):
     try:
         if args.scope == "task":
             require(jobs.WINDOWS, "Task Scheduler activation requires Windows.")
-            manager = core_task_scheduler.TaskSchedulerWorker(jobs.ROOT)
+            manager = core_task_scheduler.TaskSchedulerWorker(jobs.ROOT, UNITS[args.scope])
         else:
             require(sys.platform.startswith("linux") and os.getuid() == os.geteuid() and os.getuid() != 0,
                     "Run as the existing Linux worker owner.")
             manager = core_systemd.SystemdWorker(jobs.ROOT, args.scope, UNITS[args.scope])
-        source = args.release_dir.resolve(strict=True)
-        catalog = args.catalog or nodes.registry_path(desktop=True)
         directory = jobs.ROOT.parent / "Vincula-Candidates/core-upgrades"
-        if args.apply:
-            result = activate(source, args.manifest_sha256, catalog, directory, manager)
+        if args.recover:
+            result = core_activation_recovery.recover(directory, args.recover, manager)
         else:
-            result = plan(source, args.manifest_sha256, catalog, manager, probe=args.probe_protection,
-                          render_selector=args.render_selector)
+            source = args.release_dir.resolve(strict=True)
+            catalog = args.catalog or nodes.registry_path(desktop=True)
+            if args.apply:
+                result = activate(source, args.manifest_sha256, catalog, directory, manager)
+            else:
+                result = plan(source, args.manifest_sha256, catalog, manager, probe=args.probe_protection,
+                              render_selector=args.render_selector)
     except errors as error:
         print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=True), file=sys.stderr)
         return 1
     print(json.dumps({"ok": True, **result}, ensure_ascii=True))
-    return 1 if result.get("status") == "restored_previous" else 0
+    return 1 if args.apply and result.get("status") == "restored_previous" else 0
 
 
 if __name__ == "__main__":
