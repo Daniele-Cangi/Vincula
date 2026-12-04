@@ -302,6 +302,14 @@ e Ubuntu con Python 3.10 e 3.14 è passata sul codice di `b46a8c8`.
 
 ### Verifica del desktop
 
+Dopo un’associazione riuscita, **Aggiungi al gruppo di schermi** apre il
+layout con il nuovo nodo già selezionato in una cella libera adiacente.
+Per un nodo già registrato, selezionalo in **Nodi** e usa **Configura
+gruppo con questo nodo**. Se il gruppo ha già un layout, conserva il PC
+principale, le posizioni degli altri schermi e l’impostazione degli
+appunti. Modifica la disposizione e premi **Salva layout** prima di
+usare **Avvia gruppo**.
+
 Dopo l’associazione, seleziona il computer nel catalogo e apri
 **Verifica nodo**. Il campo **Desktop** indica se il componente è da
 installare, se la verifica richiede un aggiornamento di Core o se il

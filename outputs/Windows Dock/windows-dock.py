@@ -177,6 +177,7 @@ class ProfessionalPairEditor(Gtk.Window):
         self.child = None
         self.origin = None
         self.active_node = None
+        self.layout_requested = False
         self.ticket = None
         self.phase = None
         self.cancelled = False
@@ -222,8 +223,11 @@ class ProfessionalPairEditor(Gtk.Window):
         actions = Gtk.Box(spacing=9)
         self.close_button = action_button("Chiudi", lambda *_: self.close())
         self.start_button = action_button("Crea ticket", self.start, True)
+        self.layout_button = action_button("Aggiungi al gruppo di schermi", self.open_layout, True)
+        self.layout_button.set_no_show_all(True)
         add(actions, self.close_button)
         add(actions, self.start_button)
+        add(actions, self.layout_button)
         add(body, actions)
         self.mode.connect("changed", lambda *_: self.controls())
         self.run_core("options")
@@ -258,10 +262,16 @@ class ProfessionalPairEditor(Gtk.Window):
         ready_input = (2 <= len(self.selected_peers("group")) <= 16 if mode == "group"
                        else self.networks.get_active_id() is not None)
         self.start_button.set_label("Salva delega" if mode == "delegate" else "Crea ticket")
+        self.start_button.set_visible(self.active_node is None)
         self.start_button.set_sensitive(ready and ready_input)
+        self.layout_button.set_visible(self.active_node is not None and self.child is None)
         waiting = self.child is not None and self.ticket is not None and self.phase != "verifying"
         self.close_button.set_label("Annulla" if waiting else "Chiudi")
         self.close_button.set_sensitive(self.child is None or (waiting and not self.cancelled))
+
+    def open_layout(self, *_args):
+        self.layout_requested = True
+        self.close()
 
     def end_input(self):
         if self.child is not None:
@@ -416,7 +426,6 @@ class ProfessionalPairEditor(Gtk.Window):
         elif reply["state"] == "active":
             self.active_node = str(UUID(reply["node"]))
             self.status.set_text(f"Nodo associato e disponibile agli agenti MCP.\n{self.active_node}")
-            self.owner.catalog_request({"action": "list"})
         elif reply["state"] == "activation_pending":
             self.status.set_text("Associazione salvata. MCP riproverà la verifica automaticamente.")
         elif reply["state"] == "configured":
@@ -429,7 +438,6 @@ class ProfessionalPairEditor(Gtk.Window):
             local = next((row for row in active if row["controller_id"] == self.origin), None)
             if local is not None:
                 self.active_node = str(UUID(local["node_id"]))
-                self.owner.catalog_request({"action": "list"})
         else:
             self.status.set_text("Attesa dell’associazione terminata.")
 
@@ -603,7 +611,17 @@ class NodeEditor(Gtk.Window):
 
     def pair_professional(self, *_args):
         editor = ProfessionalPairEditor(self)
-        editor.connect("destroy", lambda *_: self.close() if editor.active_node is not None else None)
+
+        def finish(*_args):
+            if editor.active_node is None:
+                return
+            self.close()
+            if editor.layout_requested:
+                self.owner.configure_desktop_group(node_id=editor.active_node)
+            else:
+                self.owner.catalog_request({"action": "list"})
+
+        editor.connect("destroy", finish)
         editor.show_all()
 
     def join_professional(self, *_args):
@@ -1042,7 +1060,7 @@ class InvitationEditor(Gtk.Window):
 
 
 class DesktopEditor(Gtk.Window):
-    def __init__(self, owner):
+    def __init__(self, owner, node_id=None):
         super().__init__(title="Configura gruppo di schermi")
         self.owner = owner
         registry = owner.nodes_snapshot["registry"]
@@ -1070,8 +1088,14 @@ class DesktopEditor(Gtk.Window):
                       "Ogni PC rappresenta il suo desktop logico. Il salvataggio non avvia la condivisione.", "muted")
         guide.set_line_wrap(True)
         add(body, guide)
-        profile = registry.get("desktop") or {"primary": registry["local"], "clipboard": True,
-                                             "members": [{"node_id": registry["local"], "x": 0, "y": 0}]}
+        profile = registry.get("desktop")
+        if profile is None:
+            local = registry["local"]
+            profile = {"primary": local, "clipboard": True, "members": [{"node_id": local, "x": 0, "y": 0}]}
+            target = next((node for node in registry["nodes"] if node["id"] == node_id), None)
+            if target is not None and node_id != local and target["family"] == "windows":
+                profile["primary"] = node_id
+                profile["members"].append({"node_id": node_id, "x": 1, "y": 0})
         positions = {member["node_id"]: member for member in profile["members"]}
         self.primary = Gtk.ComboBoxText()
         for node in registry["nodes"]:
@@ -1165,13 +1189,27 @@ class DesktopEditor(Gtk.Window):
         for button in self.buttons:
             actions.add(button)
         add(outer, actions)
-        for node_id, selected, x, y in self.members:
-            selected.connect("toggled", lambda widget, identity=node_id: self.select_member(identity))
+        for identity, selected, x, y in self.members:
+            selected.connect("toggled", lambda widget, node=identity: self.select_member(node))
             x.connect("changed", lambda *_: self.update_map())
             y.connect("changed", lambda *_: self.update_map())
         self.primary.connect("changed", self.change_primary)
         self.screen_choice.connect("changed", lambda *_: self.update_map())
         self.update_map()
+        if node_id is not None:
+            self.include_node(node_id)
+
+    def include_node(self, node_id):
+        if self.saving:
+            return
+        member = next((row for row in self.members if row[0] == node_id), None)
+        if member is None:
+            self.message.set_text("Salva o chiudi questo layout prima di aggiungere il nuovo nodo.")
+            return
+        if not member[1].get_active():
+            member[1].set_active(True)
+        if member[1].get_active():
+            self.screen_choice.set_active_id(node_id)
 
     def free_position(self, excluded):
         occupied = set()
@@ -1434,7 +1472,7 @@ class DockWindow(Gtk.ApplicationWindow):
         add(invitations, self.node_export)
         add(invitations, self.node_check)
         add(page, invitations)
-        self.node_desktop = action_button("Layout desktop e prerequisiti", lambda *_: self.edit_desktop())
+        self.node_desktop = action_button("Layout desktop e prerequisiti", self.edit_selected_desktop)
         add(page, self.node_desktop)
         guide = label("Per condividere mouse, tastiera e appunti usa «Avvia gruppo».", "muted")
         guide.set_line_wrap(True)
@@ -1462,6 +1500,7 @@ class DockWindow(Gtk.ApplicationWindow):
         self.node_list.set_sensitive(not self.nodes_busy)
         self.node_desktop.set_sensitive(available and registry is not None and self.group_session is None
                                         and not self.group_uncertain)
+        self.node_desktop.set_label("Configura gruppo con questo nodo" if selected else "Layout desktop e prerequisiti")
         self.node_import.set_sensitive(available and registry is not None)
         self.node_export.set_sensitive(available and registry is not None)
         self.node_check.set_sensitive(available and registry is not None and selected is not None)
@@ -1582,26 +1621,39 @@ class DockWindow(Gtk.ApplicationWindow):
         self.node_check_editor.show_all()
         self.node_check_editor.submit()
 
-    def edit_desktop(self):
+    def edit_selected_desktop(self, *_args):
+        selected = self.selected_node()
+        self.edit_desktop(selected["id"] if selected is not None else None)
+
+    def edit_desktop(self, node_id=None):
+        if self.close_pending:
+            return
         if self.group_session is not None or self.group_uncertain:
             self.set_group_message("Ferma il gruppo prima di modificarne la disposizione.", "stopping")
+            self.nodes_status.set_text("Ferma il gruppo prima di modificarne la disposizione.")
             return
         if self.nodes_busy or self.nodes_snapshot is None or self.nodes_snapshot["registry"] is None:
             return
+        if node_id is not None and not any(node["id"] == node_id for node in self.nodes_snapshot["registry"]["nodes"]):
+            self.nodes_status.set_text("Il nodo non è più nel catalogo.")
+            return
         if self.desktop_editor is not None:
             self.desktop_editor.present()
+            if node_id is not None:
+                self.desktop_editor.include_node(node_id)
             return
-        self.desktop_editor = DesktopEditor(self)
+        self.desktop_editor = DesktopEditor(self, node_id)
         self.desktop_editor.show_all()
 
-    def configure_desktop_group(self, *_args):
+    def configure_desktop_group(self, *_args, node_id=None):
         if self.group_session is not None or self.group_uncertain:
             self.set_group_message("Ferma il gruppo prima di modificarne la disposizione.", "stopping")
+            self.nodes_status.set_text("Ferma il gruppo prima di modificarne la disposizione.")
             return
         if self.nodes_busy:
             return
         if self.desktop_editor is not None:
-            self.desktop_editor.present()
+            self.edit_desktop(node_id)
             return
 
         def loaded(reply):
@@ -1611,7 +1663,7 @@ class DockWindow(Gtk.ApplicationWindow):
                 self.content.set_visible_child_name("nodes")
                 self.nodes_status.set_text("Registra questo PC nel catalogo prima di configurare il gruppo di schermi.")
             else:
-                self.edit_desktop()
+                self.edit_desktop(node_id)
 
         self.catalog_request({"action": "list"}, success=loaded)
 

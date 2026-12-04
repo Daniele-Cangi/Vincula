@@ -1443,7 +1443,10 @@ internal sealed class DockWindow : Form
         var desktopActions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         desktopActions.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         desktopActions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        nodeDesktop = ActionButton("Layout desktop e prerequisiti", EditDesktop, false);
+        nodeDesktop = ActionButton("Layout desktop e prerequisiti", () => {
+            var selected = SelectedNode();
+            EditDesktop(selected == null ? null : NodeCatalog.Text(selected, "id"));
+        }, false);
         nodeDesktop.Anchor = AnchorStyles.Left;
         desktopActions.Controls.Add(nodeDesktop, 0, 0);
         desktopActions.Controls.Add(new Label { Text = "Per condividere mouse, tastiera e appunti usa «Avvia gruppo».", Dock = DockStyle.Fill,
@@ -1475,7 +1478,10 @@ internal sealed class DockWindow : Form
         nodeRefresh.Enabled = !nodesBusy;
         nodeList.Enabled = !nodesBusy;
         if (nodeDesktop != null)
+        {
             nodeDesktop.Enabled = available && registry != null && managedSession == null && !managedUncertain;
+            nodeDesktop.Text = selected == null ? "Layout desktop e prerequisiti" : "Configura gruppo con questo nodo";
+        }
         if (nodeImport != null)
             nodeImport.Enabled = nodeExport.Enabled = available && registry != null;
         if (nodeCheck != null)
@@ -1648,37 +1654,54 @@ internal sealed class DockWindow : Form
         });
     }
 
-    private void EditDesktop()
+    private void EditDesktop(string nodeId = null)
     {
+        if (closePending)
+            return;
         if (managedSession != null || managedUncertain)
         {
             SetGroupStatus("Ferma il gruppo prima di modificarne la disposizione.", "stopping");
+            nodesStatus.Text = "Ferma il gruppo prima di modificarne la disposizione.";
             return;
         }
         if (nodesBusy || nodesSnapshot == null || nodesSnapshot["registry"] == null)
             return;
+        if (nodeId != null && !NodeCatalog.Items(NodeCatalog.Map(nodesSnapshot["registry"])["nodes"])
+            .Select(NodeCatalog.Map).Any(node => NodeCatalog.Text(node, "id") == nodeId))
+        {
+            nodesStatus.Text = "Il nodo non è più nel catalogo.";
+            return;
+        }
         if (desktopEditor != null)
         {
             desktopEditor.Activate();
+            if (nodeId != null)
+                desktopEditor.IncludeNode(nodeId);
             return;
         }
-        desktopEditor = new DesktopEditor(this);
+        desktopEditor = new DesktopEditor(this, nodeId);
         desktopEditor.FormClosed += delegate { desktopEditor = null; };
         desktopEditor.Show(this);
     }
 
     private void ConfigureDesktopGroup()
     {
+        ConfigureDesktopGroupFor(null);
+    }
+
+    private void ConfigureDesktopGroupFor(string nodeId)
+    {
         if (managedSession != null || managedUncertain)
         {
             SetGroupStatus("Ferma il gruppo prima di modificarne la disposizione.", "stopping");
+            nodesStatus.Text = "Ferma il gruppo prima di modificarne la disposizione.";
             return;
         }
         if (nodesBusy)
             return;
         if (desktopEditor != null)
         {
-            desktopEditor.Activate();
+            EditDesktop(nodeId);
             return;
         }
         StartCatalog(new Dictionary<string, object> { { "action", "list" } }, received: reply => {
@@ -1694,7 +1717,7 @@ internal sealed class DockWindow : Form
                     nodesStatus.Text = "Registra questo PC nel catalogo prima di configurare il gruppo di schermi.";
                 }
                 else
-                    EditDesktop();
+                    EditDesktop(nodeId);
             }));
         });
     }
@@ -2497,7 +2520,7 @@ internal sealed class DockWindow : Form
         private bool saving, adjusting;
         private string currentPrimary;
 
-        internal DesktopEditor(DockWindow parent)
+        internal DesktopEditor(DockWindow parent, string nodeId)
         {
             owner = parent;
             revision = parent.nodesSnapshot["revision"];
@@ -2644,7 +2667,24 @@ internal sealed class DockWindow : Form
             };
             FormClosed += delegate { tips.Dispose(); };
             UpdateMap();
+            if (nodeId != null)
+                IncludeNode(nodeId);
             FormClosing += delegate(object sender, FormClosingEventArgs args) { args.Cancel = saving; };
+        }
+
+        internal void IncludeNode(string nodeId)
+        {
+            if (saving)
+                return;
+            var member = members.FirstOrDefault(item => item.Id == nodeId);
+            if (member == null)
+            {
+                message.Text = "Salva o chiudi questo layout prima di aggiungere il nuovo nodo.";
+                return;
+            }
+            member.Selected.Checked = true;
+            if (member.Selected.Checked)
+                screenChoice.SelectedItem = screenChoice.Items.Cast<Choice>().First(item => item.Id == nodeId);
         }
 
         private void AddRow(Control control)
@@ -2939,6 +2979,7 @@ internal sealed class DockWindow : Form
         private readonly Label status = new Label { Dock = DockStyle.Fill };
         private readonly Button create;
         private readonly Button close;
+        private readonly Button addToLayout;
         private string origin;
         private Process child;
         private bool busy;
@@ -2947,7 +2988,8 @@ internal sealed class DockWindow : Form
         private bool closePending;
         private bool groupSupported;
 
-        internal bool Associated { get; private set; }
+        internal string AssociatedNode { get; private set; }
+        internal bool LayoutRequested { get; private set; }
 
         internal ProfessionalPairEditor(Form parent)
         {
@@ -2994,11 +3036,13 @@ internal sealed class DockWindow : Form
             status.Margin = new Padding(0, 12, 0, 6);
             status.ForeColor = Muted;
             layout.Controls.Add(status, 0, 5);
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
             create = ActionButton("Crea ticket", Start);
             close = ActionButton("Chiudi", Close, false);
+            addToLayout = ActionButton("Aggiungi al gruppo di schermi", () => { LayoutRequested = true; Close(); });
             actions.Controls.Add(close);
             actions.Controls.Add(create);
+            actions.Controls.Add(addToLayout);
             layout.Controls.Add(actions, 0, 6);
             networks.SelectedIndexChanged += delegate { SetControls(); };
             mode.SelectedIndexChanged += delegate { SetControls(); };
@@ -3016,7 +3060,7 @@ internal sealed class DockWindow : Form
 
         private void SetControls()
         {
-            bool ready = !busy && !Associated && origin != null;
+            bool ready = !busy && AssociatedNode == null && origin != null;
             bool group = mode.SelectedIndex == 1;
             bool delegateTickets = mode.SelectedIndex == 2;
             mode.Visible = groupSupported;
@@ -3029,8 +3073,10 @@ internal sealed class DockWindow : Form
             initiators.Visible = delegateTickets;
             peers.Enabled = ready;
             create.Text = delegateTickets ? "Salva delega" : "Crea ticket";
+            create.Visible = AssociatedNode == null;
             create.Enabled = ready && (group ? controllers.CheckedItems.Count >= 2 && controllers.CheckedItems.Count <= 16
                                              : networks.SelectedItem != null);
+            addToLayout.Visible = !busy && AssociatedNode != null;
             close.Text = busy && !verifying ? "Annulla" : "Chiudi";
             close.Enabled = !busy || (!verifying && !cancelRequested);
         }
@@ -3154,7 +3200,7 @@ internal sealed class DockWindow : Form
                             Guid node;
                             if (!Guid.TryParseExact(NodeCatalog.Text(reply, "node"), "D", out node))
                                 throw new IOException("Il Core non ha restituito l’identità del nodo attivato.");
-                            Associated = true;
+                            AssociatedNode = node.ToString();
                             status.Text = "Nodo associato e disponibile agli agenti MCP.\r\n" + node;
                             return true;
                         case "activation_pending":
@@ -3163,7 +3209,14 @@ internal sealed class DockWindow : Form
                         case "group-results":
                             var results = NodeCatalog.Items(reply["controllers"]).Select(NodeCatalog.Map).ToArray();
                             var active = results.Where(row => NodeCatalog.Text(row, "status") == "active").ToArray();
-                            Associated = active.Any(row => NodeCatalog.Text(row, "controller_id") == origin);
+                            var local = active.FirstOrDefault(row => NodeCatalog.Text(row, "controller_id") == origin);
+                            if (local != null)
+                            {
+                                Guid localNode;
+                                if (!Guid.TryParseExact(NodeCatalog.Text(local, "node_id"), "D", out localNode))
+                                    throw new IOException("Il Core non ha restituito l’identità del nodo attivato.");
+                                AssociatedNode = localNode.ToString();
+                            }
                             status.Text = "Nodo disponibile via MCP su " + active.Length + " di " + results.Length + " controller.";
                             return true;
                         case "cancelled":
@@ -3219,7 +3272,7 @@ internal sealed class DockWindow : Form
             }
             catch (Exception error)
             {
-                Associated = false;
+                AssociatedNode = null;
                 status.Text = error.Message;
                 status.ForeColor = Danger;
             }
@@ -3327,14 +3380,21 @@ internal sealed class DockWindow : Form
 
         private void PairProfessional()
         {
+            string nodeId;
+            bool showLayout;
             using (var dialog = new ProfessionalPairEditor(this))
             {
                 dialog.ShowDialog(this);
-                if (!dialog.Associated)
+                nodeId = dialog.AssociatedNode;
+                if (nodeId == null)
                     return;
+                showLayout = dialog.LayoutRequested;
             }
             Close();
-            owner.StartCatalog(new Dictionary<string, object> { { "action", "list" } });
+            if (showLayout)
+                owner.ConfigureDesktopGroupFor(nodeId);
+            else
+                owner.StartCatalog(new Dictionary<string, object> { { "action", "list" } });
         }
 
         private async void AcceptProfessional()
