@@ -64,7 +64,7 @@ Discovery e Mobile. [Collaudo sui tre PC](collaudo-core27-mcp40-20261202.md),
 | --- | --- |
 | 1. Associazione Professional | Gli installer Linux e [Windows](professional-discovery.md#predisposizione-openssh-su-windows) collegano il file di chiavi gestito preservando le configurazioni esistenti compatibili. Un ticket collega D9 allo scambio autenticato di chiave e invito Core. Un ricevente già installato conserva UUID, registro, database e worker. Nel collaudo Linux una sessione MCP già aperta vede il quarto nodo ed esegue un lavoro Full. **Aggiungi nodo** [genera e importa il ticket su Windows e Ubuntu](professional-discovery.md#aggiungi-un-nodo-da-desktop). La [revoca Professional](professional-discovery.md#revoca-dallorigine-core) blocca le nuove richieste, ritira la chiave dal ricevente e ritenta la consegna dal server MCP. Restano il rollout, l’attivazione dei listener già avviati e il recupero dopo riavvio o cambio IP. |
 | 2. Operatività senza login | Completare il servizio di sistema Ubuntu, il worker e l’identità di servizio Windows. Qualificare ricezione e partenze delle connessioni dopo boot e sblocco del disco, senza login grafico. Kali è già stato collaudato come destinatario. |
-| 3. Terminali nativi | Il PTY è attivo su Ubuntu. Kali ha ripreso via SSH una sessione aperta su Ubuntu. ConPTY supera i test nativi Windows su Python 3.10 e 3.14. Entrambi usano gli stessi strumenti MCP, la policy Ask o Full, lo stesso UUID alla riconnessione e lo stop con pulizia dei discendenti. Restano l’attivazione del worker aggiornato su Kali e il collaudo di ConPTY sul Lenovo. [API e collaudo](native-process-mcp.md#native-terminals). |
+| 3. Terminali nativi | Il PTY è attivo su Ubuntu. Kali ha ripreso via SSH una sessione aperta su Ubuntu. I runtime isolati sui tre PC hanno verificato PTY o ConPTY, Ask e Full, ripresa con lo stesso UUID e stop. Restano l’attivazione dei worker aggiornati su Kali e Lenovo e la prova incrociata con i client installati. [API e collaudo](native-process-mcp.md#native-terminals). |
 | 4. Trasferimenti e aggiornamenti | Portare blocchi binari e staging sul canale Core, qualificare la copia autonoma end to end e chiudere per piattaforma aggiornamento, ripresa e rollback. |
 | 5. Calcolo distribuito | Usare località dei dati e costo di trasferimento nella scelta dei nodi. Misurare il vantaggio rispetto alla CPU locale in parallelo su carichi rappresentativi. |
 | 6. Desktop e rilascio | Verificare la stabilità prolungata del gruppo Windows–Ubuntu–Kali e i consensi Wayland. Collaudare su un quarto PC reale appena disponibile e completare la distribuzione firmata prevista dal pacchetto Mobile. |
@@ -132,6 +132,48 @@ spostamento di un ricevente isolato. Il ricevente installato ora usa il
 launcher Discovery dell’utente dopo l’associazione. Restano la verifica
 su reti fisiche e la qualifica dell’avvio senza login.
 [Collaudo del cambio di indirizzo](professional-discovery.md#ripristino-della-connessione-dopo-un-cambio-di-indirizzo)
+
+### Qualifica fisica del candidato `a151a70`
+
+Il commit `71f0605` tiene il campionamento delle risorse fuori dal ciclo
+del worker. La prova blocca deliberatamente il campionamento e verifica
+che un lavoro termini e che il segnale di disponibilità avanzi. Sul
+predecessore il lavoro della prova non terminava prima del rilascio del
+campionamento. Le richieste di risorse continuano a usare misure valide.
+La [CI mirata ConPTY](https://github.com/Daniele-Cangi/Vincula/actions/runs/47361487615)
+ha superato i test con Python 3.10 e 3.14.
+
+Lo stesso rilascio `71f0605` ha superato i test fisici in profili isolati.
+Su Ubuntu e Kali il runtime è stato estratto dal pacchetto Debian. Sul
+Lenovo è stato estratto dal pacchetto Core. Ogni prova ha verificato
+tutti gli 88 file del manifest, i 45 strumenti MCP, il terminale
+della piattaforma e la continuità del worker a campionamento sospeso.
+
+Con `a151a70` tutti e tre i precontrolli hanno riletto i database
+operativi e provato la migrazione su copie private. Ogni copia ha
+superato il controllo SQLite e conservato l’identità, i dati e la
+policy del worker.
+
+| Nodo | Terminale nella prova isolata | Tabelle esistenti conservate | Precontrollo del gestore |
+| --- | --- | ---: | --- |
+| Ubuntu, Python 3.14.4 | PTY | 57 | Avvio autorizzato per l’unità utente. Schema terminale già presente. |
+| Lenovo, Python 3.14.7 | ConPTY | 55 | Avvio autorizzato per il task. Protezione identica nei sei helper da sostituire. |
+| Kali, Python 3.14.10 | PTY | 55 | Unità di sistema. Restano il selettore del rilascio e l’autorizzazione per avviarla. |
+
+Su Windows la creazione del file perdeva il flag NTFS di auto-ereditarietà
+anche a parità di proprietario, gruppo, voci DACL ed etichetta. Lo staging
+ora riapplica la DACL tramite l’handle originale e richiede ancora la
+corrispondenza esatta del descrittore. La prova nativa e il controllo sui
+sei file del worker Lenovo sono passati. [Ereditarietà degli ACL di Windows](https://learn.microsoft.com/en-us/windows/win32/secauthz/automatic-propagation-of-inheritable-aces)
+
+Su Windows e Kali la migrazione aggiunge due tabelle e un indice per le
+sessioni terminale. Le prove hanno usato copie e runtime isolati. Al
+termine le tre installazioni operative rispondevano con la generazione
+osservata all’inizio.
+
+- SHA-256 del manifest Core `a151a70` `431496dcfd57bf487c9b507a9df084f4d189d4da820b0c293c978614450cbdc0`
+- SHA-256 del pacchetto Debian `0.1.0~qaa151a70` `554674681d3370afbea578e7fae2a8e6318166744b29d39ee7c91b859ecc50b1`
+- [Procedura di prova e attivazione](local-core-setup.md#collaudo-del-passaggio-fra-worker)
 
 ## Stato al 29 novembre 2026
 
