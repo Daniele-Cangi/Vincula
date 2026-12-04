@@ -91,6 +91,10 @@ print(session.value, flush=True)
 
 
 def check(scheduler, folder, home, fail, *, interruption=None, background=False):
+    if background:
+        # Receiver attestation verifies the worker's parent as well. Python 3.14
+        # can give TemporaryDirectory a logon-SID ACE, unlike an installed profile.
+        home = storage._directory(home / "profile", private=True, create=True)
     root, source, pin, catalog, state = prepare(home, fail)
     database = root / "jobs.sqlite3"
     baseline = (root / "jobs.py").read_bytes()
