@@ -344,6 +344,11 @@ quattro display integra quella del layout GTK. Il collaudo con un
 quarto PC fisico, il principale Windows e il consenso Wayland
 richiede le rispettive sessioni grafiche.
 
+Il motore con manifest `da6596758585aa286b67d9ce63a8b55e540341886bb1478b7892135f201a5dcc`
+ha mantenuto i tre client pronti per 660,24 secondi. Poi ha superato
+un nuovo scambio di input e appunti e tutti e tre i client hanno
+confermato l’arresto.
+
 Dopo l’associazione, seleziona il computer nel catalogo e apri
 **Verifica nodo**. Il campo **Desktop** indica se il componente è da
 installare, se la verifica richiede un aggiornamento di Core o se il

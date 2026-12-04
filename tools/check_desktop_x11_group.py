@@ -245,7 +245,7 @@ def main():
             if label == "primary":
                 # Use the same native transport/profile generator with a lab X11
                 # primary. This engine requires Windows for managed primary mode.
-                proc = subprocess.Popen(prepared.argv, env=runtime_environment(envs[label]),
+                proc = subprocess.Popen([*prepared.argv, "--new-instance"], env=runtime_environment(envs[label]),
                                         stdout=log, stderr=log, cwd=profile)
                 stack.callback(terminate, proc)
                 def bound():
