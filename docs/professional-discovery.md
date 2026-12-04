@@ -235,7 +235,14 @@ separata, **Annulla** ha chiuso le due sessioni Discovery ancora in
 attesa e rimosso il ticket privato. Il ricevente ha conservato il worker
 e le proprie autorizzazioni e i cataloghi sono rimasti a tre nodi.
 Le prove hanno usato un display GTK isolato, Discovery 0.13.0 e OpenSSH
-su loopback. Il collaudo sui PC fisici resta da completare.
+su loopback.
+
+Il sorgente WinForms di `b46a8c8` ha compilato sul Lenovo in una
+sessione OpenSSH di sistema. Il compilatore ha prodotto `Linux Dock.exe`
+da 165 376 byte in una directory temporanea, poi rimossa. Il pacchetto
+Debian Core dello stesso commit contiene il lanciatore con i comandi
+di delega e raccolta. Il collaudo operativo sui PC fisici resta da
+completare.
 
 ### Verifica del desktop
 
