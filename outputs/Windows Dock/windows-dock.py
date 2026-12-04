@@ -28,6 +28,7 @@ from remote_desktop import share_input, show_windows
 
 
 NODE_CHECK_LABEL = "Verifica nodo"
+GROUP_LAYOUT_BUSY = "Ferma il gruppo prima di modificarne la disposizione."
 
 
 STYLE = b"""
@@ -638,27 +639,27 @@ class NodeEditor(Gtk.Window):
         details.set_line_wrap(True)
         details.show()
         chooser.set_extra_widget(details)
-        selected = ticket = None
+        previews = {}
 
         def preview(*_args):
-            nonlocal selected, ticket
             selected = chooser.get_filename()
-            ticket = None
+            previews.clear()
             message = "Seleziona il ticket consegnato dal controller."
             if selected:
                 try:
                     ticket, controllers = node_catalog.professional_ticket(selected)
+                    previews[selected] = ticket
                     message = ("\n".join(controllers) + "\n\n"
                                "Con accesso Full, i controller elencati possono eseguire programmi "
                                "con i permessi di questo account.")
                 except node_catalog.CatalogError as error:
                     message = str(error)
             details.set_text(message)
-            chooser.set_response_sensitive(Gtk.ResponseType.ACCEPT, ticket is not None)
+            chooser.set_response_sensitive(Gtk.ResponseType.ACCEPT, bool(previews))
 
         chooser.connect("selection-changed", preview)
         response = chooser.run()
-        approved = ticket if response == Gtk.ResponseType.ACCEPT and selected == chooser.get_filename() else None
+        approved = previews.get(chooser.get_filename()) if response == Gtk.ResponseType.ACCEPT else None
         chooser.destroy()
         if approved is None:
             return
@@ -1629,8 +1630,8 @@ class DockWindow(Gtk.ApplicationWindow):
         if self.close_pending:
             return
         if self.group_session is not None or self.group_uncertain:
-            self.set_group_message("Ferma il gruppo prima di modificarne la disposizione.", "stopping")
-            self.nodes_status.set_text("Ferma il gruppo prima di modificarne la disposizione.")
+            self.set_group_message(GROUP_LAYOUT_BUSY, "stopping")
+            self.nodes_status.set_text(GROUP_LAYOUT_BUSY)
             return
         if self.nodes_busy or self.nodes_snapshot is None or self.nodes_snapshot["registry"] is None:
             return
@@ -1647,8 +1648,8 @@ class DockWindow(Gtk.ApplicationWindow):
 
     def configure_desktop_group(self, *_args, node_id=None):
         if self.group_session is not None or self.group_uncertain:
-            self.set_group_message("Ferma il gruppo prima di modificarne la disposizione.", "stopping")
-            self.nodes_status.set_text("Ferma il gruppo prima di modificarne la disposizione.")
+            self.set_group_message(GROUP_LAYOUT_BUSY, "stopping")
+            self.nodes_status.set_text(GROUP_LAYOUT_BUSY)
             return
         if self.nodes_busy:
             return
