@@ -125,6 +125,13 @@ In Full, lo stop ha terminato anche il processo figlio. I test sono stati
 eseguiti su runner Windows temporanei. Sul Lenovo resta da attivare e
 qualificare il worker aggiornato.
 
+Per le rotte Professional già associate, Core recupera l’indirizzo
+dopo la verifica SSH dello stesso nodo e dello stesso database. Una
+sessione MCP già aperta ha recuperato il lavoro originale dopo lo
+spostamento di un ricevente isolato. Restano l’avvio persistente della
+presenza Discovery dall’installazione e la verifica su reti fisiche.
+[Collaudo del cambio di indirizzo](professional-discovery.md#ripristino-della-connessione-dopo-un-cambio-di-indirizzo)
+
 ## Stato al 29 novembre 2026
 
 Le sezioni cronologiche successive conservano gli esiti delle singole revisioni;

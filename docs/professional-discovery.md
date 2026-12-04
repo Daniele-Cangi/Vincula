@@ -97,6 +97,29 @@ Un collegamento SSH fallito da solo lascia l’esito da confermare.
 Le rotte manuali e le chiavi create prima del vincolo al singolo controller
 mantengono il proprio flusso di revoca locale.
 
+### Ripristino della connessione dopo un cambio di indirizzo
+
+Per un nodo Professional già associato, il server MCP controlla la
+presenza Discovery durante la riconciliazione periodica. Se l’indirizzo
+osservato è diverso e la rotta SSH corrente è ancora raggiungibile, Core
+continua a usare la rotta corrente. In caso di errore di trasporto, prova
+il nuovo indirizzo con l’account, la porta, l’identità e il pin SSH già
+configurati. La prova chiede soltanto le informazioni del nodo e verifica
+gli UUID del nodo e del suo database Core.
+
+Il nodo deve continuare a pubblicare la propria presenza. L’associazione
+Core crea il profilo Discovery; l’avvio persistente del suo servizio
+resta da integrare nel percorso di installazione Professional.
+
+Prima di salvare il solo host, Core ricontrolla l’associazione Discovery,
+la scadenza dell’osservazione, la voce nel catalogo e il pin locale. Un
+indirizzo dietro NAT può fallire la prova. Un nodo revocato, una chiave
+host diversa o uno stato Core sostituito lasciano la rotta precedente
+invariata. Le sessioni MCP dello stesso catalogo usano la rotta aggiornata
+alla chiamata successiva e possono rileggere i lavori tramite gli UUID
+originali. Il recupero della rotta non ripete le operazioni che avevano
+perso la risposta. [Contratto Discovery Professional](https://github.com/NOEMETRA/Vincula-Discovery/blob/077db32c900fe751f9d9858b726808a6c3f8bc0c/docs/professional-core-contract-v1.md)
+
 ### Predisposizione OpenSSH su Windows
 
 Da una PowerShell amministrativa, usa il pacchetto Core verificato in una
@@ -132,6 +155,18 @@ manifesto sintetico, un catalogo sentinella e file di stato
 temporanei. Il test copre l'autorizzazione del runtime. L'installazione
 del servizio, la scansione del QR con Mobile e la prova su rete fisica
 appartengono alle fasi di collaudo successive.
+
+Con Discovery 0.13.0 e OpenSSH su loopback, il rilascio `dbf533c`
+ha recuperato il nodo da `127.0.0.1` a `127.0.0.2` in 19,23 secondi
+dall’avvio del listener con la chiave host originale. Prima, sul nuovo
+indirizzo, il listener con una chiave diversa è stato respinto. Durante
+la prova il ricevente ha continuato a pubblicare la presenza attraverso
+il comando Discovery `register`. La stessa sessione MCP ha riletto
+il lavoro originale con codice 7 e avviato un altro lavoro Full.
+La sola modifica al catalogo era l’host SSH. UUID di stato, generazione
+del worker, pin e file delle autorizzazioni erano gli stessi.
+Le prove automatiche mirate si eseguono con
+`python -m unittest discover -s agent -p 'test_professional_revocation.py'`.
 
 Su Windows, `python -m unittest discover -s agent -p test_windows_receiver.py`
 verifica il comando forzato e il trasporto binario attraverso il prompt
