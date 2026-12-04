@@ -5,13 +5,14 @@
 """GTK desktop console for the Windows Dock Ethernet link."""
 
 from datetime import datetime
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
 from threading import Event, Lock, Thread
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import gi
 
@@ -164,6 +165,182 @@ def uptime(seconds):
     return (f"{days} g " if days else "") + f"{hours} h {minutes} min"
 
 
+class ProfessionalPairEditor(Gtk.Window):
+    def __init__(self, parent):
+        super().__init__(title="Associa un nodo Professional", transient_for=parent,
+                         modal=True, destroy_with_parent=True)
+        self.owner = parent.owner
+        self.get_style_context().add_class("dock")
+        self.set_default_size(490, 230)
+        self.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+        self.alive = True
+        self.child = None
+        self.origin = None
+        self.active_node = None
+        self.ticket = None
+        self.phase = None
+        self.cancelled = False
+        self.connect("delete-event", self.closing)
+        self.connect("destroy", self.destroyed)
+        body = vertical(12)
+        body.set_border_width(18)
+        self.add(body)
+        add(body, label("Rete del nuovo computer"))
+        self.networks = Gtk.ComboBoxText()
+        self.networks.connect("changed", lambda *_: self.controls())
+        add(body, self.networks)
+        self.status = label("Caricamento delle reti disponibili…", "muted")
+        self.status.set_line_wrap(True)
+        self.status.set_selectable(True)
+        add(body, self.status, True)
+        actions = Gtk.Box(spacing=9)
+        self.close_button = action_button("Chiudi", lambda *_: self.close())
+        self.start_button = action_button("Crea ticket", self.start, True)
+        add(actions, self.close_button)
+        add(actions, self.start_button)
+        add(body, actions)
+        self.run_core("options")
+
+    def controls(self):
+        ready = self.child is None and self.active_node is None
+        self.networks.set_sensitive(ready)
+        self.start_button.set_sensitive(ready and self.networks.get_active_id() is not None)
+        waiting = self.child is not None and self.ticket is not None and self.phase != "verifying"
+        self.close_button.set_label("Annulla" if waiting else "Chiudi")
+        self.close_button.set_sensitive(self.child is None or (waiting and not self.cancelled))
+
+    def end_input(self):
+        if self.child is not None:
+            try:
+                self.child.get_stdin_pipe().close(None)
+            except GLib.Error:
+                pass  # The child has already closed its end.
+
+    def closing(self, *_):
+        if self.child is None:
+            return False
+        if self.ticket is not None and self.phase != "verifying" and not self.cancelled:
+            self.cancelled = True
+            self.status.set_text("Annullamento dell’attesa in corso…")
+            self.end_input()
+            self.controls()
+        return True
+
+    def destroyed(self, *_):
+        self.alive = False
+        self.end_input()
+
+    def start(self, *_):
+        address = self.networks.get_active_id()
+        if self.child is not None or not address:
+            return
+        chooser = Gtk.FileChooserDialog(title="Salva il ticket di associazione", transient_for=self,
+                                        modal=True, action=Gtk.FileChooserAction.SAVE)
+        chooser.add_button("Annulla", Gtk.ResponseType.CANCEL)
+        chooser.add_button("Crea ticket", Gtk.ResponseType.ACCEPT)
+        chooser.set_current_name("vincula-ticket.json")
+        path = chooser.get_filename() if chooser.run() == Gtk.ResponseType.ACCEPT else None
+        chooser.destroy()
+        if not path:
+            return
+        if os.path.lexists(path):
+            self.status.set_text("Il file esiste già. Scegli un nome nuovo per il ticket.")
+            return
+        self.status.set_text("Preparazione del ticket…")
+        self.ticket = path
+        self.run_core("pair", "--origin", self.origin, "--bind", address, "--ticket-output", path)
+
+    def run_core(self, *arguments):
+        self.phase = arguments[0]
+        self.cancelled = False
+        self.reply = None
+        self.error = None
+        try:
+            flags = Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
+            self.child = Gio.Subprocess.new([str(node_catalog.CORE_LAUNCHER), "professional", *arguments], flags)
+        except GLib.Error:
+            self.status.set_text("Impossibile avviare Vincula Core. Verifica l’installazione locale.")
+        else:
+            output = Gio.DataInputStream.new(self.child.get_stdout_pipe())
+            output.read_line_async(GLib.PRIORITY_DEFAULT, None, self.read_reply)
+        self.controls()
+
+    def read_reply(self, output, result):
+        if not self.alive:
+            return
+        try:
+            line, _ = output.read_line_finish_utf8(result)
+        except GLib.Error:
+            self.error = "Impossibile leggere l’esito dell’associazione."
+            self.end_input()
+            self.child.wait_check_async(None, self.finished)
+            return
+        if line is None:
+            self.child.wait_check_async(None, self.finished)
+            return
+        if self.error is None:
+            try:
+                self.update_pairing(json.loads(line))
+            except (ValueError, KeyError, TypeError, RecursionError):
+                self.error = "Risposta di associazione non valida. Verifica il pacchetto Core."
+                self.end_input()
+        output.read_line_async(GLib.PRIORITY_DEFAULT, None, self.read_reply)
+
+    def update_pairing(self, reply):
+        state = reply["state"]
+        if self.reply is not None:
+            raise ValueError("Multiple terminal responses")
+        if state == "failed":
+            message = reply.get("message")
+            self.error = message if isinstance(message, str) and message else "Associazione non completata."
+            self.end_input()
+        elif state == "ticket" and self.phase == "pair":
+            self.phase = state
+            if not self.cancelled:
+                self.status.set_text(f"Consegna il ticket temporaneo al proprietario e lascia aperta questa finestra.\n{self.ticket}")
+        elif state == "verifying" and self.phase == "ticket":
+            self.phase = state
+            self.status.set_text("Associazione ricevuta. Verifica del nodo via SSH…")
+        elif (state == "options" and self.phase == "options"
+              or state == "active" and self.phase == "verifying"
+              or state == "cancelled" and self.phase in ("pair", "ticket")):
+            self.reply = reply
+        else:
+            raise ValueError("Unexpected association state")
+        self.controls()
+
+    def finished(self, child, result):
+        if not self.alive:
+            return
+        self.end_input()
+        self.child = None
+        try:
+            child.wait_check_finish(result)
+            if self.error is not None or self.reply is None:
+                raise ValueError("Missing association result")
+            self.show_result(self.reply)
+        except (GLib.Error, ValueError, KeyError, TypeError, AttributeError):
+            self.status.set_text(self.error or "Il Core si è chiuso senza confermare l’associazione. Verifica l’installazione.")
+        self.controls()
+
+    def show_result(self, reply):
+        if reply["state"] == "options":
+            origin = str(UUID(reply["origin"]))
+            networks = [(str(IPv4Address(item["address"])), item["name"]) for item in reply["networks"]]
+            for address, name in networks:
+                self.networks.append(address, f"{name} · {address}")
+            self.origin = origin
+            if len(networks) == 1:
+                self.networks.set_active(0)
+            self.status.set_text("Scegli la rete raggiungibile dal nuovo computer.")
+        elif reply["state"] == "active":
+            self.active_node = str(UUID(reply["node"]))
+            self.status.set_text(f"Nodo associato e disponibile agli agenti MCP.\n{self.active_node}")
+            self.owner.catalog_request({"action": "list"})
+        else:
+            self.status.set_text("Attesa dell’associazione terminata.")
+
+
 class NodeEditor(Gtk.Window):
     def __init__(self, owner, node=None):
         super().__init__(title="Modifica nodo" if node else "Aggiungi nodo")
@@ -184,14 +361,16 @@ class NodeEditor(Gtk.Window):
         body = vertical(12)
         body.set_border_width(18)
         self.add(body)
+        self.pair_button = None
         self.join_button = None
         if node is None and node_catalog.CORE_LAUNCHER.is_file():
-            description = label("Con un ticket Professional, il controller associato può eseguire "
-                                "programmi con i permessi di questo account.", "muted")
-            description.set_line_wrap(True)
-            add(body, description)
+            pairing = Gtk.Box(spacing=9)
+            if registry is not None:
+                self.pair_button = action_button("Associa un nodo Professional", self.pair_professional, True)
+                add(pairing, self.pair_button)
             self.join_button = action_button("Associa questo PC", self.join_professional)
-            add(body, self.join_button)
+            add(pairing, self.join_button)
+            add(body, pairing)
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.form = Gtk.Grid(column_spacing=14, row_spacing=9)
@@ -311,10 +490,7 @@ class NodeEditor(Gtk.Window):
             self.status.set_text("La porta SSH deve essere un numero intero.")
             return
         self.saving = True
-        self.form.set_sensitive(False)
-        self.save_button.set_sensitive(False)
-        if self.join_button:
-            self.join_button.set_sensitive(False)
+        self.input_controls(False)
         self.status.set_text("Salvataggio del catalogo…")
         self.owner.catalog_request(payload, self.saved, self.show_result)
 
@@ -324,11 +500,18 @@ class NodeEditor(Gtk.Window):
 
     def show_result(self, message):
         self.saving = False
-        self.form.set_sensitive(True)
-        self.save_button.set_sensitive(True)
-        if self.join_button:
-            self.join_button.set_sensitive(True)
+        self.input_controls(True)
         self.status.set_text(message)
+
+    def input_controls(self, available):
+        for control in (self.form, self.save_button, self.pair_button, self.join_button):
+            if control is not None:
+                control.set_sensitive(available)
+
+    def pair_professional(self, *_args):
+        editor = ProfessionalPairEditor(self)
+        editor.connect("destroy", lambda *_: self.close() if editor.active_node is not None else None)
+        editor.show_all()
 
     def join_professional(self, *_args):
         chooser = Gtk.FileChooserDialog(title="Seleziona il ticket del controller", transient_for=self,
@@ -354,7 +537,8 @@ class NodeEditor(Gtk.Window):
             if selected:
                 try:
                     ticket, controller, address = node_catalog.professional_ticket(selected)
-                    message = f"Controller {address}\nUUID {controller}\nAccesso Full per questo controller."
+                    message = (f"Controller {address}\nUUID {controller}\n"
+                               "Con accesso Full, il controller può eseguire programmi con i permessi di questo account.")
                 except node_catalog.CatalogError as error:
                     message = str(error)
             details.set_text(message)
@@ -367,9 +551,7 @@ class NodeEditor(Gtk.Window):
         if approved is None:
             return
         self.saving = True
-        self.form.set_sensitive(False)
-        self.save_button.set_sensitive(False)
-        self.join_button.set_sensitive(False)
+        self.input_controls(False)
         self.status.set_text("Associazione Professional in corso…")
 
         def finish(message):

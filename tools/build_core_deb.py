@@ -65,7 +65,26 @@ def _verified_source():
     return SOURCE
 
 
+def _professional(arguments):
+    parser = argparse.ArgumentParser(prog='vincula-core professional')
+    if os.geteuid() == 0:
+        parser.error('Run Professional association as the selected owner, without sudo.')
+    if not arguments or arguments[0] not in ('options', 'pair'):
+        parser.error('Select options or pair.')
+    try:
+        source = _verified_source()
+    except (OSError, ValueError):
+        print(json.dumps({'state': 'failed', 'message': 'Verifica l’installazione locale del pacchetto Core.'}))
+        return 1
+    sys.path.insert(0, str(source / 'agent'))
+    import professional_desktop
+    return professional_desktop.main(arguments)
+
+
 def main(argv=None):
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments[:1] == ['professional']:
+        return _professional(arguments[1:])
     parser = argparse.ArgumentParser(description='Prepare a Linux Core receiver or optional owner-local MCP controller.')
     parser.add_argument('action', choices=('prepare', 'install', 'join', 'prepare-sdk', 'mcp-serve'))
     parser.add_argument('--catalog', type=Path)

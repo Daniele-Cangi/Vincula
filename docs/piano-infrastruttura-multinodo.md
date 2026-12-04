@@ -4,7 +4,7 @@ L’evoluzione di Vincula usa su ciascun host lo stesso catalogo locale per agen
 
 Il piano parte da `main` dopo la PR #8, commit `b470517`. I collaudi su ASUS Ubuntu, Lenovo Windows e Kali X260 hanno verificato inventario, lavori, trasferimenti e perdita della rete di Kali. La verifica del crash del worker richiede una prova distinta. Le valutazioni del testo allegato vengono confrontate con riproduzioni e misure prima di scegliere la soluzione.
 
-## Priorità prodotto: ambiente operativo multinodo a zero attrito
+## Obiettivo Professional
 
 L'aggiornamento del mandato del 29 novembre mette al primo posto professionisti,
 piccoli team e software house. Il percorso di Vincula Professional è **Installa
@@ -31,10 +31,12 @@ le API generiche per eseguire programmi nativi già disponibili sul nodo.
 Una skill dedicata guiderà il comportamento degli agenti. Il provisioning riusa
 registro, SSH, identità gestite, worker e gestori di servizi OS.
 
-Il [bridge Discovery](discovery-core-bridge.md) e l’[ingresso Core su SSH](core-json-ingress.md)
-sono basi distinte. L’integrazione Professional deve legare l’identità associata
-all’endpoint SSH e alle chiavi pubbliche verificate. Dopo «Associa con accesso
-Full», Vincula deve gestire internamente il grant di provisioning, configurare
+Il [contratto Professional v1 di Discovery](https://github.com/NOEMETRA/Vincula-Discovery/blob/077db32c900fe751f9d9858b726808a6c3f8bc0c/docs/professional-core-contract-v1.md)
+pubblica l’identità associata e la presenza. L’endpoint di presenza ha
+`usable_for_execution: false`. Il [bridge Discovery](discovery-core-bridge.md)
+e l’[ingresso Core su SSH](core-json-ingress.md) legano l’identità associata
+alla rotta SSH verificata e all’identità persistente del worker. Dopo
+«Associa con accesso Full», Vincula deve gestire internamente il grant di provisioning, configurare
 SSH, attivare il worker e verificarne l’identità, il profilo e la disponibilità.
 Gli agenti già configurati vedono il nodo come utilizzabile dopo queste
 verifiche. Se una fase fallisce, l’operatore vede quale fase riprovare e
@@ -42,13 +44,15 @@ l’operazione riprende dalla stessa associazione finché il consenso è valido.
 
 ## Lavoro ancora aperto
 
-L’obiettivo operativo è partire da un computer appena installato. Una sola
-associazione con accesso Full deve renderlo utilizzabile da un agente MCP
-già configurato. La qualifica parte dal quarto nodo virtuale, comprende
-recupero dopo un’interruzione e cambio di indirizzo, e si ripete su un nuovo
-PC quando disponibile. Le priorità successive sono operatività senza login,
-terminali nativi, affidabilità dei trasferimenti e aggiornamenti, calcolo
-distribuito e stabilità del desktop.
+Il criterio di accettazione parte da un quarto computer appena installato.
+Il proprietario conferma una volta l’identità e l’accesso Full. Da una
+sessione MCP già aperta, un agente trova il nodo e completa un lavoro nativo
+con log e codice di uscita. Il collaudo ripete la prova dopo una
+disconnessione, un cambio d’indirizzo e un avvio senza login grafico.
+La qualifica inizia con un nodo isolato e si ripete su un nuovo PC quando
+disponibile. Discovery e Mobile sono consultati in sola lettura. I collaudi
+sui servizi attivi rispettano i lavori in corso e gli eventuali riavvii
+si concordano con l’operatore.
 
 L’ultima base collaudata su Ubuntu, Windows e Kali espone 40 strumenti MCP.
 Le nove combinazioni origine–destinazione hanno eseguito programmi nativi.
@@ -58,7 +62,7 @@ Discovery e Mobile. [Collaudo sui tre PC](collaudo-core27-mcp40-20261202.md),
 
 | Priorità | Lavoro e criterio di completamento |
 | --- | --- |
-| 1. Associazione Professional | Gli installer Linux e [Windows](professional-discovery.md#predisposizione-openssh-su-windows) collegano il file di chiavi gestito preservando le configurazioni esistenti compatibili. Un ticket collega D9 allo scambio autenticato di chiave e invito Core. Un ricevente già installato conserva UUID, registro, database e worker. Nel collaudo Linux una sessione MCP già aperta vede il quarto nodo ed esegue un lavoro Full. **Aggiungi nodo** [genera il ticket su Windows](professional-discovery.md#aggiungi-un-nodo-da-windows) e lo importa su Windows e Ubuntu. Restano la creazione del ticket su Ubuntu, l’attivazione dei listener già avviati, la revoca Core e il recupero dopo riavvio o cambio IP. |
+| 1. Associazione Professional | Gli installer Linux e [Windows](professional-discovery.md#predisposizione-openssh-su-windows) collegano il file di chiavi gestito preservando le configurazioni esistenti compatibili. Un ticket collega D9 allo scambio autenticato di chiave e invito Core. Un ricevente già installato conserva UUID, registro, database e worker. Nel collaudo Linux una sessione MCP già aperta vede il quarto nodo ed esegue un lavoro Full. **Aggiungi nodo** [genera e importa il ticket su Windows e Ubuntu](professional-discovery.md#aggiungi-un-nodo-da-desktop). Restano l’attivazione dei listener già avviati, la revoca Core e il recupero dopo riavvio o cambio IP. |
 | 2. Operatività senza login | Completare il servizio di sistema Ubuntu, il worker e l’identità di servizio Windows. Qualificare ricezione e partenze delle connessioni dopo boot e sblocco del disco, senza login grafico. Kali è già stato collaudato come destinatario. |
 | 3. Terminali nativi | Collegare PTY su Linux e ConPTY su Windows. Verificare input e output progressivi, ridimensionamento, stop e riconnessione per Ask e Full. |
 | 4. Trasferimenti e aggiornamenti | Portare blocchi binari e staging sul canale Core, qualificare la copia autonoma end to end e chiudere per piattaforma aggiornamento, ripresa e rollback. |

@@ -25,11 +25,12 @@ con un payload modificato non arriva alla chiamata Discovery. Il controllo
 non installa né avvia il contenuto: l'installatore dovrà verificare nuovamente
 la copia preparata prima della pubblicazione, usando solo i file elencati.
 
-## Aggiungi un nodo da Windows
+## Aggiungi un nodo da desktop
 
 Dal pacchetto Core verificato, con il runtime Python preparato e un
 controller Discovery attivo, apri **Aggiungi nodo → Associa un nodo
-Professional** nell’app Windows. Seleziona la rete del nuovo computer
+Professional** nell’app Windows o Ubuntu. Su Ubuntu la finestra usa il
+lanciatore del pacchetto Debian di Vincula Core. Seleziona la rete del nuovo computer
 e scegli un nuovo file di ticket su un volume che supporta permessi privati.
 Il file è riservato al proprietario e la sessione dura al massimo tre minuti.
 Lascia aperta la finestra e consegna il ticket al proprietario del ricevente.
@@ -45,7 +46,7 @@ del suo account e i file del rilascio Core approvato. OpenSSH deve includere
 `Vincula-Jobs/core-authorized-keys` fra i file di chiavi autorizzate
 effettivi per il solo proprietario, conservando quelli già configurati.
 
-L’app Windows usa il catalogo selezionato e conserva nella configurazione
+L’app usa il catalogo selezionato e conserva nella configurazione
 privata una sola identità SSH Ed25519 per UUID locale. La crea al primo
 utilizzo. Per impostazione iniziale usa la configurazione Discovery del
 proprietario. Un’installazione con percorsi personalizzati può fornire

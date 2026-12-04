@@ -150,7 +150,7 @@ di competenza dell’installazione di rete. Il ruolo controller opzionale usa
 `vincula-core prepare-sdk` e il comando stabile `vincula-core mcp-serve`: vedere
 [SDK del controller](controller-sdk.md). Il comando `join` copre le installazioni
 Linux Full e l’app Ubuntu può importare un ticket generato
-[dall’app Windows](professional-discovery.md#aggiungi-un-nodo-da-windows).
+[dall’app Windows o Ubuntu](professional-discovery.md#aggiungi-un-nodo-da-desktop).
 La creazione del ticket dall’app Ubuntu e il ricevente Professional su
 Windows restano da integrare.
 

@@ -3,7 +3,7 @@
 
 """Build and inspect real disposable Debian artifacts; never install a package."""
 
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
 import io
 import json
@@ -298,6 +298,28 @@ class CoreDebBoundaryTests(unittest.TestCase):
                     namespace['main'](argv)
                 self.assertEqual(failure.exception.code, 2)
         check.assert_not_called()
+
+    def test_professional_wrapper_verifies_package_and_delegates_only_owner_pairing(self):
+        namespace = self.wrapper()
+        fake = SimpleNamespace(main=Mock(return_value=0))
+        verification = Mock(return_value=Path('/usr/lib/vincula-core/source'))
+        namespace['_verified_source'] = verification
+        pair = ['pair', '--origin', 'origin', '--bind', '192.0.2.1', '--ticket-output', '/tmp/vincula ticket.json']
+        with patch.object(sys, 'path', list(sys.path)), patch.dict(sys.modules, {'professional_desktop': fake}):
+            with patch.object(os, 'geteuid', return_value=0), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    namespace['main'](['professional', 'options'])
+            with patch.object(os, 'geteuid', return_value=1000):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    namespace['main'](['professional', 'join'])
+                verification.assert_not_called()
+                self.assertEqual(namespace['main'](['professional', 'options']), 0)
+                self.assertEqual(namespace['main'](['professional', *pair]), 0)
+                verification.side_effect = ValueError('package-payload-pin-mismatch')
+                with redirect_stdout(io.StringIO()) as response:
+                    self.assertEqual(namespace['main'](['professional', 'options']), 1)
+                self.assertEqual(json.loads(response.getvalue())['state'], 'failed')
+        self.assertEqual([call.args[0] for call in fake.main.call_args_list], [['options'], pair])
 
     def test_wrapper_rejects_unprotected_or_changed_sources_before_import(self):
         namespace = self.wrapper()
