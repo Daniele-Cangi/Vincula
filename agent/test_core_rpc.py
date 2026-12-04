@@ -353,16 +353,24 @@ class CoreRuntimeTests(unittest.TestCase):
         environment = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
                            LOCALAPPDATA=str(home / 'AppData'), SSH_ORIGINAL_COMMAND=jobs.CORE_RPC_COMMAND)
         root = home / ('AppData/Vincula-Jobs' if jobs.WINDOWS else '.local/share/vincula-jobs')
-        source = Path(jobs.__file__).resolve().parent
         catalog = home / 'catalog/nodes.json'
-        prepared = subprocess.run([sys.executable, '-I', '-B', str(source / 'local_setup.py'),
-            '--profile', mode, '--state-root', str(root), '--catalog', str(catalog)],
-            env=environment, capture_output=True, timeout=60)
-        self.assertEqual(0, prepared.returncode,
-            'Private runtime preparation failed: ' +
-            (prepared.stdout + prepared.stderr).decode('utf-8', 'replace')[:8192])
-        identity = json.loads(prepared.stdout)
-        state = identity['state_id']
+        # Build the worker fixture directly. The installer intentionally
+        # refuses fresh setup on a host with an existing system service.
+        jobs.transfer_storage._directory(root, private=True, create=True)
+        jobs.transfer_storage._directory(catalog.parent, private=True, create=True)
+        state, node = str(uuid4()), str(uuid4())
+        family = 'windows' if jobs.WINDOWS else 'linux'
+        database = root / 'jobs.sqlite3'
+        with jobs.transfer_storage._open(database, private=True, create=True, write=True):
+            pass
+        jobs.initialize_schema(database, state_id=state)
+        with closing(sqlite3.connect(database)) as db, db:
+            jobs.set_mode(db, mode)
+            jobs.direct_execution.set_enabled(db, True)
+        with jobs.transfer_storage._open(catalog, private=True, create=True, write=True) as stream:
+            stream.write(json.dumps({'local': node, 'nodes': [{'id': node, 'family': family,
+                                                               'label': 'Core ingress fixture'}]}).encode())
+        jobs.publish_helpers(root)
         helper = root / 'jobs.py'
 
         def cli(*args):
@@ -377,13 +385,13 @@ class CoreRuntimeTests(unittest.TestCase):
             return json.loads(answer.stdout)
 
         def policy():
-            with closing(sqlite3.connect((root / 'jobs.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
+            with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
                 return db.execute('SELECT mode FROM policy').fetchone()[0]
 
         node_info = {'action': 'node-info'}
         options = ('--catalog', str(catalog))
-        expected_info = {'protocol_version': 1, 'node_id': identity['node_id'], 'state_id': state,
-                         'os_family': 'windows' if jobs.WINDOWS else 'linux', 'mode': mode,
+        expected_info = {'protocol_version': 1, 'node_id': node, 'state_id': state,
+                         'os_family': family, 'mode': mode,
                          'native_execution_enabled': True, 'worker': None}
         self.assertEqual({'result': expected_info}, rpc(node_info, *options))
         self.assertIn('error', rpc(node_info, '--catalog', 'relative.json'))

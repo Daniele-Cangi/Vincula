@@ -118,6 +118,14 @@ controller key and its binding. The streaming launcher removes the
 Windows transfer length prefix before forwarding the binary frame, so
 a restored worker receives the same input as before.
 
+The [Windows qualification on Python 3.10 and 3.14](https://github.com/Daniele-Cangi/Vincula/actions/runs/47387606014)
+replaced a previous launcher after successful activation and preserved the
+original entry when the candidate worker was rolled back. In both cases,
+an isolated S4U task ran a native job in Windows session 0. The PowerShell
+test also transferred a full-size binary block to a test process that
+accepts only the previous worker's arguments. Deployment on the physical Lenovo is a
+separate check.
+
 An isolated Linux OpenSSH trial published a 4,194,877-byte file after reading
 and writing both blocks through the fixed Core command. The source and
 published SHA-256 matched. The receiver rejected a request for a different
