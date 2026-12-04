@@ -26,6 +26,7 @@ def _read(stream):
 
 
 def _snapshot(path):
+    before = path.lstat()
     with core_upgrade._read_runtime_file(path) as stream:
         info = os.fstat(stream.fileno())
         raw = _read(stream)
@@ -39,36 +40,49 @@ def _snapshot(path):
                       for name in sorted(os.listxattr(stream.fileno()))}
             protection = {"uid": info.st_uid, "gid": info.st_gid, "mode": stat.S_IMODE(info.st_mode), "xattrs": xattrs}
         current = path.lstat()
-        require(os.path.samestat(info, current) and current.st_nlink == 1
-                and (info.st_mtime_ns, info.st_ctime_ns) == (current.st_mtime_ns, current.st_ctime_ns),
+        require(os.path.samestat(before, info) and os.path.samestat(info, current)
+                and current.st_nlink == 1 and len(raw) == current.st_size
+                and (before.st_mtime_ns, before.st_ctime_ns) == (current.st_mtime_ns, current.st_ctime_ns),
                 "The installed helper changed while being inspected.")
     return {"identity": [str(info.st_dev), str(info.st_ino)], "sha256": sha256(raw).hexdigest(),
             "protection": protection}, raw
 
 
-def _set_protection(path, stream, protection):
-    if jobs.WINDOWS:
-        import win32security as security
+def _create_windows_stage(path, protection):
+    import msvcrt
+    import pywintypes
+    import win32con
+    import win32file
+    import win32security as security
 
-        descriptor = security.ConvertStringSecurityDescriptorToSecurityDescriptor(protection["sddl"], 1)
-        control = descriptor.GetSecurityDescriptorControl()[0]
-        sacl = descriptor.GetSecurityDescriptorSacl()
-        flags = 0x7 if sacl is None else 0x17
-        flags |= (security.PROTECTED_DACL_SECURITY_INFORMATION if control & 0x1000
-                  else security.UNPROTECTED_DACL_SECURITY_INFORMATION)
-        security.SetNamedSecurityInfo(str(path), security.SE_FILE_OBJECT, flags,
-            descriptor.GetSecurityDescriptorOwner(), descriptor.GetSecurityDescriptorGroup(),
-            descriptor.GetSecurityDescriptorDacl(), sacl)
-    else:
-        descriptor = stream.fileno()
-        info = os.fstat(descriptor)
-        if (info.st_uid, info.st_gid) != (protection["uid"], protection["gid"]):
-            os.fchown(descriptor, protection["uid"], protection["gid"])
-        os.fchmod(descriptor, protection["mode"])
-        for name in set(os.listxattr(descriptor)) - set(protection["xattrs"]):
-            os.removexattr(descriptor, name)
-        for name, value in protection["xattrs"].items():
-            os.setxattr(descriptor, name, base64.b64decode(value, validate=True))
+    attributes = pywintypes.SECURITY_ATTRIBUTES()
+    attributes.bInheritHandle = False
+    attributes.SECURITY_DESCRIPTOR = security.ConvertStringSecurityDescriptorToSecurityDescriptor(protection["sddl"], 1)
+    sharing = win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE
+    handle = win32file.CreateFile(str(path), win32con.GENERIC_READ | win32con.GENERIC_WRITE, sharing,
+                                  attributes, win32con.CREATE_NEW, 0x00200000, None)  # OPEN_REPARSE_POINT
+    try:
+        descriptor = msvcrt.open_osfhandle(int(handle), os.O_BINARY | os.O_RDWR)
+    except BaseException:
+        handle.Close()
+        raise
+    handle.Detach()
+    try:
+        return os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _set_posix_protection(stream, protection):
+    descriptor = stream.fileno()
+    info = os.fstat(descriptor)
+    if (info.st_uid, info.st_gid) != (protection["uid"], protection["gid"]):
+        os.fchown(descriptor, protection["uid"], protection["gid"])
+    os.fchmod(descriptor, protection["mode"])
+    for name in set(os.listxattr(descriptor)) - set(protection["xattrs"]):
+        os.removexattr(descriptor, name)
+    for name, value in protection["xattrs"].items():
+        os.setxattr(descriptor, name, base64.b64decode(value, validate=True))
 
 
 def _write(stream, raw):
@@ -116,8 +130,17 @@ class HelperPublication:
         try:
             with storage._open(path, create=True, private=True, write=True) as stream:
                 created = os.fstat(stream.fileno())
-                _set_protection(path, stream, protection)
-                require(_snapshot(path)[0]["protection"] == protection, "The staged helper protection differs.")
+                if not jobs.WINDOWS:
+                    _set_posix_protection(stream, protection)
+            if jobs.WINDOWS and _snapshot(path)[0]["protection"] != protection:
+                # Set a different descriptor at creation. Reassigning an
+                # existing DACL can change its auto-inheritance flags.
+                storage._unlink_owned(path, created)
+                created = None
+                created = _create_windows_stage(path, protection)
+            require(_snapshot(path)[0]["protection"] == protection, "The staged helper protection differs.")
+            with storage._open(path, private=jobs.WINDOWS, write=True) as stream:
+                require(os.path.samestat(os.fstat(stream.fileno()), created), "The empty helper stage changed.")
                 _write(stream, raw)
             snapshot, _ = _snapshot(path)
             require(snapshot["sha256"] == expected and snapshot["protection"] == protection,
