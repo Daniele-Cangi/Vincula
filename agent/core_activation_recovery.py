@@ -30,7 +30,7 @@ def _original_capability(fence, intent):
     return core_service.validate_io_capability(row[-2])
 
 
-def complete(fence, intent, running, status, expected_capability):
+def complete(fence, intent, running, status, expected_capability, *, stopped_windows=False):
     directory = fence.directory
     publish_record(directory / "worker-selected.json", running)
     result = {"operation_id": fence.operation_id, "state_id": fence.record["state_id"],
@@ -40,7 +40,8 @@ def complete(fence, intent, running, status, expected_capability):
     if intent.get("added_schema"):
         result["added_schema"] = intent["added_schema"]
     publish_record(directory / "activation-completion-intent.json", result)
-    fence.release(running["generation"], expected_capability=expected_capability)
+    options = {"stopped_windows": True} if stopped_windows else {}
+    fence.release(running["generation"], expected_capability=expected_capability, **options)
     publish_record(directory / "activation-result.json", result)
     return result
 

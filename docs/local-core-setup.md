@@ -267,7 +267,7 @@ ha osservato la stessa generazione senza creare un altro task.
 
 ### Migrare un worker Windows già operativo
 
-`windows_worker_migration.py` riusa il task interattivo in esecuzione.
+`windows_worker_migration.py` riusa il task interattivo esistente.
 Con il solo pin del manifest mostra il passaggio previsto. Per applicarlo
 dalla console del proprietario, aggiungi `--apply`.
 
@@ -282,13 +282,21 @@ helper e database. La credenziale Windows viene inserita prima del
 drenaggio. `--logon s4u` seleziona il profilo senza password con i
 limiti di accesso di Windows.
 
+Il passaggio funziona anche se il task interattivo è già fermo. Core
+verifica che il task sia pronto, che il lock del worker sia libero e
+che il database sia privo di lavori o trasferimenti incompleti.
+Registra il ritiro della vecchia generazione e avvia direttamente il
+worker in background.
+
 Il comando stampa l’UUID della migrazione prima del drenaggio. In caso
 di interruzione, `--recover UUID` rilegge le ricevute e i processi
 effettivi. Può confermare il worker già partito oppure ripristinare il
-task interattivo quando l’unità è ferma. Il recupero conserva i controlli
-sulla generazione e riapre l’ammissione solo dopo aver verificato il
-worker. Un nuovo avvio del PC serve per qualificare il trigger prima
-del login.
+task interattivo quando l’unità è ferma. Per una migrazione partita da un
+task fermo, il recupero può avviare il task di avvio già registrato
+oppure ripristinare il task interattivo nello stato fermo.
+Core verifica la generazione e lo stato selezionati prima di riaprire
+l’ammissione. Un nuovo avvio del PC serve per qualificare il trigger
+prima del login.
 
 La [prova nativa su Windows](https://github.com/Daniele-Cangi/Vincula/actions/runs/47374453664)
 ha completato la migrazione su Python 3.10 e 3.14. Una seconda prova

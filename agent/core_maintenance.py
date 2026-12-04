@@ -78,6 +78,19 @@ def _original_attestations(db, generation):
     return observed
 
 
+def _predecessor_attestations(db, generation, stopped_windows):
+    worker = resource_policy.worker_status(db)
+    require(worker and worker["generation"] == generation, "The original worker is unavailable or changed.")
+    if stopped_windows:
+        require(jobs.WINDOWS and not worker["fresh"], "The stopped Windows worker published a fresh heartbeat.")
+        # The caller holds the free worker lock and has checked the native task.
+        # Persist retirement only after the durable claims and I/O checks pass.
+        resource_policy.worker_stopped(db, generation)
+        return core_service.attestation_snapshots(db)
+    require(worker["fresh"] and worker["observation_fresh"], "The original worker is unavailable or changed.")
+    return _original_attestations(db, generation)
+
+
 def _preserve_attestations(db, record, generation, expected_capability):
     successor = generation != record["original_generation"]
     before_retirements, after_retirements = record["retirements"], _retirements(db)
@@ -99,7 +112,7 @@ def _preserve_attestations(db, record, generation, expected_capability):
             adjusted = dict(before)
             adjusted["rows"] = list(before["rows"])
             for index, row in enumerate(adjusted["rows"]):
-                if row[0] == original:
+                if row[0] == original and not before["retired"]:
                     final = last_seen.get(original)
                     require(final and final[:-1] == row[:-1] and final[-1] >= row[-1],
                             "Predecessor attestation identity or history changed.")
@@ -199,17 +212,15 @@ class AdmissionFence:
                 require(str(UUID(key)) == key, "Noncanonical transfer custody lock.")
                 self._lock(self.stack, directory / (key + ".lock"), create=True)
 
-    def acquire(self, expected_generation, *, migration=None):
+    def acquire(self, expected_generation, *, migration=None, stopped_windows=False):
         require(self.record is None and not os.path.lexists(self.directory / "admission-intent.json"),
                 "Use a new receipt directory for each maintenance operation.")
-        with self._transaction() as (db, identity):
+        with ExitStack() as worker_lock, self._transaction() as (db, identity):
             _idle(db)
             require(not _gates(db), "An existing maintenance operation requires reconciliation.")
-            worker = resource_policy.worker_status(db)
-            require(worker and worker["fresh"] and worker["observation_fresh"]
-                    and worker["generation"] == expected_generation,
-                    "The original worker is unavailable or changed.")
-            attestations = _original_attestations(db, expected_generation)
+            if stopped_windows:
+                self._lock(worker_lock, self.root / "worker.lock")
+            attestations = _predecessor_attestations(db, expected_generation, stopped_windows)
             self._retain_custody(db)
             added_schema = core_upgrade.apply_additive_migration(db, migration) if migration is not None else []
             state = resource_policy.state_id(db)
@@ -229,6 +240,8 @@ class AdmissionFence:
                       "original_generation": expected_generation, "durable_rows": rows,
                       "schema": [[*key, value] for key, value in sorted(schema.items())], "gates": gates,
                       "retirements": _retirements(db), "attestations": attestations, "added_schema": added_schema}
+            if stopped_windows:
+                record["stopped_windows"] = True
             publish_record(self.directory / "admission-intent.json", record)
         self.record = record
         publish_record(self.directory / "admission-closed.json", record)
@@ -276,14 +289,21 @@ class AdmissionFence:
             yield
             self._verify_closed(db)
 
-    def release(self, expected_generation, *, expected_capability=None):
-        with self._transaction() as (db, _identity):
+    def release(self, expected_generation, *, expected_capability=None, stopped_windows=False):
+        with ExitStack() as worker_lock, self._transaction() as (db, _identity):
             self._verify_closed(db)
             record = self.record
+            if stopped_windows:
+                self._lock(worker_lock, self.root / "worker.lock")
             worker = resource_policy.worker_status(db)
-            require(worker and worker["fresh"] and worker["observation_fresh"]
-                    and worker["generation"] == expected_generation,
+            require(worker and worker["generation"] == expected_generation,
                     "The selected worker is unavailable or changed.")
+            if stopped_windows:
+                require(jobs.WINDOWS and record.get("stopped_windows") and worker["stopped"]
+                        and expected_generation == record["original_generation"],
+                        "The original stopped Windows worker changed.")
+            else:
+                require(worker["fresh"] and worker["observation_fresh"], "The selected worker is unavailable or changed.")
             _preserve_attestations(db, record, expected_generation, expected_capability)
             for name in record["gates"]:
                 db.execute("DROP TRIGGER " + name)

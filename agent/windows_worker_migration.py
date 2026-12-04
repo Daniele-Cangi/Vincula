@@ -4,6 +4,7 @@
 """Move an installed Windows Core worker task to a boot trigger."""
 
 import argparse
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -81,6 +82,29 @@ def _definition(manager, record):
     raise ValueError("The scheduled worker definition differs from both recorded definitions.")
 
 
+def _inactive_generation(manager, *, retired=False):
+    manager._bind_task()
+    worker = manager._worker()
+    require(manager.idle_for_recovery() and not manager._lock_held()
+            and worker and not worker["fresh"] and (not retired or worker["stopped"]),
+            "The scheduled worker is still active or its state is unconfirmed.")
+    return worker["generation"]
+
+
+@contextmanager
+def migration_source(manager):
+    if not manager.idle_for_recovery():
+        with manager:
+            yield
+        return
+    try:
+        manager.generation = _inactive_generation(manager)
+        manager.original = {"invocation": None}
+        yield
+    finally:
+        manager.handles.close()
+
+
 def task_record(manager, source, pin, catalog, logon):
     artifact = professional.verify_runtime_artifact(source, pin)
     binding = core_upgrade._binding(catalog)
@@ -149,6 +173,17 @@ def _restart(manager, fence, record, target):
     return recovery.complete(fence, record, running, status, None)
 
 
+def _inactive_original(manager, record, *, retired=True):
+    try:
+        generation = _inactive_generation(manager, retired=retired)
+        require(generation == record["original_generation"] and manager.argv == record["argv"]
+                and _definition(manager, record)[1] == "original",
+                "The stopped predecessor differs from the original Windows worker.")
+        return {"invocation": None, "generation": generation}
+    finally:
+        manager.handles.close()
+
+
 def _reconcile(manager, fence, record):
     _verify_runtime(manager, record)
     task, current = _definition(manager, record)
@@ -170,7 +205,13 @@ def _reconcile(manager, fence, record):
                 status = "activated" if current == "boot" else "restored_previous"
         return recovery.complete(fence, record, current_worker, status, None)
     require(task.State == scheduler.READY, "The scheduled worker start or retirement is still unconfirmed.")
+    inactive = record["original_invocation"] is None
+    if inactive and current == "boot" and read_record(fence.directory, "boot-start-requested.json", optional=True) is None:
+        return _restart(manager, fence, record, "boot")
     _replace_definition(manager, fence, record, "original")
+    if inactive:
+        original = _inactive_original(manager, record)
+        return recovery.complete(fence, record, original, "restored_inactive", None, stopped_windows=True)
     return _restart(manager, fence, record, "original")
 
 
@@ -180,6 +221,16 @@ def _recover_open(manager, fence, record):
         return recovery._finish_receipt(fence, record)
     completion = read_record(directory, "activation-completion-intent.json", optional=True)
     _verify_runtime(manager, record)
+    if record["original_invocation"] is None and (completion is None or completion["status"] == "restored_inactive"):
+        current = _inactive_original(manager, record, retired=completion is not None)
+        if completion is None:
+            return {"operation_id": fence.operation_id, "status": "not_started"}
+        require(current == read_record(directory, "worker-selected.json")
+                and current["generation"] == completion["generation"],
+                "The stopped Windows worker changed since admission reopened.")
+        publish_record(directory / "admission-reopened.json",
+                       {"state_id": record["state_id"], "generation": current["generation"], "admission_reopened": True})
+        return recovery._finish_receipt(fence, record)
     with manager:
         current = manager.verify_current()
         selected = _definition(manager, record)[1]
@@ -215,7 +266,8 @@ def recover(operation):
             return {"operation_id": operation, "status": "not_started"}
         active = fence.resume()
         require(record["original_generation"] == fence.record["original_generation"]
-                and record["state_id"] == fence.record["state_id"],
+                and record["state_id"] == fence.record["state_id"]
+                and (record["original_invocation"] is None) == fence.record.get("stopped_windows", False),
                 "The Windows task migration does not match the admission fence.")
         if not active:
             return _recover_open(manager, fence, record)
@@ -227,16 +279,18 @@ def migrate(source, pin, catalog, logon, *, apply=False):
 
     receiver_bootstrap.owner_only()
     manager = scheduler.TaskSchedulerWorker(jobs.ROOT)
-    with manager:
+    with migration_source(manager):
         preview = task_record(manager, source, pin, catalog, logon)
+    inactive = preview["original_invocation"] is None
     if not apply:
         return {"task": manager.unit, "from": "interactive", "to": scheduler.LOGON_TYPES[logon],
-                "state_id": preview["state_id"], "mode": preview["mode"], "activated": False}
+                "state_id": preview["state_id"], "mode": preview["mode"], "activated": False,
+                "worker_running": not inactive}
     # Obtain the one-time Windows credential before fencing the worker.
     password = password_for(logon)
     operation = str(uuid4())
     directory = storage._directory(path_for(operation), private=True, create=True)
-    with jobs.process_lock(jobs.ROOT / "worker-install.lock"), manager, \
+    with jobs.process_lock(jobs.ROOT / "worker-install.lock"), migration_source(manager), \
             maintenance.AdmissionFence(manager.root, directory, operation) as fence:
         fence.lock_operation()
         record = task_record(manager, source, pin, catalog, logon)
@@ -245,8 +299,9 @@ def migrate(source, pin, catalog, logon, *, apply=False):
         record["operation_id"] = operation
         publish_record(directory / SNAPSHOT, record)
         print(json.dumps({"task_migration": operation}), file=sys.stderr, flush=True)
-        fence.acquire(manager.generation)
-        manager.drain()
+        fence.acquire(manager.generation, stopped_windows=inactive)
+        if not inactive:
+            manager.drain()
         replacement = scheduler.TaskSchedulerWorker(manager.root, manager.unit)
         replacement._connect()
         try:
@@ -291,7 +346,7 @@ def main():
         print(json.dumps({"ok": False, "error": str(error)}), file=sys.stderr)
         return 1
     print(json.dumps({"ok": True, **result}))
-    return 1 if result.get("status") == "restored_previous" else 0
+    return 1 if result.get("status") in {"restored_previous", "restored_inactive"} else 0
 
 
 if __name__ == "__main__":

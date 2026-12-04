@@ -280,7 +280,7 @@ def check_fresh_provision(scheduler, folder, home):
             retire(scheduler, task, folder, name, root)
 
 
-def check_boot_migration(scheduler, folder, home, *, interrupt_after_update=False):
+def check_boot_migration(scheduler, folder, home, *, initially_stopped=False, interruption=None):
     profile = storage._directory(home / "profile", private=True, create=True)
     root, source, pin, catalog, state_id = prepare(profile, False)
     database = root / "jobs.sqlite3"
@@ -295,20 +295,33 @@ def check_boot_migration(scheduler, folder, home, *, interrupt_after_update=Fals
     try:
         original_invocation = str(task.Run(None).InstanceGuid)
         old_generation = wait_worker(database)
+        if initially_stopped:
+            with real_manager(root, name) as original:
+                original.drain()
+            with closing(sqlite3.connect(database)) as db, db:
+                # Model the persisted observations of an unclean exit on a
+                # task whose process and lock are already gone.
+                db.execute("DELETE FROM resource_worker_stops WHERE generation=?", (old_generation,))
+                db.execute("UPDATE resource_worker SET heartbeat=0 WHERE generation=?", (old_generation,))
         logon = core_task_scheduler.S4U_LOGON
         with patch.multiple(jobs, ROOT=root, DATABASE=database), \
                 patch.object(windows_worker_migration.scheduler, "TaskSchedulerWorker", side_effect=selected_manager):
             preview = windows_worker_migration.migrate(source, pin, catalog, logon)
             assert preview["from"] == "interactive" and preview["to"] == "s4u", preview
-            assert str(task.GetInstances(0).Item(1).InstanceGuid) == original_invocation
-            if interrupt_after_update:
+            assert preview["worker_running"] is not initially_stopped
+            if initially_stopped:
+                assert task.State == core_task_scheduler.READY and not core_task_scheduler.task_instances(scheduler, task)
+            else:
+                assert str(task.GetInstances(0).Item(1).InstanceGuid) == original_invocation
+            if interruption is not None:
                 update = windows_worker_migration._replace_definition
 
-                def stop_after_update(*args, **kwargs):
-                    update(*args, **kwargs)
+                def stop_during_update(*args, **kwargs):
+                    if interruption == "after":
+                        update(*args, **kwargs)
                     raise SystemExit(73)
 
-                with patch.object(windows_worker_migration, "_replace_definition", side_effect=stop_after_update):
+                with patch.object(windows_worker_migration, "_replace_definition", side_effect=stop_during_update):
                     try:
                         windows_worker_migration.migrate(source, pin, catalog, logon, apply=True)
                     except SystemExit as error:
@@ -317,21 +330,29 @@ def check_boot_migration(scheduler, folder, home, *, interrupt_after_update=Fals
                         raise AssertionError("The scheduled task migration was not interrupted.")
                 directory, = (profile / "Vincula-Candidates" / "task-migrations").iterdir()
                 result = windows_worker_migration.recover(directory.name)
-                assert result["status"] == "restored_previous", result
+                expected = "restored_inactive" if interruption == "before" else (
+                    "activated" if initially_stopped else "restored_previous")
+                assert result["status"] == expected, result
                 assert windows_worker_migration.recover(directory.name) == result
             else:
                 result = windows_worker_migration.migrate(source, pin, catalog, logon, apply=True)
                 assert result["status"] == "activated", result
-            definition = folder.GetTask(name).Definition
-            mode = (core_task_scheduler.INTERACTIVE_LOGON if interrupt_after_update else logon)
+            selected = folder.GetTask(name)
+            definition = selected.Definition
+            mode = logon if result["activated"] else core_task_scheduler.INTERACTIVE_LOGON
             assert definition.Principal.LogonType == mode
-            if not interrupt_after_update:
+            if result["activated"]:
                 assert definition.Triggers.Count == 1
                 assert definition.Triggers.Item(1).Type == core_task_scheduler.BOOT_TRIGGER
-            assert result["state_id"] == state_id and result["generation"] != old_generation
+            if interruption == "before":
+                assert result["generation"] == old_generation and result["manager_invocation"] is None
+                assert selected.State == core_task_scheduler.READY and not core_task_scheduler.task_instances(scheduler, selected)
+            else:
+                assert result["generation"] != old_generation and result["manager_invocation"] != original_invocation
+            assert result["state_id"] == state_id
             assert result["admission_reopened"] and jobs._core_node_info(catalog)["mode"] == "ask"
             return {"result": result["status"], "state_preserved": True,
-                    "interrupted_after_task_update": interrupt_after_update}
+                    "initially_stopped": initially_stopped, "interrupted_task_update": interruption}
     except Exception:
         for receipt in profile.glob("Vincula-Candidates/task-migrations/*/task-migration.json"):
             record = json.loads(receipt.read_text(encoding="utf-8"))
@@ -361,10 +382,11 @@ def main():
     assert not core_task_scheduler._can_run(denied)
     reports = []
     if args.migration:
-        for interrupted in (False, True):
+        for initially_stopped, interruption in ((False, None), (False, "after"),
+                                                (True, None), (True, "after"), (True, "before")):
             with TemporaryDirectory(prefix="vincula-task-qa-") as directory:
                 reports.append(check_boot_migration(scheduler, folder, Path(directory).resolve(),
-                                                    interrupt_after_update=interrupted))
+                                                    initially_stopped=initially_stopped, interruption=interruption))
         print(json.dumps(reports, sort_keys=True))
         return
     cases = [(False, None), (True, None)]
