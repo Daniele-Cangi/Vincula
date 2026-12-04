@@ -75,10 +75,12 @@ Se il processo si chiude durante la verifica, il server MCP riprende
 l’associazione mentre è in esecuzione o al successivo avvio con lo stesso
 catalogo. L’UUID di operazione, il nodo, l’impronta SSH e lo stato Core
 restano quelli confermati. Core conserva il passaggio Discovery prima
-di consumarlo e riutilizza lo stesso passaggio finché è valido. Al
-ripristino ricontrolla l’associazione e verifica il worker prima di
-pubblicare il nodo. Una revoca interrompe il recupero. I due profili Ask e
-Full restano selezionabili nei flussi generici di configurazione.
+di consumarlo e riutilizza lo stesso passaggio finché è valido. Se nel
+frattempo viene aggiunto un altro nodo, Core aggiorna la sola revisione
+attesa del catalogo. Il recupero richiede la presenza Discovery aggiornata
+e verifica il worker prima di pubblicare il nodo. Una revoca interrompe
+il recupero. I due profili Ask e Full restano selezionabili nei flussi
+generici di configurazione.
 
 ### Revoca dall’origine Core
 

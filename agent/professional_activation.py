@@ -82,6 +82,29 @@ def prepare(catalog, exchange, receiver, connection, release_directory, endpoint
                              "The saved Professional activation differs from this offer.")
 
 
+def _current_plan(catalog, plan, digest):
+    before = nodes.snapshot(catalog)
+    registry = before["registry"]
+    professional.require(registry is not None and registry["local"] == plan["origin_id"],
+                         "The original Core controller catalog changed.")
+    if (before["revision"] == plan["expected_revision"]
+            or any(entry["id"] == plan["node_id"] for entry in registry["nodes"])):
+        # The existing publication is allowed only if its pin and route match
+        # exactly, including when a previous attempt lost the response.
+        return plan, digest
+    # Another node may have been added since this offer was accepted. Renew
+    # only the local revision precondition while preserving every pairing input.
+    request = plan["requested_owner_configuration"]
+    updated = node_setup.plan(
+        catalog, operation_id=plan["operation_id"], expected_revision=before["revision"],
+        invitation=plan["invitation"], expected_fingerprint=plan["expected_fingerprint"],
+        endpoint_index=plan["endpoint_index"], local_connection=plan["local_connection"],
+        requested_profile=request["profile"], authorized_roots=request["authorized_roots"])
+    professional.require(updated["plan"] == {**plan, "expected_revision": before["revision"]},
+                         "The Professional setup plan changed.")
+    return updated["plan"], updated["plan_sha256"]
+
+
 def _complete(catalog, path, session, record):
     professional.require(type(record) is dict and type(record.get("version")) is int and record["version"] == 1,
                          "Invalid Professional activation record.")
@@ -97,21 +120,23 @@ def _complete(catalog, path, session, record):
     if association["state"] == "revoked":
         return {"status": "revoked", "operation_id": session}
     professional.require(association["state"] == "associated", "A live Discovery association is required.")
+    plan, plan_digest = _current_plan(catalog, plan, record["plan_sha256"])
     release = record["release"]
     release_dir = Path(record["release_dir"])
     digest = record["artifact_sha256"]
     grant = record["grant"]
     if grant is None or grant["grant"]["expires_at"] <= time():
         grant = client.runtime(node, release, release_dir, digest)
+    if grant != record["grant"] or plan_digest != record["plan_sha256"]:
         # Discovery binds a receipt to this exact pass and operation UUID.
         # Save the pass before any call that could consume it.
-        _save(path, {**record, "grant": grant}, replace=True)
+        _save(path, {**record, "grant": grant, "plan": plan, "plan_sha256": plan_digest}, replace=True)
     with TemporaryDirectory(prefix="vincula-core-provision-") as directory:
         grant_path = Path(directory) / "grant.json"
         with storage._open(grant_path, create=True, write=True, private=True) as stream:
             stream.write(json.dumps(grant, ensure_ascii=True).encode("ascii"))
         return client.verify_destination(
-            catalog, plan, record["plan_sha256"], session=session, state_id=state, release=release,
+            catalog, plan, plan_digest, session=session, state_id=state, release=release,
             release_directory=release_dir, approved_digest=digest, grant=grant_path, activate=True)
 
 

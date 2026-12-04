@@ -145,10 +145,15 @@ class CoreHandoffTests(unittest.TestCase):
                 activation.reconcile(root / "another.json", lambda: False)
                 activation.reconcile(catalog, lambda: True)
                 self.assertEqual(len(attempts), 1)
+                nodes.execute({"action": "add", "node": {"id": str(uuid4()), "family": "linux",
+                                                        "label": "Another peer"}}, catalog)
+                newer_revision = nodes.snapshot(catalog)["revision"]
                 activation.reconcile(catalog, lambda: False)
                 self.assertFalse(pending.exists())
                 self.assertEqual(activation.activate(catalog, session), {"status": "active", "operation_id": session})
-                self.assertEqual(attempts, [attempts[0]] * 2)
+                first, second = attempts
+                self.assertEqual(second[0], {**first[0], "expected_revision": newer_revision})
+                self.assertNotEqual(first[1], second[1])
                 prepare.assert_called_once()
 
     def test_rejects_another_tls_certificate_and_cancels_unused_pairing(self):
