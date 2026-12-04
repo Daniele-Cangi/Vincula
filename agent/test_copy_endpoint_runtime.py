@@ -203,6 +203,7 @@ class CopyEndpointRuntimeTests(unittest.TestCase):
     def test_owner_stop_with_foreign_history_does_not_release_disk(self):
         self.bind("source")
         original = self.f.status(self.export)["reserved_bytes"]
+        self.f.retire_worker_before_history_replacement()
         self.f.replace_history(self.export)
         with jobs.transaction() as db:
             result = jobs.copy_endpoint_bindings.emergency_stop(db, self.export["id"])
