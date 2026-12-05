@@ -99,13 +99,19 @@ def validate_invitation(document):
             "endpoints": _endpoints(document["endpoints"]), "ssh_host_key": key}
 
 
-def create_invitation(path, endpoints, public_host_key):
-    """Export an existing local UUID and a supplied public OpenSSH key line."""
-    if not isinstance(public_host_key, str) or "\n" in public_host_key or "\r" in public_host_key:
+def ed25519_public_key(line):
+    """Parse one public OpenSSH line without importing its comment or options."""
+    if not isinstance(line, str) or "\n" in line or "\r" in line:
         raise ValueError("Supply one public OpenSSH Ed25519 key line.")
-    pieces = public_host_key.split()
+    pieces = line.split()
     if len(pieces) < 2 or pieces[0] != "ssh-ed25519":
         raise ValueError("Supply one public OpenSSH Ed25519 key line.")
+    return _host_key(pieces[1])
+
+
+def create_invitation(path, endpoints, public_host_key):
+    """Export an existing local UUID and a supplied public OpenSSH key line."""
+    key = ed25519_public_key(public_host_key)
     with nodes.edit_lock(Path(path).resolve()):
         registry = nodes.snapshot(Path(path).resolve())["registry"]
         if registry is None:
@@ -113,7 +119,7 @@ def create_invitation(path, endpoints, public_host_key):
         local = next(entry for entry in registry["nodes"] if entry["id"] == registry["local"])
         return validate_invitation({"format": "vincula-node-invitation", "version": 1,
                                     "node": {name: local[name] for name in ("id", "label", "family")},
-                                    "endpoints": endpoints, "ssh_host_key": _host_key(pieces[1])})
+                                    "endpoints": endpoints, "ssh_host_key": key})
 
 
 def _connection(value):
@@ -248,7 +254,25 @@ def _check_import_parameters(invitation, expected_revision, expected_fingerprint
         raise ValueError("Select one advertised endpoint by its index.")
 
 
-def import_invitation(path, document, *, expected_revision, expected_fingerprint, endpoint_index, local_connection):
+def invitation_entry(path, invitation, endpoint_index, local_connection, *, core_state_id=None, discovery_node_id=None,
+                     discovery=None):
+    """Derive the origin-local entry and the exact invitation host pin."""
+    node_id = invitation["node"]["id"]
+    pin = path.parent / "enrollment-known-hosts" / (node_id + ".known_hosts")
+    entry = {**invitation["node"], "aliases": [],
+             "ssh": {**invitation["endpoints"][endpoint_index], **_connection(local_connection),
+                     "known_hosts_file": str(pin)}}
+    if core_state_id is not None:
+        entry["ssh"]["core_state_id"] = core_state_id
+        entry["aliases"].append("discovery-" + UUID(discovery_node_id).hex)
+    if discovery is not None:
+        entry["ssh"]["discovery"] = discovery
+    content = f"vincula-{node_id} ssh-ed25519 {invitation['ssh_host_key']['key']}\n".encode("ascii")
+    return entry, pin, content
+
+
+def import_invitation(path, document, *, expected_revision, expected_fingerprint, endpoint_index, local_connection,
+                      core_state_id=None, discovery_node_id=None, discovery=None):
     """Publish one verified pin and route, preserving local CAS and identity.
 
     An old revision is accepted only when both the saved node and pin already
@@ -256,15 +280,12 @@ def import_invitation(path, document, *, expected_revision, expected_fingerprint
     operator workflow; enrollment never silently rotates an existing identity.
     """
     invitation = validate_invitation(document)
-    key = invitation["ssh_host_key"]
     _check_import_parameters(invitation, expected_revision, expected_fingerprint, endpoint_index)
     path = Path(path).resolve()
     node_id = invitation["node"]["id"]
-    pin = path.parent / "enrollment-known-hosts" / (node_id + ".known_hosts")
-    entry = {**invitation["node"], "aliases": [],
-             "ssh": {**invitation["endpoints"][endpoint_index], **_connection(local_connection),
-                     "known_hosts_file": str(pin)}}
-    content = f"vincula-{node_id} ssh-ed25519 {key['key']}\n".encode("ascii")
+    entry, pin, content = invitation_entry(path, invitation, endpoint_index, local_connection,
+                                           core_state_id=core_state_id, discovery_node_id=discovery_node_id,
+                                           discovery=discovery)
     with nodes.edit_lock(path):
         before = nodes.snapshot(path)
         if before["registry"] is None:

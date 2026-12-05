@@ -136,15 +136,16 @@ class WindowsSecurity:
             self.kernel.LocalFree(descriptor)
 
 
-def private_directory(path):
+def private_directory(path, *, create=True):
     path = Path(path).resolve()
     if sys.platform == "win32":
         security = WindowsSecurity()
-        if not path.exists():
+        if create and not path.exists():
             security.create_directory(path)
         security.verify(path)
     else:
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if create:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = path.stat()
         if info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise PermissionError("Desktop control needs an owner-only directory (mode 0700).")

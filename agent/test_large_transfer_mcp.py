@@ -7,6 +7,7 @@ import sys
 import time
 import unittest
 from mcp import Client, StdioServerParameters
+import direct_execution
 import test_process_mcp as fixtures
 
 
@@ -36,7 +37,11 @@ class LargeTransferMCPTests(unittest.IsolatedAsyncioTestCase):
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
             new = {"get_large_file_info", "start_large_transfer", "advance_large_transfer", "get_large_transfer",
                    "stop_large_transfer", "resume_large_transfer", "cleanup_large_transfer"}
-            self.assertEqual(len(tools), 40)
+            self.assertTrue({"get_terminal_support", "open_terminal", "read_terminal",
+                             "send_terminal_input", "resize_terminal"} <= tools.keys())
+            terminal = await client.call_tool("get_terminal_support", {"node_id": harness.node})
+            self.assertFalse(terminal.is_error, terminal.content)
+            self.assertEqual(terminal.structured_content["interactive"], direct_execution.terminal_backend_available())
             self.assertTrue(new <= tools.keys())
             copy = {"get_copy_runtime_info", "prepare_large_copy", "start_large_copy_run", "get_large_copy_run", "stop_large_copy_run"}
             self.assertTrue(copy <= tools.keys())

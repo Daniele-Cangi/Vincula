@@ -856,6 +856,97 @@ internal static class NodeCatalog
         };
     }
 
+    internal static ProcessStartInfo ProfessionalCommand(string arguments)
+    {
+        string agent = Path.GetDirectoryName(RuntimeScript(false, false));
+        string script = Path.Combine(agent, "professional_desktop.py");
+        if (!File.Exists(script))
+            throw new IOException("Aggiorna il runtime Vincula per creare ticket Professional.");
+        string bundled = Path.Combine(Path.GetDirectoryName(agent), ".venv", "Scripts", "python.exe");
+        string interpreter = File.Exists(bundled) ? bundled : Environment.GetEnvironmentVariable("VINCULA_PYTHON");
+        bool launcher = String.IsNullOrWhiteSpace(interpreter);
+        return new ProcessStartInfo(launcher ? "py.exe" : interpreter,
+            (launcher ? "-3 " : "") + "-IB \"" + script + "\" " + arguments) {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = new UTF8Encoding(false, true), StandardErrorEncoding = new UTF8Encoding(false)
+        };
+    }
+
+    internal static ProcessStartInfo DeviceWindow()
+    {
+        string helper = Path.Combine(Path.GetDirectoryName(RuntimeScript(false, false)), "professional_desktop.py");
+        string python = Environment.GetEnvironmentVariable("VINCULA_DISCOVERY_PYTHON");
+        if (String.IsNullOrWhiteSpace(python))
+            python = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                  "VinculaDiscovery", "runtime", "Scripts", "python.exe");
+        if (!File.Exists(python) || !File.Exists(helper))
+            throw new IOException("Installa il runtime Discovery con il supporto QR prima di aggiungere un dispositivo.");
+        return new ProcessStartInfo(python, "-IB \"" + helper + "\" devices-window") {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+    }
+
+    private static async Task<Dictionary<string, object>> TicketReply(string action, string ticket, int timeout)
+    {
+        using (var child = Process.Start(ProfessionalCommand(action)))
+        {
+            Task<string> stdout = child.StandardOutput.ReadToEndAsync();
+            Task<string> stderr = child.StandardError.ReadToEndAsync();
+            await child.StandardInput.WriteAsync(ticket);
+            child.StandardInput.Close();
+            bool done = await Task.Run(() => child.WaitForExit(timeout));
+            if (!done)
+            {
+                child.Kill();
+                await Task.Run(() => child.WaitForExit());
+                throw new IOException("Tempo scaduto. Verifica lo stato dell’associazione sul controller.");
+            }
+            await stderr;
+            string reply = await stdout;
+            var result = String.IsNullOrWhiteSpace(reply) ? new Dictionary<string, object>()
+                : Map(new JavaScriptSerializer().DeserializeObject(reply));
+            if (child.ExitCode != 0 && Text(result, "status") != "group_offer_results")
+                throw new IOException(action == "join-preview" ? "Core non ha potuto verificare le identità nel ticket."
+                    : "Associazione non confermata. Verifica il worker Full, Discovery e il listener OpenSSH.");
+            return result;
+        }
+    }
+
+    internal static async Task<string> PreviewProfessional(string ticket)
+    {
+        var result = await TicketReply("join-preview", ticket, 15000);
+        object controllers;
+        if (Text(result, "state") != "preview" || !result.TryGetValue("controllers", out controllers)
+            || !(controllers is object[]) || ((object[])controllers).Length == 0)
+            throw new IOException("Il ticket non contiene identità controller valide.");
+        return String.Join("\r\n", ((object[])controllers).Select(value => {
+            var controller = Map(value);
+            return Text(controller, "host") + " · " + Text(controller, "controller_id");
+        }));
+    }
+
+    internal static async Task<string> JoinProfessional(string ticket)
+    {
+        var result = await TicketReply("join", ticket, 240000);
+        object controllers, submitted;
+        if (Text(result, "status") == "group_offer_results"
+            && result.TryGetValue("controllers", out controllers) && controllers is object[]
+            && result.TryGetValue("submitted", out submitted) && submitted is int
+            && (int)submitted >= 0 && (int)submitted <= ((object[])controllers).Length)
+            return submitted + " di " + ((object[])controllers).Length + " controller hanno ricevuto i dati.";
+        object ok;
+        if (!result.TryGetValue("ok", out ok) || !(ok is bool) || !(bool)ok
+            || Text(result, "status") != "offer_submitted")
+            throw new IOException("Il Core non ha confermato l’invio dei dati al controller.");
+        string presence = Text(result, "discovery_presence");
+        return "Il controller ha ricevuto i dati. " +
+            (presence == "registered" ? "Discovery sta pubblicando la presenza."
+            : presence == "starting" ? "Discovery si sta avviando."
+            : "La presenza Discovery resta da verificare.");
+    }
+
     internal static Dictionary<string, object> Request(Dictionary<string, object> request)
     {
         var json = new JavaScriptSerializer();
@@ -951,7 +1042,7 @@ internal sealed class DockWindow : Form
     private Dictionary<string, object> nodesSnapshot;
     private readonly ListView nodeList = new ListView();
     private readonly Label nodesStatus = new Label();
-    private Button nodeAdd, nodeEdit, nodeRemove, nodeRefresh, nodeDesktop, nodeImport, nodeExport, nodeCheck;
+    private Button nodeEdit, nodeRemove, nodeRefresh, nodeDesktop, nodeImport, nodeExport, nodeCheck;
     private readonly TabPage nodesPage;
     private NodeEditor nodeEditor;
     private DesktopEditor desktopEditor;
@@ -1352,11 +1443,41 @@ internal sealed class DockWindow : Form
         nodeList.SelectedIndexChanged += delegate { SetCatalogButtons(); };
         content.Controls.Add(nodeList, 0, 1);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoSize = true };
-        nodeAdd = ActionButton("Aggiungi", () => EditNode(null));
+        Button device = null;
+        device = ActionButton("Aggiungi dispositivo", async () => {
+            device.Enabled = false;
+            try
+            {
+                using (var child = Process.Start(NodeCatalog.DeviceWindow()))
+                {
+                    if (child == null)
+                        throw new IOException("Impossibile aprire Aggiungi dispositivo.");
+                    Task<string> output = child.StandardOutput.ReadToEndAsync();
+                    Task<string> errors = child.StandardError.ReadToEndAsync();
+                    await Task.WhenAll(output, errors);
+                    child.WaitForExit();
+                    if (child.ExitCode != 0)
+                        throw new IOException("Impossibile aprire Aggiungi dispositivo. Verifica Discovery, Tk e il supporto QR.");
+                    var reply = NodeCatalog.Map(new JavaScriptSerializer().DeserializeObject(output.Result));
+                    if (NodeCatalog.Text(reply, "state") != "device_window")
+                        throw new IOException("Risposta di Aggiungi dispositivo non valida.");
+                    switch (NodeCatalog.Text(reply, "selection"))
+                    {
+                        case "closed": break;
+                        case "manual": EditNode(null); break;
+                        case "join": EditNode(null, true); break;
+                        case "pc": PairDevice(NodeCatalog.Text(reply, "bind")); break;
+                        default: throw new IOException("Azione di associazione non valida.");
+                    }
+                }
+            }
+            catch (Exception problem) { nodesStatus.Text = problem.Message; }
+            finally { device.Enabled = true; }
+        });
         nodeEdit = ActionButton("Modifica", () => EditNode(SelectedNode()), false);
         nodeRemove = ActionButton("Rimuovi", RemoveNode, false);
         nodeRefresh = ActionButton("Aggiorna", () => StartCatalog(new Dictionary<string, object> { { "action", "list" } }), false);
-        actions.Controls.AddRange(new Control[] { nodeAdd, nodeEdit, nodeRemove, nodeRefresh });
+        actions.Controls.AddRange(new Control[] { device, nodeEdit, nodeRemove, nodeRefresh });
         content.Controls.Add(actions, 0, 2);
         var invitations = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoSize = true };
         nodeImport = ActionButton("Importa invito", ImportInvitation, false);
@@ -1367,7 +1488,10 @@ internal sealed class DockWindow : Form
         var desktopActions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         desktopActions.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         desktopActions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        nodeDesktop = ActionButton("Layout desktop e prerequisiti", EditDesktop, false);
+        nodeDesktop = ActionButton("Layout desktop e prerequisiti", () => {
+            var selected = SelectedNode();
+            EditDesktop(selected == null ? null : NodeCatalog.Text(selected, "id"));
+        }, false);
         nodeDesktop.Anchor = AnchorStyles.Left;
         desktopActions.Controls.Add(nodeDesktop, 0, 0);
         desktopActions.Controls.Add(new Label { Text = "Per condividere mouse, tastiera e appunti usa «Avvia gruppo».", Dock = DockStyle.Fill,
@@ -1385,21 +1509,22 @@ internal sealed class DockWindow : Form
 
     private void SetCatalogButtons()
     {
-        if (nodeAdd == null)
+        if (nodeEdit == null)
             return;
         var selected = SelectedNode();
         bool available = nodesSnapshot != null && !nodesBusy;
         var registry = nodesSnapshot != null && nodesSnapshot["registry"] != null
             ? NodeCatalog.Map(nodesSnapshot["registry"]) : null;
-        nodeAdd.Enabled = available;
-        nodeAdd.Text = available && registry == null ? "Registra questo PC" : "Aggiungi";
         nodeEdit.Enabled = available && selected != null;
         nodeRemove.Enabled = available && selected != null && registry != null
             && NodeCatalog.Text(selected, "id") != NodeCatalog.Text(registry, "local");
         nodeRefresh.Enabled = !nodesBusy;
         nodeList.Enabled = !nodesBusy;
         if (nodeDesktop != null)
+        {
             nodeDesktop.Enabled = available && registry != null && managedSession == null && !managedUncertain;
+            nodeDesktop.Text = selected == null ? "Layout desktop e prerequisiti" : "Configura gruppo con questo nodo";
+        }
         if (nodeImport != null)
             nodeImport.Enabled = nodeExport.Enabled = available && registry != null;
         if (nodeCheck != null)
@@ -1478,7 +1603,7 @@ internal sealed class DockWindow : Form
         }
     }
 
-    private void EditNode(Dictionary<string, object> node)
+    private void EditNode(Dictionary<string, object> node, bool join = false)
     {
         if (nodesSnapshot == null || nodesBusy)
             return;
@@ -1490,6 +1615,22 @@ internal sealed class DockWindow : Form
         nodeEditor = new NodeEditor(this, node);
         nodeEditor.FormClosed += delegate { nodeEditor = null; };
         nodeEditor.Show(this);
+        if (join)
+            nodeEditor.AcceptProfessional();
+    }
+
+    private void PairDevice(string bind)
+    {
+        using (var dialog = new ProfessionalPairEditor(this, bind))
+        {
+            dialog.ShowDialog(this);
+            if (dialog.AssociatedNode == null)
+                return;
+            if (dialog.LayoutRequested)
+                ConfigureDesktopGroupFor(dialog.AssociatedNode);
+            else
+                StartCatalog(new Dictionary<string, object> { { "action", "list" } });
+        }
     }
 
     private void ImportInvitation()
@@ -1572,37 +1713,54 @@ internal sealed class DockWindow : Form
         });
     }
 
-    private void EditDesktop()
+    private void EditDesktop(string nodeId = null)
     {
+        if (closePending)
+            return;
         if (managedSession != null || managedUncertain)
         {
             SetGroupStatus("Ferma il gruppo prima di modificarne la disposizione.", "stopping");
+            nodesStatus.Text = "Ferma il gruppo prima di modificarne la disposizione.";
             return;
         }
         if (nodesBusy || nodesSnapshot == null || nodesSnapshot["registry"] == null)
             return;
+        if (nodeId != null && !NodeCatalog.Items(NodeCatalog.Map(nodesSnapshot["registry"])["nodes"])
+            .Select(NodeCatalog.Map).Any(node => NodeCatalog.Text(node, "id") == nodeId))
+        {
+            nodesStatus.Text = "Il nodo non è più nel catalogo.";
+            return;
+        }
         if (desktopEditor != null)
         {
             desktopEditor.Activate();
+            if (nodeId != null)
+                desktopEditor.IncludeNode(nodeId);
             return;
         }
-        desktopEditor = new DesktopEditor(this);
+        desktopEditor = new DesktopEditor(this, nodeId);
         desktopEditor.FormClosed += delegate { desktopEditor = null; };
         desktopEditor.Show(this);
     }
 
     private void ConfigureDesktopGroup()
     {
+        ConfigureDesktopGroupFor(null);
+    }
+
+    private void ConfigureDesktopGroupFor(string nodeId)
+    {
         if (managedSession != null || managedUncertain)
         {
             SetGroupStatus("Ferma il gruppo prima di modificarne la disposizione.", "stopping");
+            nodesStatus.Text = "Ferma il gruppo prima di modificarne la disposizione.";
             return;
         }
         if (nodesBusy)
             return;
         if (desktopEditor != null)
         {
-            desktopEditor.Activate();
+            EditDesktop(nodeId);
             return;
         }
         StartCatalog(new Dictionary<string, object> { { "action", "list" } }, received: reply => {
@@ -1618,7 +1776,7 @@ internal sealed class DockWindow : Form
                     nodesStatus.Text = "Registra questo PC nel catalogo prima di configurare il gruppo di schermi.";
                 }
                 else
-                    EditDesktop();
+                    EditDesktop(nodeId);
             }));
         });
     }
@@ -2001,7 +2159,14 @@ internal sealed class DockWindow : Form
                 return profile + "; esecuzione generale " + native;
             }
             if (name == "worker" && state == "unverified") return "Servizio autonomo non verificato";
-            if (name == "desktop" && state == "unchecked") return "Consensi e sessione desktop non verificati";
+            if (name == "desktop")
+            {
+                if (state == "unchecked") return "Consensi e sessione desktop non verificati";
+                if (state == "verified") return "Runtime desktop e supervisore verificati. Il consenso grafico si controlla all’avvio del gruppo.";
+                if (state == "not_installed") return "Componente desktop da installare sul nodo.";
+                if (state == "requires_update") return "Aggiorna Vincula Core sul nodo per la verifica desktop.";
+                if (state == "unavailable") return "Verifica la sessione grafica, il componente desktop e l’eventuale gruppo già attivo.";
+            }
             return "Non verificato";
         }
 
@@ -2414,7 +2579,7 @@ internal sealed class DockWindow : Form
         private bool saving, adjusting;
         private string currentPrimary;
 
-        internal DesktopEditor(DockWindow parent)
+        internal DesktopEditor(DockWindow parent, string nodeId)
         {
             owner = parent;
             revision = parent.nodesSnapshot["revision"];
@@ -2561,7 +2726,24 @@ internal sealed class DockWindow : Form
             };
             FormClosed += delegate { tips.Dispose(); };
             UpdateMap();
+            if (nodeId != null)
+                IncludeNode(nodeId);
             FormClosing += delegate(object sender, FormClosingEventArgs args) { args.Cancel = saving; };
+        }
+
+        internal void IncludeNode(string nodeId)
+        {
+            if (saving)
+                return;
+            var member = members.FirstOrDefault(item => item.Id == nodeId);
+            if (member == null)
+            {
+                message.Text = "Salva o chiudi questo layout prima di aggiungere il nuovo nodo.";
+                return;
+            }
+            member.Selected.Checked = true;
+            if (member.Selected.Checked)
+                screenChoice.SelectedItem = screenChoice.Items.Cast<Choice>().First(item => item.Id == nodeId);
         }
 
         private void AddRow(Control control)
@@ -2830,6 +3012,344 @@ internal sealed class DockWindow : Form
         }
     }
 
+    private sealed class ProfessionalPairEditor : Form
+    {
+        private sealed class Network
+        {
+            internal string Name;
+            internal string Address;
+            public override string ToString() { return Name + " · " + Address; }
+        }
+
+        private sealed class Controller
+        {
+            internal string Id;
+            internal string Name;
+            public override string ToString() { return Name; }
+        }
+
+        private readonly ComboBox mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        private readonly Label networkLabel = new Label { Text = "Rete del nuovo computer", AutoSize = true };
+        private readonly ComboBox networks = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        private readonly Label peerLabel = new Label { AutoSize = true };
+        private readonly CheckedListBox controllers = new CheckedListBox { CheckOnClick = true };
+        private readonly CheckedListBox initiators = new CheckedListBox { CheckOnClick = true };
+        private readonly Panel peers = new Panel { Dock = DockStyle.Fill, Height = 88 };
+        private readonly Label status = new Label { Dock = DockStyle.Fill };
+        private readonly Button create;
+        private readonly Button close;
+        private readonly Button addToLayout;
+        private string origin;
+        private Process child;
+        private bool busy;
+        private bool verifying;
+        private bool cancelRequested;
+        private bool closePending;
+        private bool groupSupported;
+        private readonly string preferredBind;
+
+        internal string AssociatedNode { get; private set; }
+        internal bool LayoutRequested { get; private set; }
+
+        internal ProfessionalPairEditor(Form parent, string preferredBind = null)
+        {
+            this.preferredBind = preferredBind;
+            Text = "Associa un nodo Professional";
+            BackColor = Canvas;
+            ForeColor = Ink;
+            Font = parent.Font;
+            MinimumSize = new Size(480, 340);
+            ClientSize = new Size(550, 344);
+            StartPosition = FormStartPosition.CenterParent;
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7,
+                Padding = new Padding(16) };
+            for (int row = 0; row < 5; row++)
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            Controls.Add(layout);
+            mode.Dock = DockStyle.Top;
+            mode.BackColor = Inset;
+            mode.ForeColor = Ink;
+            mode.AccessibleName = "Tipo di associazione";
+            mode.Items.AddRange(new[] { "Questo controller", "Gruppo di controller", "Autorizza raccolta dei ticket" });
+            mode.SelectedIndex = 0;
+            layout.Controls.Add(mode, 0, 0);
+            layout.Controls.Add(networkLabel, 0, 1);
+            networks.Dock = DockStyle.Top;
+            networks.BackColor = Inset;
+            networks.ForeColor = Ink;
+            networks.AccessibleName = "Rete del nuovo computer";
+            layout.Controls.Add(networks, 0, 2);
+            layout.Controls.Add(peerLabel, 0, 3);
+            foreach (var list in new[] { controllers, initiators })
+            {
+                list.Dock = DockStyle.Fill;
+                list.BackColor = Inset;
+                list.ForeColor = Ink;
+                list.IntegralHeight = false;
+                list.ItemCheck += delegate { BeginInvoke((Action)SetControls); };
+                peers.Controls.Add(list);
+            }
+            controllers.AccessibleName = "Controller che emettono i ticket";
+            initiators.AccessibleName = "Origini abilitate alla raccolta";
+            layout.Controls.Add(peers, 0, 4);
+            status.Margin = new Padding(0, 12, 0, 6);
+            status.ForeColor = Muted;
+            layout.Controls.Add(status, 0, 5);
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+            create = ActionButton("Crea ticket", Start);
+            close = ActionButton("Chiudi", Close, false);
+            addToLayout = ActionButton("Aggiungi al gruppo di schermi", () => { LayoutRequested = true; Close(); });
+            actions.Controls.Add(close);
+            actions.Controls.Add(create);
+            actions.Controls.Add(addToLayout);
+            layout.Controls.Add(actions, 0, 6);
+            networks.SelectedIndexChanged += delegate { SetControls(); };
+            mode.SelectedIndexChanged += delegate { SetControls(); };
+            Shown += LoadNetworks;
+            FormClosing += delegate(object sender, FormClosingEventArgs args) {
+                if (!busy)
+                    return;
+                args.Cancel = true;
+                closePending = true;
+                if (!verifying)
+                    CancelWait();
+            };
+            SetControls();
+        }
+
+        private void SetControls()
+        {
+            bool ready = !busy && AssociatedNode == null && origin != null;
+            bool group = mode.SelectedIndex == 1;
+            bool delegateTickets = mode.SelectedIndex == 2;
+            mode.Visible = groupSupported;
+            mode.Enabled = ready;
+            networkLabel.Visible = networks.Visible = !group;
+            networks.Enabled = ready;
+            peerLabel.Visible = peers.Visible = group || delegateTickets;
+            peerLabel.Text = group ? controllers.AccessibleName : initiators.AccessibleName;
+            controllers.Visible = group;
+            initiators.Visible = delegateTickets;
+            peers.Enabled = ready;
+            create.Text = delegateTickets ? "Salva delega" : "Crea ticket";
+            create.Visible = AssociatedNode == null;
+            create.Enabled = ready && (group ? controllers.CheckedItems.Count >= 2 && controllers.CheckedItems.Count <= 16
+                                             : networks.SelectedItem != null);
+            addToLayout.Visible = !busy && AssociatedNode != null;
+            close.Text = busy && !verifying ? "Annulla" : "Chiudi";
+            close.Enabled = !busy || (!verifying && !cancelRequested);
+        }
+
+        private static void AddPeer(CheckedListBox list, Dictionary<string, object> peer, bool enabled)
+        {
+            string peerId = NodeCatalog.Text(peer, "id");
+            Guid identity;
+            if (!Guid.TryParseExact(peerId, "D", out identity) || peerId != identity.ToString())
+                throw new IOException("Identità del controller non valida.");
+            if (!list.Items.Cast<Controller>().Any(item => item.Id == peerId))
+                list.Items.Add(new Controller { Id = peerId, Name = NodeCatalog.Text(peer, "label") }, enabled);
+        }
+
+        private void CancelWait()
+        {
+            cancelRequested = true;
+            status.Text = "Chiusura dell’attesa in corso…";
+            try { if (child != null) child.StandardInput.Close(); }
+            catch (IOException) { }
+            SetControls();
+        }
+
+        private async void LoadNetworks(object sender, EventArgs args)
+        {
+            await Run("options", reply => {
+                Guid id;
+                if (NodeCatalog.Text(reply, "state") != "options"
+                    || !Guid.TryParseExact(NodeCatalog.Text(reply, "origin"), "D", out id))
+                    throw new IOException("Le opzioni di associazione non sono valide.");
+                origin = id.ToString();
+                foreach (var item in NodeCatalog.Items(reply["networks"]))
+                {
+                    var network = NodeCatalog.Map(item);
+                    string address = NodeCatalog.Text(network, "address");
+                    System.Net.IPAddress ip;
+                    if (!System.Net.IPAddress.TryParse(address, out ip)
+                        || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork || address != ip.ToString())
+                        throw new IOException("Discovery ha restituito un indirizzo non valido.");
+                    networks.Items.Add(new Network { Name = NodeCatalog.Text(network, "name"), Address = address });
+                }
+                if (networks.Items.Count == 1)
+                    networks.SelectedIndex = 0;
+                groupSupported = reply.ContainsKey("controllers") && reply.ContainsKey("delegation");
+                if (groupSupported)
+                {
+                    var delegation = NodeCatalog.Map(reply["delegation"]);
+                    string bind = NodeCatalog.Text(delegation, "bind");
+                    foreach (Network network in networks.Items)
+                        if (network.Address == bind)
+                            networks.SelectedItem = network;
+                    var enabled = NodeCatalog.Items(delegation["initiators"]).Select(item => Convert.ToString(item)).ToArray();
+                    foreach (var choice in new[] { controllers, initiators })
+                    {
+                        foreach (var item in NodeCatalog.Items(reply[choice == controllers ? "controllers" : "initiators"]))
+                        {
+                            var peer = NodeCatalog.Map(item);
+                            AddPeer(choice, peer, choice == initiators && enabled.Contains(NodeCatalog.Text(peer, "id")));
+                        }
+                    }
+                }
+                foreach (Network network in networks.Items)
+                    if (network.Address == preferredBind)
+                        networks.SelectedItem = network;
+                if (networks.Items.Count == 0 && controllers.Items.Count >= 2)
+                    mode.SelectedIndex = 1;
+                status.Text = "Scegli il controller o il gruppo che userà il nuovo nodo.";
+                return true;
+            }, "Caricamento delle reti disponibili…");
+        }
+
+        private async void Start()
+        {
+            var network = networks.SelectedItem as Network;
+            bool group = mode.SelectedIndex == 1;
+            if (busy || (!group && network == null))
+                return;
+            if (mode.SelectedIndex == 2)
+            {
+                string delegation = String.Concat(initiators.CheckedItems.Cast<Controller>().Select(c => " --initiator " + c.Id));
+                await Run("configure-ticket-provider --bind " + network.Address + delegation, reply => {
+                    if (NodeCatalog.Text(reply, "state") != "configured")
+                        throw new IOException("Il Core non ha confermato il salvataggio della delega.");
+                    AddPeer(controllers, NodeCatalog.Map(reply["controller"]), false);
+                    status.Text = "Delega salvata per le origini selezionate.";
+                    return true;
+                }, "Salvataggio della delega…");
+                return;
+            }
+            var selected = controllers.CheckedItems.Cast<Controller>().ToArray();
+            if (group && (selected.Length < 2 || selected.Length > 16))
+                return;
+            string path;
+            using (var dialog = new SaveFileDialog { Title = "Salva il ticket di associazione",
+                FileName = group ? "vincula-gruppo.json" : "vincula-ticket.json",
+                DefaultExt = "json", Filter = "Ticket Vincula (*.json)|*.json",
+                CheckPathExists = true, OverwritePrompt = false })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+                path = dialog.FileName;
+            }
+            if (File.Exists(path) || Directory.Exists(path))
+            {
+                status.Text = "Il file esiste già. Scegli un nome nuovo per il ticket.";
+                return;
+            }
+            string action = group
+                ? "collect-tickets --cancel-stdin" + String.Concat(selected.Select(c => " --controller " + c.Id))
+                : "pair --origin " + origin + " --bind " + network.Address;
+            await Run(action + " --ticket-output \"" + path + "\"",
+                reply => {
+                    switch (NodeCatalog.Text(reply, "state"))
+                    {
+                        case "ticket":
+                            status.Text = "Invia il file al proprietario e lascia aperta questa finestra.\r\n" + path;
+                            return false;
+                        case "verifying":
+                            verifying = true;
+                            status.Text = "Associazione ricevuta. Verifica del nodo via SSH…";
+                            SetControls();
+                            return false;
+                        case "active":
+                            Guid node;
+                            if (!Guid.TryParseExact(NodeCatalog.Text(reply, "node"), "D", out node))
+                                throw new IOException("Il Core non ha restituito l’identità del nodo attivato.");
+                            AssociatedNode = node.ToString();
+                            status.Text = "Nodo associato e disponibile agli agenti MCP.\r\n" + node;
+                            return true;
+                        case "activation_pending":
+                            status.Text = "Associazione salvata. MCP riproverà la verifica automaticamente.";
+                            return true;
+                        case "group-results":
+                            var results = NodeCatalog.Items(reply["controllers"]).Select(NodeCatalog.Map).ToArray();
+                            var active = results.Where(row => NodeCatalog.Text(row, "status") == "active").ToArray();
+                            var local = active.FirstOrDefault(row => NodeCatalog.Text(row, "controller_id") == origin);
+                            if (local != null)
+                            {
+                                Guid localNode;
+                                if (!Guid.TryParseExact(NodeCatalog.Text(local, "node_id"), "D", out localNode))
+                                    throw new IOException("Il Core non ha restituito l’identità del nodo attivato.");
+                                AssociatedNode = localNode.ToString();
+                            }
+                            status.Text = "Nodo disponibile via MCP su " + active.Length + " di " + results.Length + " controller.";
+                            return true;
+                        case "cancelled":
+                            status.Text = "Attesa dell’associazione terminata.";
+                            return true;
+                        default:
+                            throw new IOException("Stato dell’associazione non valido.");
+                    }
+                }, "Preparazione del ticket…");
+        }
+
+        private async Task Run(string arguments, Func<Dictionary<string, object>, bool> handle, string message)
+        {
+            busy = true;
+            verifying = cancelRequested = false;
+            status.ForeColor = Muted;
+            status.Text = message;
+            SetControls();
+            try
+            {
+                using (var process = Process.Start(NodeCatalog.ProfessionalCommand(arguments)))
+                {
+                    child = process;
+                    var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+                    string terminal = null;
+                    Exception failure = null;
+                    try
+                    {
+                        var json = new JavaScriptSerializer { MaxJsonLength = 32768 };
+                        string line;
+                        while ((line = await process.StandardOutput.ReadLineAsync()) != null)
+                        {
+                            if (terminal != null)
+                                throw new IOException("Il Core ha restituito più esiti per l’associazione.");
+                            var reply = NodeCatalog.Map(json.DeserializeObject(line));
+                            if (NodeCatalog.Text(reply, "state") == "failed")
+                                throw new IOException(NodeCatalog.Text(reply, "message", "Associazione non completata."));
+                            if (handle(reply))
+                                terminal = NodeCatalog.Text(reply, "state");
+                        }
+                    }
+                    catch (Exception error) { failure = error; }
+                    try { process.StandardInput.Close(); }
+                    catch (IOException) { }
+                    await Task.Run(() => process.WaitForExit());
+                    await stderr;
+                    child = null;
+                    if (failure != null)
+                        throw failure;
+                    if (terminal == null || (process.ExitCode != 0 && terminal != "group-results"))
+                        throw new IOException("Il Core si è chiuso senza confermare l’associazione.");
+                }
+            }
+            catch (Exception error)
+            {
+                AssociatedNode = null;
+                status.Text = error.Message;
+                status.ForeColor = Danger;
+            }
+            finally
+            {
+                busy = false;
+                SetControls();
+                if (closePending)
+                    Close();
+            }
+        }
+    }
+
     private sealed class NodeEditor : Form
     {
         private readonly DockWindow owner;
@@ -2873,6 +3393,11 @@ internal sealed class DockWindow : Form
             form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             viewport.Controls.Add(form);
             layout.Controls.Add(viewport, 0, 0);
+            if (existing == null && registry != null)
+            {
+                AddControl(ActionButton("Associa un nodo Professional", PairProfessional));
+                AddControl(ActionButton("Associa questo PC", AcceptProfessional, false));
+            }
             string suggestedId = "";
             if (local)
                 suggestedId = Guid.NewGuid().ToString();
@@ -2915,6 +3440,62 @@ internal sealed class DockWindow : Form
             actions.Controls.Add(save);
             layout.Controls.Add(actions, 0, 2);
             FormClosing += delegate(object sender, FormClosingEventArgs args) { args.Cancel = saving; };
+        }
+
+        private void PairProfessional()
+        {
+            string nodeId;
+            bool showLayout;
+            using (var dialog = new ProfessionalPairEditor(this))
+            {
+                dialog.ShowDialog(this);
+                nodeId = dialog.AssociatedNode;
+                if (nodeId == null)
+                    return;
+                showLayout = dialog.LayoutRequested;
+            }
+            Close();
+            if (showLayout)
+                owner.ConfigureDesktopGroupFor(nodeId);
+            else
+                owner.StartCatalog(new Dictionary<string, object> { { "action", "list" } });
+        }
+
+        internal async void AcceptProfessional()
+        {
+            if (saving)
+                return;
+            string fileName;
+            using (var dialog = new OpenFileDialog { Title = "Seleziona il ticket del controller",
+                Filter = "Ticket Vincula (*.json)|*.json", CheckFileExists = true })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+                fileName = dialog.FileName;
+            }
+            saving = true;
+            form.Enabled = save.Enabled = false;
+            try
+            {
+                string ticket = NodeCatalog.ReadPublicText(fileName, 32768);
+                string controllers = await NodeCatalog.PreviewProfessional(ticket);
+                string summary = controllers +
+                    "\r\n\r\nI controller elencati potranno eseguire programmi con i permessi di questo account.";
+                if (MessageBox.Show(this, summary, "Associa con accesso Full", MessageBoxButtons.OKCancel,
+                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
+                    return;
+                message.Text = "Associazione Professional in corso…";
+                message.Text = await NodeCatalog.JoinProfessional(ticket);
+            }
+            catch (Exception error)
+            {
+                message.Text = error is ArgumentException ? "Il file del ticket non è valido." : error.Message;
+            }
+            finally
+            {
+                saving = false;
+                form.Enabled = save.Enabled = true;
+            }
         }
 
         private void AddField(string key, string caption, string value, bool editable = true)

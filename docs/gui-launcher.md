@@ -26,6 +26,11 @@ Windows. Il programma nativo gestisce l’istanza unica: se una finestra è già
 aperta o ridotta a icona, la riporta in primo piano. Il launcher non deve
 bloccare questo passaggio interrogando prima il mutex dell’applicazione.
 
+Il pacchetto della GUI può aggiornare il controller in primo piano
+`agent/desktop_app.py` tramite un hash nel manifest della GUI. Il launcher
+verifica separatamente la copia installata secondo il manifest del supporto.
+Gli altri file di supporto devono corrispondere in entrambe le copie.
+
 Gli errori del launcher producono un codice JSON e una finestra di errore
 visibile anche con `pythonw.exe`, che normalmente non mostra una console.
 Il messaggio contiene un codice fisso, senza percorsi o dettagli di credenziali.

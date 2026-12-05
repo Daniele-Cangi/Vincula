@@ -101,6 +101,31 @@ class GuiLauncherTests(unittest.TestCase):
         (self.root / 'outputs/Linux Dock/Linux Dock.exe').write_bytes(b'changed native binary')
         self.failure('native-GUI-pin-mismatch')
 
+    def test_windows_foreground_controller_has_a_separate_release_pin(self):
+        installed = self.support / 'desktop_app.py'
+        installed.write_bytes(b'installed desktop controller')
+        controller = self.root / 'agent/desktop_app.py'
+        controller.write_bytes(b'updated Windows desktop controller')
+        manifest_path = self.root / 'gui-manifest.json'
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest['support_manifest']['files']['desktop_app.py'] = launcher.sha(installed)
+        manifest['files']['agent/desktop_app.py'] = launcher.sha(controller)
+        manifest_path.write_text(json.dumps(manifest))
+        released = self.base / launcher.sha(manifest_path)
+        self.root.rename(released)
+        with patch.object(launcher, 'root', released):
+            with patch.object(launcher.subprocess, 'call', return_value=0) as call:
+                self.assertEqual(0, launcher.run())
+                call.assert_called_once()
+            installed.write_bytes(b'changed installed controller')
+            self.failure('desktop-support-integrity-failed')
+            installed.write_bytes(b'installed desktop controller')
+            with patch.object(launcher, '_is_windows', return_value=False):
+                with self.assertRaisesRegex(launcher.LaunchFailure, '^desktop-support-integrity-failed$'):
+                    launcher.main()
+            (released / 'agent/desktop_app.py').write_bytes(b'changed Windows controller')
+            self.failure('gui-file-integrity-failed')
+
     def test_every_existing_manifest_support_and_catalog_gate_remains(self):
         cases = [('release-pin-mismatch', self.root / 'gui-manifest.json', b'{}'),
                  ('gui-file-integrity-failed', self.root / 'launch.json', b'changed launch configuration'),

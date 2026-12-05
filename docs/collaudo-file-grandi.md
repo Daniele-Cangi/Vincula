@@ -1,5 +1,36 @@
 # Collaudo del primo protocollo per file grandi
 
+## Ripresa su Wi-Fi da Ubuntu a Kali
+
+Il candidato `747ba28` ha pubblicato un file sintetico di **67.108.885 byte**
+in 17 blocchi tramite il comando Core vincolato e OpenSSH via Wi-Fi. Ubuntu
+ha ospitato l’autorità del trasferimento. I due endpoint hanno usato
+database, worker e cartelle di prova, con profilo Full e quote attive.
+
+1. Il primo server MCP ha creato il trasferimento e ha consegnato
+   **8.388.608 byte**. La sessione stdio è stata chiusa.
+2. Un nuovo client MCP su Ubuntu ha recuperato gli UUID originali degli
+   endpoint e gli 8 MiB verificati. Ha eseguito Stop e Resume e il
+   destinatario ha conservato i blocchi già ricevuti.
+3. I contatori delle chiamate di avanzamento sommano **67.108.885 byte
+   di payload**. Il prefisso è stato verificato alla ripresa e la
+   pubblicazione ha prodotto SHA-256
+   `fcedf8f917daec813444d182cc31521d6058351c72d6eb192aceb479d4aa1f6f`,
+   identico alla sorgente. Il cleanup ha liberato le prenotazioni
+   e il digest del file pubblicato è rimasto identico.
+
+La prima prova ha raggiunto 36 MiB verificati entro il limite di 210 secondi
+impostato nel banco di prova. Il secondo collaudo ha usato una finestra
+più ampia e fino a otto blocchi per chiamata. Sono trascorsi **318,953
+secondi** dall’invio del piano alla ricevuta di pubblicazione, inclusi
+preparazione, chiusura del client, Stop e Resume. È una misura end to end
+di una singola prova. Rimangono da qualificare, su questa rotta, l’avanzamento
+autonomo senza client MCP e la ripresa da un altro computer.
+
+La chiave e il listener usati dal collaudo erano temporanei. Il listener
+accettava l’indirizzo Wi-Fi di Ubuntu e il comando Core del profilo
+isolato di Kali.
+
 Questo resoconto riguarda il [primo incremento](large-file-protocol.md),
 sviluppato sopra l’head `85f559a` della PR #27. Non è un rollout produttivo né
 il completamento del [piano per dataset grandi](large-file-transfers.md).

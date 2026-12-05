@@ -255,6 +255,29 @@ class LocalSetupTests(unittest.TestCase):
             jobs.initialize_schema(database, state_id=str(uuid4()))
         self.assertEqual(setup._state(database), state_id)
 
+    def test_legacy_schema_replay_rolls_back_and_preserves_existing_state(self):
+        database = self.home / 'legacy.sqlite3'
+        state_id, orphan_id, queued_id = (str(uuid4()) for _ in range(3))
+        jobs.initialize_schema(database, state_id=state_id)
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE policy SET mode='full'")
+            db.executemany("INSERT INTO jobs VALUES(?, 'sample', ?, 'queued', NULL, 1, NULL)",
+                           [(orphan_id, '[]'), (queued_id, '["sample"]')])
+        with patch.object(jobs, 'schema_scripts', return_value=(
+                'CREATE TABLE partial(x);', "UPDATE policy SET mode='ask';", 'THIS IS INVALID SQL;')):
+            with self.assertRaises(sqlite3.Error):
+                jobs.initialize_schema(database)
+        with closing(sqlite3.connect(database)) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='partial'").fetchone())
+            self.assertEqual(db.execute('SELECT mode FROM policy').fetchone()[0], 'full')
+            self.assertEqual(db.execute('SELECT state FROM jobs WHERE id=?', (orphan_id,)).fetchone()[0], 'queued')
+
+        jobs.initialize_schema(database)
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute('SELECT state_id FROM resource_identity').fetchone()[0], state_id)
+            self.assertEqual(db.execute('SELECT mode FROM policy').fetchone()[0], 'full')
+            self.assertEqual(dict(db.execute('SELECT id,state FROM jobs')), {orphan_id: 'cancelled', queued_id: 'queued'})
+
     def test_fresh_schema_lock_precedes_empty_check_and_preserves_a_concurrent_database(self):
         database = self.home / 'racing.sqlite3'
         foreign_state, foreign_job = str(uuid4()), str(uuid4())

@@ -83,6 +83,43 @@ class CatalogSelectionTests(unittest.TestCase):
         reply = bridge.request({"action": "list"})
         self.assertEqual(reply, nodes.snapshot(self.selected))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop receiver")
+    def test_gtk_join_sends_ticket_only_over_stdin_and_requires_an_offer(self):
+        source = Path(nodes.__file__).resolve().parent.parent / "outputs/Windows Dock/node_catalog.py"
+        spec = importlib.util.spec_from_file_location("catalog_join_bridge", source)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        path = self.home / "professional-ticket.json"
+        controller = str(uuid4())
+        ticket = json.dumps({"controller_id": controller, "host": "192.0.2.1",
+                             "token": "temporary-fixture-secret"}).encode("ascii")
+        path.write_bytes(ticket)
+        preview = {"state": "preview", "controllers": [{"controller_id": controller, "host": "192.0.2.1"}]}
+        command = ["/usr/bin/vincula-core", "professional", "join-preview"]
+        response = subprocess.CompletedProcess(command, 0, json.dumps(preview).encode("ascii"))
+        with patch.object(bridge.subprocess, "run", return_value=response) as run:
+            approved, identities = bridge.professional_ticket(path)
+        run.assert_called_once_with(command, input=ticket, capture_output=True, timeout=15, check=True)
+        self.assertEqual((approved, identities), (ticket, [f"192.0.2.1 · {controller}"]))
+        path.write_text('{"token":"replacement-ticket"}', encoding="ascii")
+        command = ["/usr/bin/vincula-core", "join"]
+        response = subprocess.CompletedProcess(command, 0,
+            b'{"ok":true,"status":"offer_submitted","discovery_presence":"registered"}')
+        with patch.object(bridge.subprocess, "run", return_value=response) as run:
+            self.assertIn("Discovery sta pubblicando", bridge.join_professional(approved))
+        run.assert_called_once_with(command, input=ticket, capture_output=True, timeout=240)
+        response = subprocess.CompletedProcess(command, 1, b"", ticket)
+        with patch.object(bridge.subprocess, "run", return_value=response):
+            with self.assertRaises(bridge.CatalogError) as error:
+                bridge.join_professional(approved)
+        self.assertNotIn("temporary-fixture-secret", str(error.exception))
+        response = subprocess.CompletedProcess(command, 0, b'{"ok":true,"status":"prepared"}')
+        with patch.object(bridge.subprocess, "run", return_value=response), self.assertRaises(bridge.CatalogError):
+            bridge.join_professional(approved)
+        reply = b'{"ok":false,"status":"group_offer_results","submitted":1,"controllers":[{},{}]}'
+        with patch.object(bridge.subprocess, "run", return_value=subprocess.CompletedProcess(command, 1, reply)):
+            self.assertEqual(bridge.join_professional(approved), "1 di 2 controller hanno ricevuto i dati.")
+
     def test_explicit_override_wins_without_reading_broken_selection(self):
         self.selection.write_bytes(b"not-json")
         with patch.dict(os.environ, VINCULA_NODE_REGISTRY=str(self.default)):

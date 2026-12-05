@@ -145,9 +145,11 @@ class CoreServiceTests(unittest.TestCase):
         fixture = """from pathlib import Path
 import sqlite3
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from types import SimpleNamespace
 ROOT=Path(HOME_STATE)
 DATABASE=ROOT/'jobs.sqlite3'
+_EXPECTED_CORE_STATE=ContextVar("expected_core_state_id",default=None)
 @contextmanager
 def transaction():
  with closing(sqlite3.connect(DATABASE)) as db, db:

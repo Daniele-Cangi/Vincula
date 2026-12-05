@@ -259,16 +259,18 @@ class DesktopSupervisorTests(unittest.TestCase):
                 self.assertEqual(daemon.returncode, 0)
 
     def test_expiry_and_heartbeat_are_tied_to_the_exact_session(self):
-        self.start(lease=0.8)
+        # Exercise the real lease through separate native RPCs. The startup
+        # and socket round trips can take over a second on hosted Windows.
+        self.start(lease=3.0)
         plan = self.plan()
         children = self.run_plan(plan)
         wrong = desktop.request(self.directory, {"action": "heartbeat", "session_id": str(uuid4())})
         self.assertFalse(wrong["ok"])
-        for _ in range(3):
-            sleep(0.3)
+        for _ in range(4):
+            sleep(0.85)
             self.call("heartbeat", session_id=plan["session_id"])
         self.assertEqual(self.state()["state"], "running")
-        wait_until(lambda: self.state()["state"] == "expired")
+        wait_until(lambda: self.state()["state"] == "expired", timeout=10)
         wait_until(lambda: not any(alive(pid) for pid in children))
         self.assertFalse(desktop.request(self.directory, {"action": "heartbeat", "session_id": plan["session_id"]})["ok"])
 
@@ -694,7 +696,9 @@ class DesktopSupervisorTests(unittest.TestCase):
             self.close_guardian(process)
 
     def test_authorized_working_directory_is_preserved_with_confined_log(self):
-        self.start()
+        # This test checks the working directory and an explicit stop.
+        # Give Windows room for process startup and the intervening log read.
+        self.start(lease=20)
         working = desktop_security.private_directory(self.directory / "approved-work")
         plan = self.plan()
         command = plan["commands"][0]
@@ -704,8 +708,15 @@ class DesktopSupervisorTests(unittest.TestCase):
         log = Path(self.state()["components"][0]["log"])
         self.assertEqual(log, self.directory / plan["session_id"] / "input" / "stdout.log")
         self.assertIn("cwd=" + str(working), log.read_text())
-        self.call("stop")
-        wait_until(lambda: self.state()["state"] == "stopped")
+        requested = self.call("stop")
+        self.assertEqual(requested["reason"], "stopped", requested)
+
+        def stopped():
+            state = self.state()
+            self.assertIn(state["state"], {"stopping", "stopped"}, state)
+            return state["state"] == "stopped"
+
+        wait_until(stopped)
 
     def broaden_windows_acl(self, path):
         """Test-only fixture mutation, using fixed SID identifiers in temporary storage."""

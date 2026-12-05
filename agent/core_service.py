@@ -69,7 +69,7 @@ def table_digests(db):
     import hashlib
     tables = {}
     for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
-        if name not in {"policy", "direct_execution_policy", "worker_environment", "resource_worker"}:
+        if name not in {"policy", "direct_execution_policy", "worker_environment", "resource_worker", "terminal_worker"}:
             columns = {"large_file_workers": "generation",
                        "large_copy_worker_attestations": "generation,state_id",
                        "copy_binding_workers": "generation,state_id",
@@ -232,6 +232,22 @@ def large_file_busy(db):
     attempts = db.execute("SELECT count(*) FROM large_file_attempts WHERE cleanup_confirmed=0").fetchone()[0] if "large_file_attempts" in tables else 0
     return endpoints + attempts
 
+
+def worker_lock_owners(path, owner, proc=Path("/proc")):
+    if not path.exists():
+        return []
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == owner and info.st_nlink == 1, "Unsafe worker lock")
+    target = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
+    owners = []
+    for line in (proc / "locks").read_text().splitlines():
+        fields = line.split()
+        if len(fields) > 5 and fields[1] == "FLOCK":
+            major, minor, inode = fields[5].split(":")
+            if (int(major, 16), int(minor, 16), int(inode)) == target:
+                owners.append(int(fields[4]))
+    return owners
+
 def copy_io_busy(db):
     """Read-only idle backstop, never cleanup/reconcile someone else's copy.
 
@@ -251,7 +267,7 @@ def copy_io_busy(db):
     busy += db.execute("SELECT count(*) FROM copy_io_runs WHERE phase!='finished' "
                        "OR finished IS NULL OR reconciled!=1").fetchone()[0]
     busy += db.execute("SELECT count(*) FROM copy_io_claims WHERE released IS NULL").fetchone()[0]
-    for table in required:
+    for table in required | ({"copy_io_abandoned_reservations"} & tables):
         require(db.execute("SELECT count(*) FROM " + table + " AS evidence LEFT JOIN copy_io_runs AS run "
                            "ON run.run_id=evidence.run_id WHERE run.run_id IS NULL").fetchone()[0] == 0,
                 "Orphan copy I/O evidence prevents setup")
@@ -511,20 +527,7 @@ class Installer:
                        for snapshot in attestation_snapshots(db).values())
 
     def lock_owners(self):
-        path = self.state / "worker.lock"
-        if not path.exists():
-            return []
-        info = path.lstat()
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == self.account.pw_uid, "Unsafe worker lock")
-        target = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
-        result = []
-        for line in (self.paths.proc / "locks").read_text().splitlines():
-            fields = line.split()
-            if len(fields) > 5 and fields[1] == "FLOCK":
-                major, minor, inode = fields[5].split(":")
-                if (int(major, 16), int(minor, 16), int(inode)) == target:
-                    result.append(int(fields[4]))
-        return result
+        return worker_lock_owners(self.state / "worker.lock", self.account.pw_uid, self.paths.proc)
 
     def ready(self):
         state = self.show(UNIT)

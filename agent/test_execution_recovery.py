@@ -17,7 +17,7 @@ from threading import RLock
 import time
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import uuid4, uuid5
 
 import execution_plans
 import jobs
@@ -123,6 +123,46 @@ class ExecutionRecoveryTests(unittest.TestCase):
     def assert_success(self, result):
         self.assertTrue(all(part.error is None and part.job is not None for part in result.parts), result)
 
+    def test_preview_prices_missing_input_and_submits_only_prepared_assignments(self):
+        slow, fast = (task.candidates[0].model_dump() for task in self.tasks)
+        slow["estimated_seconds"] = 5
+        fast.update(estimated_seconds=2, setup_seconds=1)
+        copies = [{"bytes_to_copy": 4096, "sample_bytes": 2048, "sample_seconds": 2},
+                  {"bytes_to_copy": 1024, "sample_bytes": 2048, "sample_seconds": 4}]
+        cold = dict(fast, input_transfers=copies)
+        tasks = [server.ExecutionPreviewTask(candidates=[slow, cold]),
+                 server.ExecutionPreviewTask(candidates=[slow, fast]),
+                 server.ExecutionPreviewTask(candidates=[cold])]
+        preview = asyncio.run(server.preview_execution_plan(self.key, self.authority, tasks))
+        self.assertEqual(self.network.count(), 0)
+        self.assertEqual({request["action"] for _, request in self.network.calls}, {"resources"})
+        self.assertEqual([part.node_id for part in preview.parts], [self.left, self.right, self.right])
+        self.assertEqual([part.candidate_index for part in preview.parts], [0, 1, 0])
+        self.assertEqual([part.transfer_seconds for part in preview.parts], [0, 0, 6])
+        self.assertEqual(preview.parts[2].decision["setup_seconds"], 7)
+        submission = preview.submission
+        self.assertEqual([len(task.candidates) for task in submission.tasks], [1, 1, 1])
+        states = {part.node_id: part.expected_state_id for part in preview.parts}
+        self.assertEqual(submission.expected_destination_states, states)
+        self.network.offline.add(self.right)
+        with self.assertRaisesRegex(server.ToolError, "no eligible"):
+            asyncio.run(server.submit_execution_plan(**dict(submission)))
+        self.assertEqual(self.network.count(), 0)
+        self.network.offline.remove(self.right)
+        self.network.calls.clear()
+        self.network.sql(self.right, "UPDATE resource_identity SET state_id=?", (str(uuid4()),))
+        with self.assertRaisesRegex(server.ToolError, "do not match the preview"):
+            asyncio.run(server.submit_execution_plan(**dict(submission)))
+        self.assertEqual(self.network.count(), 0)
+        self.assertFalse(any(request.get("operation") == "store" for _, request in self.network.calls))
+        self.network.sql(self.right, "UPDATE resource_identity SET state_id=?", (str(states[self.right]),))
+        result = asyncio.run(server.submit_execution_plan(**dict(submission)))
+        self.assert_success(result)
+        self.assertEqual(result.manifest["version"], 1)
+        self.assertEqual(self.network.count(), 3)
+        self.assertEqual([part.node_id for part in result.parts], [self.left, self.right, self.right])
+        self.assertEqual(result.manifest["request"]["tasks"][2]["candidates"][0]["setup_seconds"], 7)
+
     def test_full_native_jobs_and_replicas_precede_effects_without_registration(self):
         result = self.submit()
         self.assert_success(result)
@@ -134,6 +174,36 @@ class ExecutionRecoveryTests(unittest.TestCase):
             execute = next(i for i, request in enumerate(calls) if request.get("operation") == "execute")
             self.assertLess(store, execute)
             self.assertEqual(self.network.sql(node, "SELECT COUNT(*) FROM programs")[0][0], 0)
+
+    def test_prepare_execution_inputs_returns_submission_only_after_published_receipt(self):
+        tasks = [server.ExecutionPreviewTask(**self.tasks[0].model_dump())]
+        preview = asyncio.run(server.preview_execution_plan(self.key, self.authority, tasks))
+        item = server.ExecutionInput(
+            source={"node_id": self.authority, "root": "shared", "path": "input.bin"},
+            destination={"node_id": self.left, "root": "shared", "path": "prepared.bin"},
+            expected_sha256="1" * 64)
+        key = uuid5(self.key, f"execution-input:{self.authority}:0")
+        dest_id = uuid5(key, "import")
+        pending = server.TransferReceipt(transfer_id=key, source=None, destination={
+            "id": dest_id, "operation": "import", "state": "pending", "root": "shared", "path": "prepared.bin",
+            "result": None})
+        published = pending.model_copy(update={"destination": pending.destination.model_copy(update={
+            "state": "completed", "result": {"sha256": item.expected_sha256, "size": 1}})})
+        with patch.object(server, "transfer_with_lock", side_effect=[pending, published]) as transfer:
+            waiting = asyncio.run(server.prepare_execution_inputs(preview.submission, [item]))
+            self.assertIsNone(waiting.submission)
+            self.assertEqual(waiting.transfers, [pending])
+            completed = asyncio.run(server.prepare_execution_inputs(preview.submission, [item]))
+            self.assertEqual(completed.submission, preview.submission)
+            self.assertEqual(completed.transfers, [published])
+            self.assertEqual([call.args for call in transfer.call_args_list],
+                             [(key, item.source, item.destination, item.expected_sha256)] * 2)
+            self.network.sql(self.left, "UPDATE resource_identity SET state_id=?", (str(uuid4()),))
+            with self.assertRaisesRegex(server.ToolError, "destination state changed"):
+                asyncio.run(server.prepare_execution_inputs(preview.submission, [item]))
+            self.assertEqual(transfer.call_count, 2)
+        self.assertEqual(self.network.count(), 0)
+        self.assertFalse(any(request.get("operation") == "store" for _, request in self.network.calls))
 
     def test_lost_execute_ack_and_repeated_submit_keep_original_job_ids(self):
         self.network.lost.add((self.left, "process", "execute"))
@@ -270,6 +340,34 @@ class ExecutionRecoveryTests(unittest.TestCase):
             results = list(pool.map(lambda body: asyncio.run(server.store_execution_authority(body)), [first, second]))
         self.assertEqual(results[0], results[1])
         self.assertEqual(self.network.count(), 0)
+
+    def test_preview_submission_checks_the_concurrent_authority_winner_before_replication(self):
+        tasks = [server.ExecutionPreviewTask(**self.tasks[0].model_dump())]
+        preview = asyncio.run(server.preview_execution_plan(self.key, self.authority, tasks))
+        replacement_id = str(uuid4())
+
+        def store_competing_manifest(node, request):
+            if node == self.authority and request.get("operation") == "store":
+                winner = deepcopy(request["manifest"])
+                winner["plan"][0]["expected_state_id"] = replacement_id
+                self.network.sql(self.left, "UPDATE resource_identity SET state_id=?", (replacement_id,))
+                self.network.before_request = None
+                self.network(node, {**request, "manifest": winner})
+
+        self.network.before_request = store_competing_manifest
+        for _ in range(2):
+            self.network.calls.clear()
+            with self.assertRaisesRegex(server.ToolError, "do not match the preview"):
+                asyncio.run(server.submit_execution_plan(**dict(preview.submission)))
+            self.assertEqual(self.network.count(), 0)
+            self.assertFalse(any(node == self.left and request.get("operation") == "store"
+                                 for node, request in self.network.calls))
+
+        refreshed = asyncio.run(server.preview_execution_plan(self.key, self.authority, tasks))
+        result = asyncio.run(server.submit_execution_plan(**dict(refreshed.submission)))
+        self.assert_success(result)
+        self.assertEqual(result.manifest["plan"][0]["expected_state_id"], replacement_id)
+        self.assertEqual(self.network.count(), 1)
 
     def test_slow_roundtrip_does_not_extend_destination_freshness(self):
         with patch.object(server, "monotonic", side_effect=[100, 106]):

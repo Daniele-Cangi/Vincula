@@ -234,6 +234,9 @@ class BatchRecoveryTests(unittest.TestCase):
         plan = batches.make_plan(self.key, self.kali, requested, {})
         alternate = {"version": 1, "kind": "batch", "id": str(self.key), "origin": self.kali,
                      "request": requested, "plan": plan}
+        original = dict(alternate, origin=self.origin, plan=batches.make_plan(self.key, self.origin, requested, {}))
+        self.assertEqual(self.network(self.windows, {"action": "plan", "operation": "store", "manifest": original})["state"],
+                         "stored")
         self.network(self.kali, {"action": "plan", "operation": "store", "manifest": alternate})
         self.network.calls.clear()
         with self.assertRaisesRegex(server.ToolError, "conflicting"):

@@ -96,6 +96,18 @@ def _cost_sum(values):
         raise ValueError("Execution cost is too large to represent.") from None
 
 
+def input_transfer_seconds(samples):
+    """Estimate pending data preparation from effective end-to-end copy samples."""
+    estimates = []
+    for sample in samples:
+        pending = _count(sample["bytes_to_copy"])
+        measured = _count(sample["sample_bytes"])
+        _require(measured > 0, "A transfer sample must contain copied bytes.")
+        duration = _number(sample["sample_seconds"], positive=True)
+        estimates.append((pending / measured) * duration)
+    return _cost_sum(estimates)
+
+
 def normalize_request(value):
     _require(isinstance(value, dict) and set(value) == {"tasks"}, "Declare independent execution tasks.")
     tasks = value["tasks"]

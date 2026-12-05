@@ -131,6 +131,48 @@ class LinuxInstallTests(unittest.TestCase):
             self.prepare()
         self.assertEqual(helper.read_bytes(), b'foreign bytes')
 
+    def test_association_uses_an_activated_upgrade_without_replacing_installation_identity(self):
+        import receiver_bootstrap as receiver
+
+        prepared = self.prepare()
+        state_id = prepared['core']['state_id']
+        intent = (self.directory / install.INTENT).read_bytes()
+        old_capability = install.core_service.release_io_capability(self.manifest)
+
+        helper = self.source / 'agent/jobs.py'
+        helper.write_bytes(helper.read_bytes() + b'\n# Updated worker fixture.\n')
+        self.manifest['files']['agent/jobs.py']['sha256'] = sha256(helper.read_bytes()).hexdigest()
+        self.manifest['source_commit'] = 'c' * 40
+        (self.source / install.MANIFEST).write_bytes(install.canonical(self.manifest))
+        pin = sha256((self.source / install.MANIFEST).read_bytes()).hexdigest()
+        new_capability = install.core_service.release_io_capability(self.manifest)
+        database = self.root / install.DATABASE_NAME
+
+        def attest(capability):
+            generation = str(uuid4())
+            with receiver.jobs.transaction() as db:
+                receiver.jobs.resource_policy.worker_start(db, generation, platform='linux')
+                receiver.jobs.copy_io_state.worker_seen(db, generation, capability, expected_state_id=state_id)
+            return generation
+
+        with patch.object(receiver, '__file__', str(self.source / 'agent/receiver_bootstrap.py')), \
+                patch.object(Path, 'home', return_value=self.home), \
+                patch('pwd.getpwuid', return_value=self.account), \
+                patch.multiple(receiver.jobs, ROOT=self.root, DATABASE=database):
+            with self.assertRaisesRegex(ValueError, 'installed Core helper differs'):
+                receiver.installed_receiver()
+            (self.root / 'jobs.py').write_bytes(helper.read_bytes())
+            installed = receiver.installed_receiver()
+            self.assertEqual((installed.pin, installed.state_id, installed.catalog), (pin, state_id, self.catalog))
+            attest(old_capability)
+            with self.assertRaisesRegex(ValueError, 'Activate the verified Core release'):
+                receiver.require_installed_worker(installed)
+            generation = attest(new_capability)
+            self.assertEqual(receiver.require_installed_worker(installed)['worker']['generation'], generation)
+
+        self.assertEqual((self.directory / install.INTENT).read_bytes(), intent)
+        self.assertEqual(self.observe(), ('full', 1, state_id))
+
     def test_copied_payload_is_reverified_before_publication_or_execution(self):
         original = install.shutil.copyfileobj
         calls = []
@@ -290,6 +332,40 @@ class LinuxInstallTests(unittest.TestCase):
         with patch.object(install.os, 'geteuid', return_value=0), patch.object(install.core_service, 'root_owned', side_effect=ValueError('not OS protected')):
             with self.assertRaisesRegex(ValueError, 'OS protected'):
                 install.install('receiver', self.pin, 'full')
+
+    def test_links_openssh_after_worker_install_and_keeps_transport_verification_separate(self):
+        self.prepare()
+        calls = []
+
+        class FakeSSH:
+            def __init__(self, owner, path):
+                calls.append((owner, path))
+
+            def plan(self):
+                calls.append("ssh preflight")
+
+            def install(self, *, reload_listener):
+                calls.append(("ssh configuration", reload_listener))
+                return {"configured": True, "changed": True, "reload_performed": reload_listener}
+
+        class FakeService:
+            def __init__(self, _settings):
+                pass
+
+            def install(self):
+                calls.append("worker install")
+                return {"applied": True, "worker_running": True}
+
+        with patch.object(install.os, 'geteuid', return_value=0), patch.object(install, 'trusted_operator'):
+            response = install.install('receiver', self.pin, 'full', link_openssh=True, reload_openssh=True,
+                                       _account=self.account,
+                                       _service_factory=FakeService, _openssh_factory=FakeSSH)
+        self.assertEqual(calls, [('receiver', self.root / 'core-authorized-keys'),
+                                 'ssh preflight', 'worker install', ('ssh configuration', True)])
+        self.assertTrue(response['ok'])
+        self.assertTrue(response['ssh_configuration']['configured'])
+        self.assertTrue(response['ssh_configuration']['reload_performed'])
+        self.assertFalse(response['ssh_ready'])
 
     def test_owner_launch_rejects_malformed_inputs_before_effects_and_binds_valid_data(self):
         invalid = [dict(profile='--profile=full'), dict(python='-c'),

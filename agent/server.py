@@ -6,17 +6,19 @@
 import asyncio
 import base64
 from collections import OrderedDict, defaultdict
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 import json
 import os
 import subprocess
 import sys
 from time import monotonic
 from pathlib import Path
+from threading import Event
 from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 from uuid import UUID, uuid5
 
+import anyio
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -32,6 +34,9 @@ import capability_workflow
 import execution_plans
 import large_transfer_plans
 import discovery_bridge
+import nodes
+import professional_activation
+import professional_revocation
 
 dock_dir = Path(__file__).resolve().parents[1] / "outputs" / "Windows Dock"
 sys.path.insert(0, str(dock_dir))
@@ -52,7 +57,36 @@ def _literal_optional_text(value):
 # the validator and published schema retain the existing nullable contract.
 OptionalLiteralText = Annotated[str, PlainValidator(_literal_optional_text, json_schema_input_type=str | None)]
 
-mcp = MCPServer("vincula", instructions="Inspect Vincula nodes and execute work under each node owner's access policy.")
+REVOCATION_SCAN_SECONDS = 30
+
+
+async def _reconcile_professional_access(stopped):
+    while not stopped.is_set():
+        for reconcile in (professional_revocation.reconcile, professional_activation.reconcile):
+            if stopped.is_set():
+                return
+            try:
+                await anyio.to_thread.run_sync(reconcile, nodes.registry_path(), stopped.is_set,
+                                               abandon_on_cancel=True)
+            except professional_revocation.RECOVERABLE:
+                pass
+        await anyio.sleep(REVOCATION_SCAN_SECONDS)
+
+
+@asynccontextmanager
+async def _server_lifespan(_server):
+    stopped = Event()
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(_reconcile_professional_access, stopped)
+        try:
+            yield
+        finally:
+            stopped.set()
+            tasks.cancel_scope.cancel()
+
+
+mcp = MCPServer("vincula", instructions="Inspect Vincula nodes and execute work under each node owner's access policy.",
+                lifespan=_server_lifespan)
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
 WINDOWS_NVIDIA_LOCATOR = r"""
@@ -250,6 +284,11 @@ def node_status(node):
     if not is_local and (node.route is None or not node.route.configured()):
         return NodeStatus(**metadata, availability="not_configured", metrics=None)
     try:
+        if not is_local and node.route.core_state_id is not None:
+            worker = node_ssh.core_node_info(node.route, node.node_id, node.family).get("worker")
+            available = (isinstance(worker, dict) and worker.get("fresh") is True
+                         and worker.get("protocol_version") == jobs.resource_policy.PROTOCOL_VERSION)
+            return NodeStatus(**metadata, availability="available" if available else "unavailable", metrics=None)
         metrics = read_metrics(node, is_local)
     except (windows_ssh.LinkError, OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
         # Keep private paths, account names and SSH diagnostics off the MCP connection.
@@ -359,6 +398,8 @@ def windows_framed_command(command):
 
 
 def remote_request(node, request):
+    if node.route is not None and node.route.core_state_id is not None:
+        return node_ssh.core_json(node.route, request, output_limit=jobs.direct_execution.MAX_RESPONSE_BYTES)
     raw = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if request.get("action") == "process":
         if len(raw) > jobs.direct_execution.MAX_TRANSPORT_BYTES:
@@ -406,6 +447,8 @@ def destination_request(node_id, request):
         reply = remote_request(node, request)
         if not isinstance(reply, dict) or reply.keys() not in ({"result"}, {"error"}):
             raise ValueError("Invalid remote job reply.")
+    except node_ssh.DiscoveryAuthorizationError as error:
+        raise ToolError(str(error)) from None
     except (windows_ssh.LinkError, OSError, subprocess.SubprocessError, ValueError):
         raise ToolError("Job service unavailable. Check the connection and destination installation. "
                          "Retry a start with the same job ID.") from None
@@ -444,6 +487,25 @@ class ProcessOutcome(BaseModel):
 class ProcessDetails(JobDetails):
     manifest: dict[str, JsonValue]
     outcome: ProcessOutcome | None
+
+
+class TerminalSupport(ProcessExecutionInfo):
+    interactive: bool
+    destination_state_id: UUID
+    max_output_page_bytes: int
+
+
+class TerminalOutput(Job):
+    manifest: dict[str, JsonValue]
+    outcome: ProcessOutcome | None
+    data_base64: str
+    next_offset: int
+
+
+class TerminalControl(BaseModel):
+    event_id: UUID
+    sequence: int
+    state: Literal["pending", "applied", "discarded"]
 
 
 def destination_process(node_id, operation, **fields):
@@ -608,6 +670,62 @@ async def read_process(node_id: NodeId, job_id: UUID, expected_state_id: UUID | 
     return await asyncio.to_thread(destination_process, node_id, "read", job_id=str(job_id), **fields)
 
 
+def destination_terminal(node_id, operation, **fields):
+    return destination_process(node_id, operation, protocol_version=jobs.direct_execution.TERMINAL_PROTOCOL_VERSION, **fields)
+
+
+TerminalDimension = Annotated[int, Field(ge=1, le=32767, strict=True)]
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_terminal_support(node_id: NodeId) -> TerminalSupport:
+    """Check whether the current destination worker supports native terminals."""
+    node = registered_node(node_id)
+    result = await asyncio.to_thread(destination_terminal, node.node_id, "info")
+    return TerminalSupport(node_id=node.node_id, **result)
+
+
+@mcp.tool()
+async def open_terminal(node_id: NodeId, job_id: UUID, argv: list[str], cwd: OptionalLiteralText = None,
+                        env: dict[str, str] | None = None, rows: TerminalDimension = 24, columns: TerminalDimension = 80,
+                        timeout_seconds: Annotated[int, Field(ge=1, le=3600, strict=True)] = 300,
+                        resources: ProcessResources | None = None,
+                        expected_state_id: UUID | None = None) -> ProcessDetails:
+    """Start an interactive program in a native destination terminal. Ask approves the exact interactive session;
+    Full queues it with the worker account's OS permissions. Reuse the job UUID to retry. Use stop_job to close.
+    """
+    return await asyncio.to_thread(destination_terminal, node_id, "execute", job_id=str(job_id), argv=argv,
+                                   cwd=cwd, env=env, terminal={"rows": rows, "columns": columns},
+                                   resources=resources.model_dump() if resources is not None else None,
+                                   timeout_seconds=timeout_seconds,
+                                   expected_state_id=str(expected_state_id) if expected_state_id is not None else None)
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def read_terminal(node_id: NodeId, job_id: UUID,
+                        offset: Annotated[int, Field(ge=0, le=2**63 - 1, strict=True)] = 0,
+                        limit: Annotated[int, Field(ge=1, le=32 * 1024, strict=True)] = 16 * 1024) -> TerminalOutput:
+    """Read terminal bytes, job state and outcome. Resume from next_offset, including from another MCP origin."""
+    return await asyncio.to_thread(destination_terminal, node_id, "terminal-read", job_id=str(job_id),
+                                   offset=offset, limit=limit)
+
+
+@mcp.tool()
+async def send_terminal_input(node_id: NodeId, job_id: UUID, event_id: UUID,
+                              data_base64: Annotated[str, Field(min_length=4, max_length=21848)]) -> TerminalControl:
+    """Queue up to 16 KiB of original terminal input bytes. Reuse the event UUID for an identical retry or status."""
+    return await asyncio.to_thread(destination_terminal, node_id, "terminal-control", job_id=str(job_id),
+                                   event_id=str(event_id), control="input", value=data_base64)
+
+
+@mcp.tool()
+async def resize_terminal(node_id: NodeId, job_id: UUID, event_id: UUID,
+                          rows: TerminalDimension, columns: TerminalDimension) -> TerminalControl:
+    """Queue a native terminal resize. Reuse the event UUID for an identical retry or status."""
+    return await asyncio.to_thread(destination_terminal, node_id, "terminal-control", job_id=str(job_id),
+                                   event_id=str(event_id), control="resize", value={"rows": rows, "columns": columns})
+
+
 class ExecutionInvocation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     argv: list[str] = Field(min_length=1)
@@ -629,6 +747,46 @@ class ExecutionCandidate(BaseModel):
 class ExecutionTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
     candidates: list[ExecutionCandidate] = Field(min_length=1, max_length=64)
+
+
+class InputTransferSample(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bytes_to_copy: Annotated[int, Field(ge=0, le=2**63 - 1, strict=True)]
+    sample_bytes: Annotated[int, Field(ge=1, le=2**63 - 1, strict=True)]
+    sample_seconds: float = Field(gt=0, strict=True, allow_inf_nan=False)
+
+
+class ExecutionPreviewCandidate(ExecutionCandidate):
+    input_transfers: list[InputTransferSample] = Field(default_factory=list, max_length=16)
+
+
+class ExecutionPreviewTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    candidates: list[ExecutionPreviewCandidate] = Field(min_length=1, max_length=64)
+
+
+ExpectedExecutionStates = Annotated[dict[NodeId, UUID], Field(min_length=1, max_length=execution_plans.MAX_TASKS)]
+
+
+class ExecutionSubmission(BaseModel):
+    plan_id: UUID
+    authority_node_id: NodeId
+    tasks: list[ExecutionTask] = Field(min_length=1, max_length=execution_plans.MAX_TASKS)
+    expected_destination_states: ExpectedExecutionStates
+
+
+class ExecutionPreviewPart(BaseModel):
+    index: int
+    candidate_index: int
+    node_id: NodeId
+    expected_state_id: UUID
+    transfer_seconds: float
+    decision: dict[str, JsonValue]
+
+
+class ExecutionPlanPreview(BaseModel):
+    submission: ExecutionSubmission
+    parts: list[ExecutionPreviewPart]
 
 
 class ExecutionPartResult(BaseModel):
@@ -721,15 +879,91 @@ async def execution_report(manifest, operation, publication_errors=None):
         coordinator_node_id=local_node(), manifest_sha256=record["sha256"], manifest=manifest, parts=parts)
 
 
+def canonical_execution_request(request, saved_nodes=()):
+    for task in request["tasks"]:
+        for candidate in task["candidates"]:
+            selector = candidate["node_id"]
+            try:
+                candidate["node_id"] = registered_node(selector).node_id
+            except ToolError:
+                # A saved plan can contain an unused canonical node absent
+                # from this coordinator's catalog. Never infer an alias.
+                if selector not in saved_nodes or str(UUID(selector)) != selector:
+                    raise
+    return execution_plans.normalize_request(request)
+
+
+async def observe_execution_candidates(request):
+    candidates = dict.fromkeys(candidate["node_id"] for task in request["tasks"] for candidate in task["candidates"])
+
+    async def observe(node):
+        try:
+            state = (await node_resources(node)).model_dump(mode="json")
+            return node, state if state["native_execution_enabled"] else None
+        except (ToolError, OSError, ValueError, TypeError, KeyError):
+            return node, None
+
+    return dict(await asyncio.gather(*(observe(node) for node in candidates)))
+
+
+def check_execution_destination_states(manifest, expected):
+    if expected is None:
+        return
+    parts = manifest["plan"]
+    if expected.keys() != {part["node_id"] for part in parts} or any(
+        str(expected[part["node_id"]]) != part["expected_state_id"] for part in parts
+    ):
+        raise ValueError("Selected destination states do not match the preview. Recheck staged inputs before submitting.")
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def preview_execution_plan(plan_id: UUID, authority_node_id: NodeId,
+        tasks: list[ExecutionPreviewTask] = Field(min_length=1, max_length=12)) -> ExecutionPlanPreview:
+    """Compare eligible candidates before staging data. Estimate pending copies from end-to-end byte/time samples.
+    Omit transfers for inputs already on that candidate. After preparing the selected inputs and programs,
+    pass submission to submit_execution_plan. The preview creates no durable plan, jobs or transfers.
+    """
+    try:
+        authority = registered_node(authority_node_id).node_id
+        request = {"tasks": [task.model_dump() for task in tasks]}
+        transfer_costs = []
+        for task in request["tasks"]:
+            costs = []
+            for candidate in task["candidates"]:
+                seconds = execution_plans.input_transfer_seconds(candidate.pop("input_transfers"))
+                costs.append(seconds)
+                candidate["setup_seconds"] += seconds
+            transfer_costs.append(costs)
+        request = canonical_execution_request(request)
+        snapshots = await observe_execution_candidates(request)
+        proposal = execution_plans.make_manifest(str(plan_id), authority, request, snapshots)
+    except (ValueError, TypeError, KeyError) as error:
+        raise ToolError(str(error)) from None
+    selected, parts = [], []
+    for part in proposal["plan"]:
+        index, choice = part["index"], part["candidate_index"]
+        selected.append({"candidates": [request["tasks"][index]["candidates"][choice]]})
+        parts.append(ExecutionPreviewPart(index=index, candidate_index=choice, node_id=part["node_id"],
+                     expected_state_id=part["expected_state_id"], transfer_seconds=transfer_costs[index][choice],
+                     decision=part["decision"]))
+    submission = ExecutionSubmission(plan_id=plan_id, authority_node_id=authority,
+                                     tasks=[ExecutionTask(**task) for task in selected],
+                                     expected_destination_states={part.node_id: part.expected_state_id for part in parts})
+    return ExecutionPlanPreview(submission=submission, parts=parts)
+
+
 @mcp.tool()
 async def submit_execution_plan(plan_id: UUID, authority_node_id: NodeId,
-        tasks: list[ExecutionTask] = Field(min_length=1, max_length=12)) -> ExecutionPlanReport:
+        tasks: list[ExecutionTask] = Field(min_length=1, max_length=12),
+        expected_destination_states: ExpectedExecutionStates | None = None) -> ExecutionPlanReport:
     """Assign and execute arbitrary prepared argv using fresh resources and local admission.
     Keep BOTH plan_id and authority_node_id unchanged on retry or another origin.
     The authority atomically fixes the plan before any execution; existing replicas
     let another coordinator resume the exact jobs even while the authority is down.
     A new unknown plan needs its authority online. Candidate costs are advisory;
     prepare compatible inputs/programs before submitting, without registrations.
+    Pass expected_destination_states from preview unchanged to require the exact
+    prepared destination states before saving a new plan or resuming a saved one.
     Ask requires exact destination approvals; full proceeds within owner budgets.
     """
     try:
@@ -737,35 +971,19 @@ async def submit_execution_plan(plan_id: UUID, authority_node_id: NodeId,
         manifest, reachable = await execution_manifest(plan_id, authority)
         saved_nodes = {candidate["node_id"] for task in manifest["request"]["tasks"]
                        for candidate in task["candidates"]} if manifest is not None else set()
-        request = {"tasks": [task.model_dump() for task in tasks]}
-        for task in request["tasks"]:
-            for candidate in task["candidates"]:
-                selector = candidate["node_id"]
-                try:
-                    candidate["node_id"] = registered_node(selector).node_id
-                except ToolError:
-                    # A replica already fixes the original choices. An unused
-                    # UUID need not be installed on this new coordinator; do not
-                    # resolve aliases or invent identities for an unknown plan.
-                    if selector not in saved_nodes or str(UUID(selector)) != selector:
-                        raise
-        request = execution_plans.normalize_request(request)
+        request = canonical_execution_request({"tasks": [task.model_dump() for task in tasks]}, saved_nodes)
         if manifest is not None:
             if manifest["request"] != request:
                 raise ValueError("Plan ID already used for a different immutable process request.")
         else:
             if not reachable:
                 raise ValueError("An unknown plan cannot be created while its fixed authority is unavailable.")
-            candidates = dict.fromkeys(candidate["node_id"] for task in request["tasks"] for candidate in task["candidates"])
-            async def observe(node):
-                try:
-                    state = (await node_resources(node)).model_dump(mode="json")
-                    return node, state if state["native_execution_enabled"] else None
-                except (ToolError, OSError, ValueError, TypeError, KeyError):
-                    return node, None
-            snapshots = dict(await asyncio.gather(*(observe(node) for node in candidates)))
+            snapshots = await observe_execution_candidates(request)
             proposed = execution_plans.make_manifest(str(plan_id), authority, request, snapshots)
+            check_execution_destination_states(proposed, expected_destination_states)
             manifest = await store_execution_authority(proposed)
+        # A concurrent coordinator may have stored a different placement first.
+        check_execution_destination_states(manifest, expected_destination_states)
         publication_errors = await publish_plan(manifest)
     except (ValueError, TypeError, KeyError) as error:
         raise ToolError(str(error)) from None
@@ -1056,6 +1274,9 @@ class FileEndpoint(BaseModel):
     path: RelativeFile
 
 
+FileDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class TransferReceipt(BaseModel):
     transfer_id: UUID
     source: FileRequest | None
@@ -1117,48 +1338,125 @@ def copy_staged(source, destination, outbound, inbound, expected):
             sftp_copy(destination, inbound, payload, sending=True)
 
 
+def paired_route(node):
+    return node.route is not None and node.route.core_state_id is not None
+
+
+def remote_transfer_frame(node, request, payload):
+    reply, data = jobs.transfer_wire.remote_exchange(node.route, node.family, request, payload,
+                                                     spool_dir=jobs.ROOT)
+    if not isinstance(reply, dict) or set(reply) not in ({"result"}, {"error"}):
+        raise ValueError("Invalid binary transfer response envelope.")
+    if "error" in reply:
+        raise ToolError(str(reply["error"]))
+    return reply["result"], data
+
+
+def file_stage_block(node, request_id, offset, expected, *, payload=None):
+    writing = payload is not None
+    fields = {"operation": "write" if writing else "read", "request_id": str(request_id),
+              "offset": offset, "expected": expected}
+    if node.node_id == local_node():
+        reply, data = jobs.file_stage_block(payload=payload or b"", **fields)
+    else:
+        reply, data = remote_transfer_frame(node, {"action": "file-stage", **fields}, payload or b"")
+    size = min(jobs.transfer_wire.BLOCK_BYTES, expected["size"] - offset)
+    if (reply != {"size": size} or len(data) != (0 if writing else size)
+            or writing and len(payload) != size):
+        raise ValueError("The ordinary transfer block has an unexpected length.")
+    return data
+
+
+def copy_paired_stages(source, destination, source_id, destination_id, expected_sha256=None):
+    local = local_node()
+    source_blocks = source.node_id == local or paired_route(source)
+    destination_blocks = destination.node_id == local or paired_route(destination)
+    pin = {"expected_sha256": expected_sha256} if expected_sha256 is not None else {}
+    exported = file_request(source.node_id, "prepare-export" if source_blocks else "stage", source_id, **pin)
+    expected = jobs.files.transfer_receipt({field: exported[field] for field in ("size", "sha256")})
+    jobs.files.require_transfer_digest(expected, expected_sha256)
+    block_size = jobs.transfer_wire.BLOCK_BYTES
+    offsets = range(0, expected["size"], block_size)
+    if source_blocks and destination_blocks:
+        file_request(destination.node_id, "prepare-import", destination_id, expected=expected)
+        for offset in offsets:
+            data = file_stage_block(source, source_id, offset, expected)
+            file_stage_block(destination, destination_id, offset, expected, payload=data)
+        return expected
+
+    # Only a mixed route needs a whole-file relay for the legacy SFTP endpoint.
+    with TemporaryDirectory(prefix="relay-", dir=jobs.ROOT) as directory:
+        path = Path(directory) / "payload"
+        if source_blocks:
+            with path.open("xb") as file:
+                for offset in offsets:
+                    file.write(file_stage_block(source, source_id, offset, expected))
+        else:
+            sftp_copy(source, exported["path"], path, sending=False)
+        if jobs.files.copy_limited(path, None) != expected:
+            raise ValueError("The relayed file does not match the approved export.")
+        if destination_blocks:
+            file_request(destination.node_id, "prepare-import", destination_id, expected=expected)
+            with path.open("rb") as file:
+                for offset in offsets:
+                    file_stage_block(destination, destination_id, offset, expected, payload=file.read(block_size))
+        else:
+            inbound = file_request(destination.node_id, "stage", destination_id)
+            sftp_copy(destination, inbound["path"], path, sending=True)
+    return expected
+
+
 def cleanup_transfer(source_node, source_id, dest_node, dest_id):
     for node, request_id in ((source_node, source_id), (dest_node, dest_id)):
         with suppress(ToolError):
             file_request(node, "cleanup", request_id)
 
 
-def execute_transfer(transfer_id, source, destination):
+def execute_transfer(transfer_id, source, destination, expected_sha256=None):
     source_node = registered_node(source.node_id)
     destination_node = registered_node(destination.node_id)
     if source_node.node_id == destination_node.node_id:
         raise ValueError("Choose endpoints on different registered nodes.")
+    pin = {"expected_sha256": expected_sha256} if expected_sha256 is not None else {}
     with jobs.transaction() as db:
         jobs.files.save_plan(db, str(transfer_id), {
-            "source": source.model_dump(), "destination": destination.model_dump(),
+            "source": source.model_dump(), "destination": destination.model_dump(), **pin,
         })
     source_id, dest_id = uuid5(transfer_id, "export"), uuid5(transfer_id, "import")
     dest = file_request(destination.node_id, "request", dest_id, root=destination.root,
                         relative=destination.path, operation_kind="import")
     if dest["state"] == "completed":
+        jobs.files.require_transfer_digest(dest["result"], expected_sha256)
         cleanup_transfer(source.node_id, source_id, destination.node_id, dest_id)
         return TransferReceipt(transfer_id=transfer_id, source=None, destination=dest)
     src = file_request(source.node_id, "request", source_id, root=source.root,
                        relative=source.path, operation_kind="export")
     if src["state"] == dest["state"] == "approved":
-        outbound = file_request(source.node_id, "stage", source_id)
-        inbound = file_request(destination.node_id, "stage", dest_id)
-        expected = {"size": outbound["size"], "sha256": outbound["sha256"]}
-        copy_staged(source_node, destination_node, outbound["path"], inbound["path"], expected)
+        if paired_route(source_node) or paired_route(destination_node):
+            expected = copy_paired_stages(source_node, destination_node, source_id, dest_id, expected_sha256)
+        else:
+            outbound = file_request(source.node_id, "stage", source_id, **pin)
+            expected = {"size": outbound["size"], "sha256": outbound["sha256"]}
+            jobs.files.require_transfer_digest(expected, expected_sha256)
+            inbound = file_request(destination.node_id, "stage", dest_id)
+            copy_staged(source_node, destination_node, outbound["path"], inbound["path"], expected)
         file_request(destination.node_id, "commit", dest_id, expected=expected)
         dest = file_request(destination.node_id, "status", dest_id)
+        if dest["state"] != "completed":
+            raise ValueError("The destination did not confirm file publication.")
+        jobs.files.require_transfer_digest(dest["result"], expected_sha256)
         cleanup_transfer(source.node_id, source_id, destination.node_id, dest_id)
     return TransferReceipt(transfer_id=transfer_id, source=src, destination=dest)
 
 
-def transfer_with_lock(transfer_id, source, destination):
+def transfer_with_lock(transfer_id, source, destination, expected_sha256=None):
     try:
         if not jobs.DATABASE.is_file():
             raise ValueError("Initialize the job runner on the origin first.")
         locks = jobs.ROOT / "file-transfer-locks"
         locks.mkdir(mode=0o700, exist_ok=True)
         with jobs.process_lock(locks / f"{transfer_id}.lock"):
-            return execute_transfer(transfer_id, source, destination)
+            return execute_transfer(transfer_id, source, destination, expected_sha256)
     except ValueError as error:
         raise ToolError(str(error)) from None
     except (OSError, subprocess.SubprocessError, windows_ssh.LinkError):
@@ -1166,9 +1464,116 @@ def transfer_with_lock(transfer_id, source, destination):
 
 
 @mcp.tool()
-async def transfer_file(transfer_id: UUID, source: FileEndpoint, destination: FileEndpoint) -> TransferReceipt:
-    """Transfer a file after both nodes grant access. Reuse the UUID while waiting or retrying."""
-    return await asyncio.to_thread(transfer_with_lock, transfer_id, source, destination)
+async def transfer_file(transfer_id: UUID, source: FileEndpoint, destination: FileEndpoint,
+        expected_sha256: FileDigest | None = None) -> TransferReceipt:
+    """Transfer a file after both nodes grant access. Reuse the UUID while waiting or retrying.
+    Pass expected_sha256 to publish only the exact expected bytes. Preserve the digest on retry.
+    """
+    return await asyncio.to_thread(transfer_with_lock, transfer_id, source, destination, expected_sha256)
+
+
+class ExecutionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: FileEndpoint
+    destination: FileEndpoint
+    expected_sha256: FileDigest
+
+
+class LargeExecutionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    transfer_id: UUID
+    authority_node_id: NodeId
+    destination: FileEndpoint
+    expected_sha256: FileDigest
+
+
+class LargeTransferReport(BaseModel):
+    transfer_id: UUID
+    authority_node_id: NodeId
+    manifest_sha256: str
+    manifest: dict[str, JsonValue]
+    state: str
+    source: dict[str, JsonValue] | None = None
+    destination: dict[str, JsonValue] | None = None
+    errors: dict[str, str] = Field(default_factory=dict)
+    bytes_copied_this_call: int = 0
+    blocks_checked_this_call: int = 0
+    coordinator_next_block: int | None = None
+    publication_may_exist: bool = False
+    stop_semantics: str = ("Endpoint epoch fencing; in-flight network delivery is not certified stopped. "
+                           "Publication authorized before Stop may complete; an absent receipt does not prove an absent final file.")
+
+
+class ExecutionInputPreparation(BaseModel):
+    transfers: list[TransferReceipt]
+    large_transfers: list[LargeTransferReport] = Field(default_factory=list)
+    submission: ExecutionSubmission | None
+
+
+async def check_execution_input_destinations(expected):
+    observed = await asyncio.gather(*(node_resources(node) for node in expected))
+    if any(snapshot.state_id != expected[snapshot.node_id] for snapshot in observed):
+        raise ToolError("A prepared destination state changed. Recheck the inputs and preview the plan again.")
+
+
+@mcp.tool()
+async def prepare_execution_inputs(submission: ExecutionSubmission,
+        files: Annotated[list[ExecutionInput], Field(max_length=4)] | None = None,
+        large_files: Annotated[list[LargeExecutionInput], Field(max_length=4)] | None = None) -> ExecutionInputPreparation:
+    """Prepare files for the exact candidates selected in preview_execution_plan.
+    Pass its submission and up to four files total with their expected SHA-256. Reuse these unchanged on retry.
+    For large files, reference handles from start_large_transfer. Each call checks up to one block per handle.
+    Ask may leave transfers pending owner approval. Submit the returned submission once it is present.
+    Approved copies can remain if another transfer waits or fails. This operation never submits the execution plan.
+    """
+    files, large_files = files or [], large_files or []
+    if not 1 <= len(files) + len(large_files) <= 4:
+        raise ToolError("Provide between one and four input files in total.")
+    authority = registered_node(submission.authority_node_id).node_id
+    request = canonical_execution_request({"tasks": [task.model_dump() for task in submission.tasks]})
+    choices = [task["candidates"] for task in request["tasks"]]
+    expected = submission.expected_destination_states
+    if any(len(candidates) != 1 for candidates in choices) or expected.keys() != {
+            candidates[0]["node_id"] for candidates in choices}:
+        raise ToolError("Use the exact candidates and destination states from the execution preview.")
+    destinations = set()
+
+    def checked_destination(endpoint):
+        destination = registered_node(endpoint.node_id).node_id
+        key = (destination, endpoint.root, endpoint.path)
+        if destination not in expected or key in destinations:
+            raise ToolError("Each input needs a distinct destination file on a selected node.")
+        destinations.add(key)
+        return endpoint.model_copy(update={"node_id": destination})
+
+    inputs = []
+    for item in files:
+        source = registered_node(item.source.node_id).node_id
+        destination = checked_destination(item.destination)
+        if destination.node_id == source:
+            raise ToolError("Choose different source and destination nodes for a file copy.")
+        inputs.append((item.source.model_copy(update={"node_id": source}), destination, item.expected_sha256))
+    large_inputs = []
+    for item in large_files:
+        destination = checked_destination(item.destination)
+        manifest = await known_large(item.transfer_id, item.authority_node_id)
+        if (manifest["request"]["destination"] != destination.model_dump()
+                or manifest["plan"]["destination_state_id"] != str(expected[destination.node_id])):
+            raise ToolError("The large-file destination or its persistent state differs from the execution preview.")
+        large_inputs.append((manifest, item.expected_sha256))
+
+    await check_execution_input_destinations(expected)
+    receipts = []
+    for index, (source, destination, digest) in enumerate(inputs):
+        transfer_id = uuid5(submission.plan_id, f"execution-input:{authority}:{index}")
+        receipts.append(await asyncio.to_thread(transfer_with_lock, transfer_id, source, destination, digest))
+    large_receipts = [await _advance_large(manifest, 1, expected_sha256=digest) for manifest, digest in large_inputs]
+    ready = (all(receipt.destination is not None and receipt.destination.state == "completed" for receipt in receipts)
+             and all(receipt.state == "completed" for receipt in large_receipts))
+    if ready:
+        await check_execution_input_destinations(expected)
+    return ExecutionInputPreparation(transfers=receipts, large_transfers=large_receipts,
+                                     submission=submission if ready else None)
 
 
 class CapabilityParameter(BaseModel):
@@ -1306,23 +1711,6 @@ class LargeFileEndpoint(FileEndpoint):
     model_config = ConfigDict(extra="forbid")
 
 
-class LargeTransferReport(BaseModel):
-    transfer_id: UUID
-    authority_node_id: NodeId
-    manifest_sha256: str
-    manifest: dict[str, JsonValue]
-    state: str
-    source: dict[str, JsonValue] | None = None
-    destination: dict[str, JsonValue] | None = None
-    errors: dict[str, str] = Field(default_factory=dict)
-    bytes_copied_this_call: int = 0
-    blocks_checked_this_call: int = 0
-    coordinator_next_block: int | None = None
-    publication_may_exist: bool = False
-    stop_semantics: str = ("Endpoint epoch fencing; in-flight network delivery is not certified stopped. "
-                           "Publication authorized before Stop may complete; an absent receipt does not prove an absent final file.")
-
-
 # A cursor is only a performance hint for this MCP process, never evidence of
 # integrity. Another process/origin or endpoint epoch starts verification at 0;
 # final assembly always verifies every block and the whole-file hash again.
@@ -1352,13 +1740,7 @@ def large_exchange(node_id, operation, *, payload=b"", request_id=None, **fields
             request.pop("action")
             result, data = jobs.large_files.dispatch(jobs.LOCAL_RUNTIME, payload=payload, **request)
         else:
-            reply, data = jobs.transfer_wire.remote_exchange(node.route, node.family, request, payload,
-                                                             spool_dir=jobs.ROOT)
-            if not isinstance(reply, dict) or set(reply) not in ({"result"}, {"error"}):
-                raise ValueError("Invalid large-file response envelope.")
-            if "error" in reply:
-                raise ToolError(str(reply["error"]))
-            result = reply["result"]
+            result, data = remote_transfer_frame(node, request, payload)
         if operation != "block-read" and data:
             raise ValueError("Unexpected binary data in a metadata response.")
         return result, data
@@ -1616,10 +1998,18 @@ async def start_large_transfer(transfer_id: UUID, authority_node_id: NodeId, sou
         raise ToolError(str(error)) from None
 
 
-async def _advance_large(manifest, maximum):
+def check_large_input_digest(report, expected_sha256):
+    if expected_sha256 is not None and any(
+        endpoint and endpoint.get("header") and endpoint["header"]["sha256"] != expected_sha256
+        for endpoint in (report.source, report.destination)
+    ):
+        raise ToolError("Large-file content does not match the requested SHA-256.")
+
+
+async def _advance_large(manifest, maximum, *, expected_sha256=None):
     progress = {"copied": 0, "checked": 0, "cursor_key": None}
     try:
-        return await _advance_large_impl(manifest, maximum, progress)
+        report = await _advance_large_impl(manifest, maximum, progress, expected_sha256)
     except ToolError as error:
         # An owned publication can finish between our snapshot and a guarded
         # operation. Reconcile only this exact terminal refusal and only from
@@ -1632,11 +2022,13 @@ async def _advance_large(manifest, maximum):
         report.blocks_checked_this_call = progress["checked"]
         if progress["cursor_key"] is not None:
             report.coordinator_next_block = _large_cursors.get(progress["cursor_key"], 0)
-        return report
+    check_large_input_digest(report, expected_sha256)
+    return report
 
 
-async def _advance_large_impl(manifest, maximum, progress_state):
+async def _advance_large_impl(manifest, maximum, progress_state, expected_sha256):
     report = await large_report(manifest)
+    check_large_input_digest(report, expected_sha256)
     if report.state in {"completed", "publishing", "unavailable", "stopping", "stopped", "awaiting_approval"}:
         return report
     source, destination = report.source, report.destination

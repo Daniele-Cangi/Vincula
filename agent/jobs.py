@@ -5,17 +5,22 @@
 
 import argparse
 import base64
+import errno
 from contextlib import ExitStack, closing, contextmanager, suppress
+from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
+import io
 import json
 import math
 from importlib.util import module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import signal
 import sqlite3
+import struct
 import subprocess
 import sys
 import time
@@ -34,6 +39,7 @@ PAGE_LIMIT = 50
 SUMMARY = "id, program, state, exit_code, created, finished"
 ACTIVE = ("pending", "queued", "running", "stopping")
 LAUNCH_ACK_BYTES = 8192
+_EXPECTED_CORE_STATE = ContextVar("expected_core_state_id", default=None)
 
 def load_adapter(name):
     # The SSH entry point runs with Python -I, so load the installed adapter by absolute path.
@@ -180,37 +186,30 @@ def _schema_authorizer(action, *_details):
 
 
 def initialize_schema(database, *, state_id=None):
-    """Initialize schema; an explicit UUID selects atomic, empty-DB-only setup."""
+    """Apply the schema atomically; an explicit UUID requires an empty database."""
     if state_id is not None and (type(state_id) is not str or str(UUID(state_id)) != state_id):
         raise ValueError("Use a canonical fresh runtime state UUID.")
-    with closing(sqlite3.connect(database)) as db:
-        if state_id is not None:
-            try:
-                db.execute('BEGIN IMMEDIATE')
-                if db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-                    raise ValueError("Atomic fresh initialization requires an empty database.")
-                db.set_authorizer(_schema_authorizer)
-                try:
-                    for statement in schema_statements():
-                        db.execute(statement)
-                finally:
-                    # Disabling with None requires Python 3.11+. This short-lived
-                    # connection may allow our fixed update/commit/rollback only
-                    # after the protected DDL section, including on Python 3.10.
-                    db.set_authorizer(lambda *_details: sqlite3.SQLITE_OK)
-                db.execute("UPDATE resource_identity SET state_id=? WHERE id=1", (state_id,))
-                db.commit()
-            finally:
-                if db.in_transaction:
-                    db.rollback()
-        else:
-            for script in schema_scripts():
-                db.executescript(script)
+    with closing(sqlite3.connect(database)) as db, db:
+        # A separate commit per DDL statement makes initialization sensitive
+        # to storage latency and lets readers observe a partially applied schema.
+        db.execute('BEGIN IMMEDIATE')
+        if state_id is not None and db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+            raise ValueError("Atomic fresh initialization requires an empty database.")
+        db.set_authorizer(_schema_authorizer)
+        try:
+            for statement in schema_statements():
+                db.execute(statement)
+        finally:
+            # Disabling with None requires Python 3.11+. Allow our fixed
+            # update and transaction completion on Python 3.10 as well.
+            db.set_authorizer(lambda *_details: sqlite3.SQLITE_OK)
+        if state_id is None:
             # Only legacy initialization retains its historical cancellation.
             # A fresh transaction must never cancel work committed after it.
-            with db:
-                db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE state IN ('pending','queued') "
-                           "AND argv='[]' AND id NOT IN (SELECT id FROM capability_jobs)", (time.time(),))
+            db.execute("UPDATE jobs SET state='cancelled',finished=? WHERE state IN ('pending','queued') "
+                       "AND argv='[]' AND id NOT IN (SELECT id FROM capability_jobs)", (time.time(),))
+        else:
+            db.execute("UPDATE resource_identity SET state_id=? WHERE id=1", (state_id,))
 
 
 def publish_helpers(root):
@@ -256,12 +255,16 @@ def initialize():
 
 
 @contextmanager
-def transaction():
+def transaction(*, read_only=False):
     if not DATABASE.is_file():
         raise ValueError("Initialize the job runner on this node first.")
-    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=rw", uri=True, timeout=5)) as db, db:
+    access = "ro" if read_only else "rw"
+    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=" + access, uri=True, timeout=5)) as db, db:
         db.row_factory = sqlite3.Row
-        db.execute("BEGIN IMMEDIATE")
+        db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
+        expected = _EXPECTED_CORE_STATE.get()
+        if expected is not None and resource_policy.state_id(db) != expected:
+            raise ValueError("The destination Core state changed. Reverify the node before retrying.")
         yield db
 
 
@@ -485,6 +488,11 @@ def _dispatch_files(payload):
         raise ValueError("The file or folder is unavailable, or its filesystem refused the operation.") from None
 
 
+def file_stage_block(operation, request_id, offset, expected, *, payload=b""):
+    with transaction(read_only=operation == "read") as db:
+        return files.stage_block(db, ROOT, operation, request_id, offset, expected, payload=payload)
+
+
 def _dispatch_batch(payload):
     operation, items = payload["operation"], payload["items"]
     if operation not in {"start", "status"} or not 1 <= len(items) <= BATCH_LIMIT:
@@ -533,12 +541,23 @@ def dispatch(action, **payload):
 def dispatch_process(operation, protocol_version, job_id=None, **payload):
     if type(protocol_version) is not int or protocol_version not in getattr(direct_execution, "SUPPORTED_PROTOCOLS", (1,)):
         raise ValueError("Unsupported direct process protocol version.")
-    with transaction() as db:
+    read_only = operation in {"info", "read", "terminal-read"}
+    with transaction(read_only=read_only) as db:
         if operation == "info" and not payload and job_id is None:
             return dict(direct_execution.support(db, protocol_version=protocol_version), mode=mode(db))
         key = str(UUID(job_id))
         if operation == "execute":
             direct_execution.queue(db, mode(db), key, protocol_version=protocol_version, **payload)
+        elif protocol_version == direct_execution.TERMINAL_PROTOCOL_VERSION and operation == "terminal-control":
+            if set(payload) != {"event_id", "control", "value"}:
+                raise ValueError("A terminal control requires its UUID, operation and value.")
+            return direct_execution.queue_terminal_control(db, key, payload["event_id"], payload["control"], payload["value"])
+        elif protocol_version == direct_execution.TERMINAL_PROTOCOL_VERSION and operation == "terminal-read":
+            if set(payload) != {"offset", "limit"}:
+                raise ValueError("Terminal output requires an offset and a page limit.")
+            direct_execution.terminal_manifest(db, key)
+            details = confirmed_process_details(job(db, key), direct_execution.result(db, key))
+            return dict(details, **terminal_output(key, **payload))
         elif operation == "stop" and protocol_version == 2 and set(payload) == {"expected_state_id", "expected_sha256"}:
             expected = payload["expected_state_id"]
             digest = payload["expected_sha256"]
@@ -561,15 +580,34 @@ def dispatch_process(operation, protocol_version, job_id=None, **payload):
                 raise ValueError("The targeted process read differs from its immutable destination state.")
         elif operation != "read" or payload:
             raise ValueError("Unknown direct process operation.")
-        details = read_output(db, key)
-        value = direct_execution.result(db, key)
-        # Legacy workers cannot launch a null-argv marker, but may report their own
-        # helper's exit as completed. Only the protocol-aware outcome is a process result.
-        if value["outcome"] is None and details["state"] in {"completed", "failed", "unconfirmed"}:
-            details.update(state="unconfirmed", exit_code=None)
-        elif value["outcome"] is not None:
-            details["exit_code"] = value["outcome"]["program_exit_code"]
-        return dict(details, **value)
+        return confirmed_process_details(read_output(db, key), direct_execution.result(db, key))
+
+
+def confirmed_process_details(details, value):
+    # Legacy workers may report a failed helper's exit without a native outcome.
+    if value["outcome"] is None and details["state"] in {"completed", "failed", "unconfirmed"}:
+        details.update(state="unconfirmed", exit_code=None)
+    elif value["outcome"] is not None:
+        details["exit_code"] = value["outcome"]["program_exit_code"]
+    return dict(details, **value)
+
+
+def terminal_output(job_id, offset, limit):
+    if (type(offset) is not int or not 0 <= offset <= 2**63 - 1
+            or type(limit) is not int or not 1 <= limit <= direct_execution.TERMINAL_PAGE_BYTES):
+        raise ValueError("Invalid terminal output page.")
+    path = ROOT / f"{job_id}.out"
+    try:
+        with transfer_storage._open(path) as stream:
+            if offset > os.fstat(stream.fileno()).st_size:
+                raise ValueError("The terminal offset is beyond the available output.")
+            stream.seek(offset)
+            output = stream.read(limit)
+    except FileNotFoundError:
+        if offset:
+            raise ValueError("The terminal offset is beyond the available output.") from None
+        output = b""
+    return {"data_base64": base64.b64encode(output).decode("ascii"), "next_offset": offset + len(output)}
 
 
 def set_mode(db, new_mode):
@@ -1007,6 +1045,115 @@ def launch_context(payload):
                             "executable": spec["argv"][0]}
 
 
+def resize_linux_terminal(fd, geometry):
+    import fcntl
+    import termios
+
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", geometry["rows"], geometry["columns"], 0, 0))
+
+
+def is_terminal_launch(payload):
+    return isinstance(payload, dict) and "terminal" in payload.get("request", {})
+
+
+def terminal_launch_spec(payload, claim):
+    if (set(payload) != {"protocol_version", "request"} or type(payload["protocol_version"]) is not int
+            or payload["protocol_version"] != LAUNCH_PROTOCOL_VERSION or claim is None):
+        raise ValueError("The native terminal requires its original job claim.")
+    spec = direct_execution.request(**payload["request"], protocol_version=direct_execution.TERMINAL_PROTOCOL_VERSION,
+                                    _check_size=False)
+    if not Path(spec["argv"][0]).is_absolute() or spec["cwd"] is None or spec["env"] is None:
+        raise ValueError("The native terminal requires a resolved process specification.")
+    return spec
+
+
+@contextmanager
+def linux_launch(payload, claim):
+    if not is_terminal_launch(payload):
+        with launch_context(payload) as (argv, options):
+            yield subprocess.Popen(argv, start_new_session=True, **options), None
+        return
+    import fcntl
+    import pty
+    import termios
+
+    spec = terminal_launch_spec(payload, claim)
+
+    def controlling_terminal():
+        # This runs only inside the single-threaded Linux guardian.
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    master, slave = pty.openpty()
+    try:
+        try:
+            os.set_blocking(master, False)
+            resize_linux_terminal(slave, spec["terminal"])
+            proc = subprocess.Popen(spec["argv"], stdin=slave, stdout=slave, stderr=slave, cwd=spec["cwd"],
+                                    env=spec["env"], executable=spec["argv"][0], preexec_fn=controlling_terminal)
+        finally:
+            os.close(slave)
+        yield proc, master
+    finally:
+        os.close(master)
+
+
+def drain_terminal_output(master):
+    for _ in range(8):
+        try:
+            block = os.read(master, 8192)
+        except BlockingIOError:
+            return "waiting"
+        except OSError as error:
+            if error.errno == errno.EIO:  # Linux reports the closed slave this way.
+                return "closed"
+            raise
+        if not block:
+            return "closed"
+        sys.stdout.buffer.write(block)
+        sys.stdout.buffer.flush()
+    return "more"
+
+
+def apply_terminal_control(claim, write_input, resize):
+    job_id = claim["job_id"]
+    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        pending = db.execute("SELECT 1 FROM terminal_controls WHERE job_id=? AND state='pending' LIMIT 1",
+                             (job_id,)).fetchone()
+    if pending is None:
+        return
+    with transaction() as db:
+        control = db.execute("SELECT sequence,operation,payload FROM terminal_controls "
+                             "WHERE job_id=? AND state='pending' ORDER BY sequence LIMIT 1", (job_id,)).fetchone()
+        if control is None:
+            return
+        manifest = direct_execution.terminal_manifest(db, job_id)
+        if resource_policy.claim_nonce(db, job_id, claim["generation"]) != claim["cleanup_nonce"]:
+            raise ValueError("Terminal control requires the original worker claim.")
+        if not direct_execution.terminal_authorized(db, job_id, manifest):
+            db.execute("UPDATE terminal_controls SET payload=NULL,state='discarded' WHERE job_id=? AND state='pending'",
+                       (job_id,))
+            return
+        sequence, operation, payload = control
+        try:
+            if operation == "resize":
+                resize(direct_execution.terminal_size(json.loads(payload)))
+            elif operation == "input":
+                written = write_input(payload)
+                if written < len(payload):
+                    db.execute("UPDATE terminal_controls SET payload=? WHERE sequence=?", (payload[written:], sequence))
+                    return
+            else:
+                raise ValueError("Invalid queued terminal operation.")
+        except (BlockingIOError, BrokenPipeError):
+            return
+        except OSError as error:
+            if error.errno == errno.EIO:
+                return  # The slave closed before the control could be delivered.
+            raise
+        db.execute("UPDATE terminal_controls SET payload=NULL,state='applied' WHERE sequence=?", (sequence,))
+
+
 def supervise_linux(parent_pid, ready_fd, claim=None):
     import ctypes
 
@@ -1029,9 +1176,9 @@ def supervise_linux(parent_pid, ready_fd, claim=None):
     payload = json.load(sys.stdin)
     if interrupted or os.getppid() != parent_pid:
         raise RuntimeError("The worker exited before its program started.")
-    with launch_context(payload) as (argv, options):
+    with ExitStack() as stack:
         try:
-            proc = subprocess.Popen(argv, start_new_session=True, **options)
+            proc, master = stack.enter_context(linux_launch(payload, claim))
         except Exception as error:
             os.write(ready_fd, encode_launch_status({"error": str(error)}))
             write_cleanup(claim)  # Popen failed; no native program was created.
@@ -1039,15 +1186,28 @@ def supervise_linux(parent_pid, ready_fd, claim=None):
         try:
             with suppress(BrokenPipeError):
                 os.write(ready_fd, b'{"started":true}\n')
+            def write_input(data):
+                return os.write(master, data)
+
+            def resize(geometry):
+                resize_linux_terminal(master, geometry)
+
             while not interrupted and not exited(proc):
                 reap_linux_children(proc.pid)
+                if master is not None and drain_terminal_output(master) != "closed":
+                    apply_terminal_control(claim, write_input, resize)
                 time.sleep(0.025)
         finally:
             try:
                 native_exited = exited(proc)
             finally:
                 stop_linux_program(proc)
-                write_cleanup(claim)
+                try:
+                    if master is not None:
+                        while drain_terminal_output(master) == "more":
+                            pass
+                finally:
+                    write_cleanup(claim)
     with suppress(BrokenPipeError):
         result = {"exit_code": proc.returncode}
         if isinstance(payload, dict):
@@ -1404,6 +1564,181 @@ def windows_launch(payload):
     return 0
 
 
+def start_conpty_program(kernel, pseudoconsole, spec):
+    import ctypes
+    from ctypes import wintypes
+
+    class StartupInfo(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD), ("reserved", wintypes.LPWSTR),
+            ("desktop", wintypes.LPWSTR), ("title", wintypes.LPWSTR),
+            ("x", wintypes.DWORD), ("y", wintypes.DWORD),
+            ("width", wintypes.DWORD), ("height", wintypes.DWORD),
+            ("columns", wintypes.DWORD), ("rows", wintypes.DWORD),
+            ("fill", wintypes.DWORD), ("flags", wintypes.DWORD),
+            ("show", wintypes.WORD), ("reserved_size", wintypes.WORD),
+            ("reserved_bytes", ctypes.c_void_p), ("stdin", wintypes.HANDLE),
+            ("stdout", wintypes.HANDLE), ("stderr", wintypes.HANDLE),
+        ]
+
+    class StartupInfoEx(ctypes.Structure):
+        _fields_ = [("startup", StartupInfo), ("attributes", ctypes.c_void_p)]
+
+    class ProcessInfo(ctypes.Structure):
+        _fields_ = [("process", wintypes.HANDLE), ("thread", wintypes.HANDLE),
+                    ("pid", wintypes.DWORD), ("tid", wintypes.DWORD)]
+
+    kernel.InitializeProcThreadAttributeList.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    kernel.InitializeProcThreadAttributeList.restype = wintypes.BOOL
+    kernel.UpdateProcThreadAttribute.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+        ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    kernel.UpdateProcThreadAttribute.restype = wintypes.BOOL
+    kernel.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
+    kernel.DeleteProcThreadAttributeList.restype = None
+    kernel.CreateProcessW.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL,
+        wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(StartupInfoEx),
+        ctypes.POINTER(ProcessInfo),
+    ]
+    kernel.CreateProcessW.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+
+    size = ctypes.c_size_t()
+    kernel.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(size))
+    if not size.value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    attributes = ctypes.create_string_buffer(size.value)
+    if not kernel.InitializeProcThreadAttributeList(attributes, 1, 0, ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        pseudoconsole_attribute = 0x00020016
+        if not kernel.UpdateProcThreadAttribute(attributes, 0, pseudoconsole_attribute, pseudoconsole,
+                                                ctypes.sizeof(pseudoconsole), None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        startup, process = StartupInfoEx(), ProcessInfo()
+        startup.startup.cb = ctypes.sizeof(startup)
+        # Explicit NULL standard handles let ConPTY attach all three streams.
+        # Otherwise Windows can duplicate the launcher's redirected streams.
+        startup.startup.flags = subprocess.STARTF_USESTDHANDLES
+        startup.attributes = ctypes.addressof(attributes)
+        command = ctypes.create_unicode_buffer(subprocess.list2cmdline(spec["argv"]))
+        # Windows expects a sorted, double-NUL-terminated Unicode environment block.
+        entries = (f"{key}={spec['env'][key]}" for key in sorted(spec["env"], key=str.casefold))
+        environment = ctypes.create_unicode_buffer("\0".join(entries) + "\0")
+        flags = 0x00080000 | 0x00000400  # EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
+        if not kernel.CreateProcessW(spec["argv"][0], command, None, None, False, flags, environment, spec["cwd"],
+                                     ctypes.byref(startup), ctypes.byref(process)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        kernel.CloseHandle(process.thread)
+        return process.process
+    finally:
+        kernel.DeleteProcThreadAttributeList(attributes)
+
+
+def windows_terminal_launch(payload, claim):
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+    import win32event
+    import win32process
+
+    class Coord(ctypes.Structure):
+        _fields_ = [("columns", wintypes.SHORT), ("rows", wintypes.SHORT)]
+
+    def dimensions(geometry):
+        return Coord(geometry["columns"], geometry["rows"])
+
+    def check_hresult(code, operation):
+        if code < 0:
+            raise OSError(f"{operation} failed (HRESULT 0x{code & 0xFFFFFFFF:08x}).")
+
+    def drain_output(source):
+        with source:
+            while block := source.read(8192):
+                sys.stdout.buffer.write(block)
+                sys.stdout.buffer.flush()
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreatePseudoConsole.argtypes = [
+        Coord, wintypes.HANDLE, wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
+    ]
+    kernel.CreatePseudoConsole.restype = wintypes.LONG
+    kernel.ResizePseudoConsole.argtypes = [wintypes.HANDLE, Coord]
+    kernel.ResizePseudoConsole.restype = wintypes.LONG
+    kernel.ClosePseudoConsole.argtypes = [wintypes.HANDLE]
+    kernel.ClosePseudoConsole.restype = None
+    kernel.SetNamedPipeHandleState.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    kernel.SetNamedPipeHandleState.restype = wintypes.BOOL
+    kernel.WriteFile.argtypes = [
+        wintypes.HANDLE, ctypes.c_char_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
+    ]
+    kernel.WriteFile.restype = wintypes.BOOL
+    pseudoconsole = wintypes.HANDLE()
+
+    def open_pipe(reader, writer):
+        read_fd, write_fd = os.pipe()
+        return (reader.enter_context(os.fdopen(read_fd, "rb", buffering=0)),
+                writer.enter_context(os.fdopen(write_fd, "wb", buffering=0)))
+
+    def resize(geometry):
+        check_hresult(kernel.ResizePseudoConsole(pseudoconsole, dimensions(geometry)), "ResizePseudoConsole")
+
+    with ExitStack() as stack:
+        try:
+            spec = terminal_launch_spec(payload, claim)
+            # Release the console-side duplicates before waiting for output EOF.
+            with ExitStack() as console_ends:
+                host_read, console_write = open_pipe(stack, console_ends)
+                console_read, host_write = open_pipe(console_ends, stack)
+                input_handle = msvcrt.get_osfhandle(host_write.fileno())
+                # Only the host writer is nonblocking. The ConPTY ends remain synchronous.
+                pipe_nowait = wintypes.DWORD(1)
+                if not kernel.SetNamedPipeHandleState(input_handle, ctypes.byref(pipe_nowait), None, None):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                # Drain on a separate thread during creation and shutdown too.
+                output = Thread(target=drain_output, args=(host_read,), daemon=True)
+                output.start()
+                stack.callback(output.join)
+                check_hresult(kernel.CreatePseudoConsole(
+                    dimensions(spec["terminal"]), msvcrt.get_osfhandle(console_read.fileno()),
+                    msvcrt.get_osfhandle(console_write.fileno()), 0, ctypes.byref(pseudoconsole)), "CreatePseudoConsole")
+                stack.callback(kernel.ClosePseudoConsole, pseudoconsole)
+                process = start_conpty_program(kernel, pseudoconsole, spec)
+                stack.callback(kernel.CloseHandle, process)
+        except Exception as error:
+            write_launch_status({"error": str(error)})
+            raise
+
+        def write_input(data):
+            written = wintypes.DWORD()
+            if not kernel.WriteFile(input_handle, data, len(data), ctypes.byref(written), None):
+                code = ctypes.get_last_error()
+                if code in {109, 232, 233}:  # The pipe stopped accepting input.
+                    raise BrokenPipeError()
+                raise ctypes.WinError(code)
+            return written.value
+
+        write_launch_status({"started": True})
+        while win32event.WaitForSingleObject(process, 25) == win32event.WAIT_TIMEOUT:
+            try:
+                apply_terminal_control(claim, write_input, resize)
+            except OSError:
+                # The console can disappear between checking the process and applying a control.
+                if win32event.WaitForSingleObject(process, 0) != win32event.WAIT_OBJECT_0:
+                    raise
+                break
+        code = win32process.GetExitCodeProcess(process)
+        write_launch_status({"started": True, "exit_code": code}, completed=True)
+    return 0
+
+
 def _read_windows_launch_status(path):
     """Preserve native sharing errors and own the original handle exactly once."""
     import ctypes
@@ -1518,7 +1853,14 @@ def windows_supervise(parent_handle, control_handle, ack_leaf, claim=None):
         win32job.SetInformationJobObject(group, win32job.JobObjectExtendedLimitInformation, limits)
         # This helper waits for JSON until containment is established. Neither
         # the guardian nor its original-worker handle belongs to the JobObject.
-        proc = subprocess.Popen([sys.executable, "-I", "-B", __file__, "_launch"], stdin=subprocess.PIPE,
+        terminal = is_terminal_launch(payload)
+        command = [sys.executable, "-I", "-B", __file__]
+        if terminal:
+            claim_document(claim)
+            command += ["_terminal_launch", claim["generation"], claim["job_id"], claim["cleanup_nonce"]]
+        else:
+            command.append("_launch")
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE,
                                 creationflags=subprocess.CREATE_NO_WINDOW, cwd=ack, close_fds=True)
         try:
             win32job.AssignProcessToJobObject(group, int(proc._handle))
@@ -1528,8 +1870,14 @@ def windows_supervise(parent_handle, control_handle, ack_leaf, claim=None):
             raise
         proc.stdin.write(json.dumps(payload).encode())
         proc.stdin.close()
+        drain_deadline = None
         while proc.poll() is None and not stopped.is_set():
             if win32event.WaitForSingleObject(parent_handle, 0) == win32event.WAIT_OBJECT_0:
+                break
+            if terminal and drain_deadline is None and (ack / "outcome.json").is_file():
+                # Older Windows can wait inside ClosePseudoConsole while descendants keep it open.
+                drain_deadline = time.monotonic() + 3
+            if drain_deadline is not None and time.monotonic() >= drain_deadline:
                 break
             time.sleep(0.025)
     finally:
@@ -1653,8 +2001,7 @@ def run_one(row, worker_lock=None, generation=None):
     code = None
     state = "unconfirmed"
     proc = None
-    direct = "program" in row.keys() and row["program"] in {
-        direct_execution.PROGRAM, getattr(direct_execution, "PROGRAM_V2", "@process-v2")}
+    direct = "program" in row.keys() and row["program"] in direct_execution.PROGRAMS.values()
     reason = "unconfirmed"
     cleanup = {"confirmed": True}
     claim = None
@@ -1781,15 +2128,18 @@ def work():
             db.execute("UPDATE jobs SET state='unconfirmed',finished=? WHERE state IN ('running','stopping')",
                        (time.time(),))
             resource_policy.worker_start(db, generation, platform="windows" if WINDOWS else "linux")
+            direct_execution.terminal_worker_started(db, generation)
         # Threads persist for the entire owner lifetime. Linux PDEATHSIG follows
         # the spawning thread, so do not retire it before its guardian's cleanup.
         pool = ThreadPoolExecutor(max_workers=resource_policy.MAX_JOBS, thread_name_prefix="vincula-job")
+        sampler = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vincula-resources")
         io_pool = None
         try:
             if not WINDOWS:
                 io_pool = copy_io_worker.Runtime(LOCAL_RUNTIME, ownership.fileno(), generation,
                                                  copy_controller.helper_digest(LOCAL_RUNTIME))
             active, next_observation, latest_observation, scan = {}, 0.0, None, {}
+            pending_observation = None
             while active or not shutdown.exists():
                 for job_id, future in list(active.items()):
                     if future.done():
@@ -1797,9 +2147,13 @@ def work():
                             future.result()
                         del active[job_id]
                 reconcile_cleanup(set(active))
-                if time.monotonic() >= next_observation:
-                    latest_observation = worker_resources.observe()  # Bounded OS I/O, outside SQLite.
+                if pending_observation is not None and pending_observation.done():
+                    latest_observation = pending_observation.result()
+                    pending_observation = None
                     next_observation = time.monotonic() + 1.0
+                if pending_observation is None and not shutdown.exists() and time.monotonic() >= next_observation:
+                    # Sampling can block on OS I/O. Only publish completed, timestamped samples.
+                    pending_observation = sampler.submit(worker_resources.observe)
                 with transaction() as db:
                     resource_policy.heartbeat(db, generation, observation=latest_observation)
                     transfer_state.worker_seen(db, generation)
@@ -1826,6 +2180,7 @@ def work():
                 # Drain the original CPU executor even if I/O custody remains
                 # unknown. Neither executor's failure may skip the other's join.
                 pool.shutdown(wait=True)
+                sampler.shutdown(wait=True)
                 reconcile_cleanup(set())
                 if io_pool is None or io_pool.closed:
                     with transaction() as db:
@@ -1886,7 +2241,10 @@ def claim_jobs(generation, limit, *, scan=None):
                 admission = resource_policy.admission(db, row["id"], generation)
                 if not admission["admitted"]:
                     assessment = resource_policy.evaluate(resource_policy.status(db), admission["requirements"])
-                    if not assessment["eligible"]:
+                    # A stale heartbeat or sample does not establish that the node
+                    # cannot run the request. Leave the original job queued.
+                    if not assessment["eligible"] and assessment["reason"] not in {
+                            "worker_unavailable", "observation_unavailable"}:
                         raise ValueError("Declared resources cannot run on this node: " + assessment["reason"])
                     continue
                 if not resource_policy.try_claim(db, row["id"], generation):
@@ -1897,7 +2255,7 @@ def claim_jobs(generation, limit, *, scan=None):
                 rows.append(dict(row))
             except (ValueError, TypeError, KeyError) as error:
                 db.execute("UPDATE jobs SET state='failed',finished=? WHERE id=? AND state='queued'", (time.time(), row["id"]))
-                if row["program"] in {direct_execution.PROGRAM, getattr(direct_execution, "PROGRAM_V2", "@process-v2")}:
+                if row["program"] in direct_execution.PROGRAMS.values():
                     direct_execution.record_outcome(db, row["id"], "failed", None, "launch_error", False)
                 large_files.finish_job(db, row["id"], True, "failed", None)
                 failures.append((row["id"], str(error)))
@@ -1931,25 +2289,17 @@ def binding_frame_request(stream):
     return request
 
 
-CORE_RPC_COMMAND = "vincula-core-json-v1"
+CORE_RPC_COMMAND = node_ssh.CORE_RPC_COMMAND
+PAIRING_PROVIDER = "professional-ticket-provider.json"
+PAIRING_OFFER_ACTION = "professional-pairing-offer"
 CORE_RPC_ACTIONS = frozenset({
     "list", "start", "status", "read", "stop", "batch", "resources", "process",
     "plan", "capability", "files", "discover", "shell", "large-files",
-    "copy-runtime", "copy-binding", "copy-metadata",
+    "copy-runtime", "copy-binding", "copy-metadata", "node-info", "desktop-inspect", PAIRING_OFFER_ACTION,
 })
 
 
-def core_rpc_request(stream, original_command):
-    """One fixed SSH purpose, using the existing bounded JSON frame.
-
-    This is an optional ingress for a future Core-specific authorized key, not
-    an SSH installer or an alternate queue. No source, CLI arguments, policy
-    setters or approval decisions are accepted here. Full still authorizes
-    arbitrary process argv through the destination's normal dispatcher.
-    """
-    if original_command != CORE_RPC_COMMAND:
-        raise ValueError("Use the fixed Vincula Core JSON command.")
-
+def _read_core_frame(stream, limit):
     def unique(pairs):
         value = {}
         for key, item in pairs:
@@ -1967,26 +2317,302 @@ def core_rpc_request(stream, original_command):
     def constant(_text):
         raise ValueError("Non-finite Core request number.")
 
-    raw = wire_framing.read(stream, direct_execution.MAX_TRANSPORT_BYTES)
+    raw = wire_framing.read(stream, limit)
     try:
-        request = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
-                             parse_float=finite, parse_constant=constant)
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+                          parse_float=finite, parse_constant=constant)
     except (UnicodeError, RecursionError):
         raise ValueError("Invalid Core JSON request.") from None
+
+
+def core_rpc_request(stream, original_command):
+    """Use the fixed Core purpose and dispatch only destination-authorized RPCs."""
+    if original_command != CORE_RPC_COMMAND:
+        raise ValueError("Use the fixed Vincula Core JSON command.")
+    request = _read_core_frame(stream, direct_execution.MAX_TRANSPORT_BYTES)
     if (not isinstance(request, dict) or type(request.get("action")) is not str
             or request["action"] not in CORE_RPC_ACTIONS):
         raise ValueError("Unknown Core request action.")
+    if request["action"] == "node-info" and len(request) != 1:
+        raise ValueError("Core node information accepts no parameters.")
+    if "expected_core_state_id" in request:
+        expected = request["expected_core_state_id"]
+        if not isinstance(expected, str) or str(UUID(expected)) != expected:
+            raise ValueError("Use a canonical expected Core state UUID.")
     return request
 
 
-def core_rpc_serve(source, output, original_command):
+def _core_node_info(catalog):
+    if catalog is None or not catalog.is_absolute():
+        raise ValueError("Core node information requires a destination catalog.")
+    family = "windows" if WINDOWS else "linux"
+    try:
+        registry = node_registry.load_service(catalog, family, "NUL" if WINDOWS else "/dev/null")
+        # A deferred read transaction keeps the identity and worker observation
+        # on one database snapshot without taking a write reservation.
+        with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True, timeout=5)) as db, db:
+            db.execute("BEGIN")
+            state_id = resource_policy.state_id(db)
+            access_mode = mode(db)
+            native_enabled = direct_execution.support(db)["enabled"]
+            worker = resource_policy.worker_status(db)
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, RecursionError):
+        raise ValueError("Core node information is unavailable.") from None
+    return {"protocol_version": 1, "node_id": registry.local_id, "os_family": family,
+            "state_id": state_id, "mode": access_mode, "native_execution_enabled": native_enabled,
+            "worker": {field: worker[field] for field in ("generation", "protocol_version", "fresh")}
+            if worker is not None else None}
+
+
+def _desktop_script(name):
+    root = ROOT.parent / ("Vincula-Desktop" if WINDOWS else "vincula-desktop")
+    transfer_storage._directory(root, private=True)
+    path = root / name
+    with transfer_storage._open(path, private=True):
+        return path
+
+
+def _desktop_deployment(directory):
+    with transfer_storage._open(directory / "deployment.json", private=True) as stream:
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("Invalid desktop deployment metadata.")
+    deployment = json.loads(raw)
+    if not isinstance(deployment, dict) or deployment.get("enabled") is not True:
+        raise ValueError("Enable the optional desktop runtime on the destination.")
+
+
+def _core_desktop_inspect(info, *, core_catalog=None):
+    """Report one optional desktop deployment using the installed owner helper."""
+    reply = {key: info[key] for key in ("node_id", "state_id", "os_family")}
+    try:
+        script = _desktop_script("desktop_node.py")
+        _desktop_deployment(script.parent)
+    except FileNotFoundError:
+        return {**reply, "desktop": {"state": "not_installed"}}
+    except (OSError, ValueError):
+        return {**reply, "desktop": {"state": "unavailable"}}
+    try:
+        transfer_storage._directory(script.parent / "control", private=True)
+        request = json.dumps({"action": "inspect", "node_id": info["node_id"]}).encode("ascii")
+        command = [sys.executable, "-I", "-B", str(script)]
+        if core_catalog is not None:
+            command.extend(("--core-catalog", str(core_catalog)))
+        with TemporaryFile() as output:
+            completed = subprocess.run(command, input=request, stdout=output,
+                                       stderr=subprocess.DEVNULL, env=node_ssh.environment(), timeout=8,
+                                       creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+            output.seek(0)
+            raw = output.read(4097)
+        if completed.returncode != 0 or len(raw) > 4096:
+            raise ValueError("Invalid desktop inspector output.")
+        observed = json.loads(raw)
+        result = observed["result"]
+        if (observed.get("ok") is not True or result["node_id"] != info["node_id"]
+                or result["family"] != info["os_family"]):
+            raise ValueError("The desktop inspector returned a different node.")
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
+        return {**reply, "desktop": {"state": "unavailable"}}
+    return {**reply, "desktop": {"state": "verified"}}
+
+
+def _bound_controller(key_binding):
+    path = transfer_storage._directory(ROOT, private=True) / node_ssh.KEYS_FILE
+    _, entries = node_ssh.read_managed_keys(path)
+    for controller, entry in entries.items():
+        if entry.binding == key_binding:
+            return controller
+    raise ValueError("This Professional SSH grant is no longer current.")
+
+
+def _withdraw_core_key(source, catalog, state_id, key_binding):
+    if not key_binding or not state_id:
+        raise ValueError("Key withdrawal requires a bound Professional SSH grant.")
+    request = _read_core_frame(source, 4096)
+    controller = _bound_controller(key_binding)
+    info = _core_node_info(catalog)
+    expected = {"node_id": info["node_id"], "state_id": info["state_id"], "controller_id": controller}
+    if state_id != info["state_id"] or request != expected:
+        raise ValueError("The SSH withdrawal does not match this grant and Core state.")
+    node_ssh.withdraw_managed_key(ROOT, controller, key_binding)
+    return {**expected, "withdrawn": True}
+
+
+def _desktop_state_matches(state_id):
+    with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True, timeout=1)) as db, db:
+        db.execute("BEGIN")
+        if resource_policy.state_id(db) != state_id:
+            raise ValueError("The destination Core state changed.")
+
+
+def core_desktop_serve(source, output, catalog, state_id, key_binding):
+    """Enter one desktop purpose through an authorized Core state and key."""
+    limit = 64 * 1024 - 512
+    failure = {"ok": False, "error": "The fixed Core desktop request was refused."}
+    one_shot = False
+    try:
+        request = _read_core_frame(source, limit)
+        one_shot = isinstance(request, dict) and "request" in request
+        payload = request["request" if one_shot else "binding"]
+        fields = {"expected_core_state_id", "request" if one_shot else "binding"}
+        if not state_id or not key_binding or request.keys() != fields or request["expected_core_state_id"] != state_id:
+            raise ValueError("Desktop control requires the original Core state UUID.")
+
+        def authorize():
+            controller = _bound_controller(key_binding)
+            _desktop_state_matches(state_id)
+            return controller
+
+        origin_id = authorize()
+        if one_shot:
+            info = _core_node_info(catalog)
+            if info["node_id"] != payload["node_id"]:
+                raise ValueError("The desktop request belongs to another node.")
+            script = _desktop_script("desktop_node.py")
+            _desktop_deployment(script.parent)
+            node = runpy.run_path(str(script))
+            pairing = node["PairedOrigin"](key_binding, origin_id, catalog)
+            result = node["execute"](payload, pairing=pairing)
+            raw = json.dumps(result, ensure_ascii=True, allow_nan=False).encode("ascii")
+            if len(raw) > 65536:
+                raise ValueError("Desktop node response too large.")
+            output.write(raw)
+            output.flush()
+            return
+
+        mode = payload["mode"]
+        if mode not in ("control", "stop", "status"):
+            raise ValueError("Invalid Core desktop channel purpose.")
+        script = _desktop_script("desktop_ssh.py")
+        desktop = runpy.run_path(str(script))
+        session = None
+        if mode == "control":
+            if _core_node_info(catalog)["node_id"] != payload["node_id"]:
+                raise ValueError("The desktop binding belongs to another node.")
+            _desktop_deployment(script.parent)
+            node = runpy.run_path(str(_desktop_script("desktop_node.py")))
+            session = node["paired_session"](payload, key_binding)
+            registry_path = node["catalog_path"](catalog)
+        else:
+            registry_path = desktop["default_registry_path"](configured=False)
+
+        def authorize_message(message):
+            authorize()
+            if session is not None and isinstance(message, dict) and message.get("action") == "prepare":
+                if message["plan"]["commands"] != [session["command"]]:
+                    raise ValueError("The desktop request differs from the prepared managed command.")
+
+        desktop["serve"](source, output, desktop["default_directory"](), registry_path,
+                         mode=mode, initial_binding=payload, authorize=authorize_message,
+                         session_layout=session.get("desktop") if session is not None else None)
+        return
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, ImportError,
+            sqlite3.Error, subprocess.SubprocessError):
+        raw = json.dumps(failure, ensure_ascii=True).encode("ascii")
+        output.write(raw if one_shot else wire_framing.pack(raw, limit))
+        output.flush()
+
+
+def large_files_serve(source, output, *, require_core_state=False, state_id=None, key_binding=None, wrapped=False):
+    body = b""
+    try:
+        if wrapped:
+            source = io.BytesIO(transfer_wire.read_transport_packet(source))
+        header = transfer_wire.read_header(source)
+        request = header["metadata"]
+        action = request.pop("action", None)
+        if action != "large-files" and not (require_core_state and action == "file-stage"):
+            raise ValueError("This binary entrypoint does not accept that file operation.")
+        expected = request.pop("expected_core_state_id", None)
+        if require_core_state:
+            if state_id is None or expected != state_id:
+                raise ValueError("The destination Core state changed. Reverify the node before retrying.")
+            if key_binding is not None:
+                _bound_controller(key_binding)
+        elif expected is not None:
+            raise ValueError("The legacy binary entrypoint does not accept a Core state binding.")
+        payload = transfer_wire.read_payload(source, header)
+        if wrapped and source.read(1):
+            raise ValueError("Unexpected trailing data in the binary frame.")
+        token = _EXPECTED_CORE_STATE.set(state_id)
+        try:
+            if action == "file-stage":
+                result, body = file_stage_block(payload=payload, **request)
+            else:
+                result, body = large_files.dispatch(LOCAL_RUNTIME, payload=payload, **request)
+        finally:
+            _EXPECTED_CORE_STATE.reset(token)
+        reply = {"result": result}
+    except OSError:
+        reply = {"error": "File storage is unavailable; preserve the transfer handle and check its status."}
+    except (ValueError, KeyError, TypeError, sqlite3.Error, RuntimeError) as error:
+        reply = {"error": str(error)}
+    transfer_wire.write(output, reply, body)
+
+
+def _core_pairing_offer(request, source, output, catalog, state_id, key_binding):
+    """Issue a one-time ticket only for a locally designated Core controller."""
+    from hashlib import sha256
+
+    if (not key_binding or not state_id or request.keys() != {"action", "expected_core_state_id", "node_id"}
+            or request["expected_core_state_id"] != state_id):
+        raise ValueError("A delegated ticket requires a bound Core state and SSH identity.")
+    initiator = _bound_controller(key_binding)
+    observed = _core_node_info(catalog)
+    if observed["state_id"] != state_id or observed["node_id"] != request["node_id"]:
+        raise ValueError("The delegated ticket names a different Core controller.")
+    folder = transfer_storage._directory(ROOT, private=True)
+    with transfer_storage._open(folder / PAIRING_PROVIDER, private=True) as stream:
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("The local ticket provider configuration is too large.")
+    settings = json.loads(raw)
+    if (not isinstance(settings, dict) or type(settings.get("version")) is not int or settings["version"] != 1
+            or type(settings.get("initiators")) is not list or initiator not in settings["initiators"]
+            or settings.get("catalog") != str(catalog)):
+        raise ValueError("The owner has not enabled ticket delegation for this initiator.")
+
+    script = Path(settings["release"]) / "agent/professional_desktop.py"
+    python = Path(settings["python"])
+    if not script.is_absolute() or script.resolve(strict=True) != script or not python.is_absolute():
+        raise ValueError("The local ticket provider paths are invalid.")
+    with transfer_storage._open(script) as stream:
+        script_data = stream.read(1024 * 1024 + 1)
+    if sha256(script_data).hexdigest() != settings["entrypoint_sha256"]:
+        raise ValueError("The locally approved ticket provider changed.")
+    with subprocess.Popen([str(python), "-I", "-B", str(script), "serve-ticket", "--initiator", initiator],
+                          stdin=source, stdout=output, stderr=subprocess.DEVNULL,
+                          creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0) as child:
+        try:
+            child.wait(timeout=240)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=5)
+
+
+def core_rpc_serve(source, output, original_command, *, catalog=None, state_id=None, key_binding=None, wrapped_transfer=False):
     """Dispatch exactly once; a lost reply must be read/retried by original ID.
 
     Never initialize a missing runtime, approve a request, or restart a worker.
-    Binary large-file blocks keep their existing separate transfer_wire ingress.
+    Binary transfer blocks use a distinct fixed command and the transfer frames.
     """
+    if original_command == node_ssh.CORE_TRANSFER_COMMAND:
+        large_files_serve(source, output, require_core_state=True, state_id=state_id,
+                          key_binding=key_binding, wrapped=wrapped_transfer)
+        return
+    if original_command == node_ssh.CORE_DESKTOP_COMMAND:
+        core_desktop_serve(source, output, catalog, state_id, key_binding)
+        return
     try:
-        reply = {"result": dispatch(**core_rpc_request(source, original_command))}
+        if original_command == node_ssh.CORE_WITHDRAW_COMMAND:
+            result = _withdraw_core_key(source, catalog, state_id, key_binding)
+        else:
+            request = core_rpc_request(source, original_command)
+            if request["action"] == PAIRING_OFFER_ACTION:
+                _core_pairing_offer(request, source, output, catalog, state_id, key_binding)
+                return
+            result = _dispatch_core_request(request, catalog, state_id, key_binding)
+        reply = {"result": result}
     except (ValueError, KeyError, TypeError, sqlite3.Error, OSError, RuntimeError) as error:
         reply = {"error": str(error)}
     try:
@@ -1996,6 +2622,33 @@ def core_rpc_serve(source, output, original_command):
     if len(raw) + 1 > direct_execution.MAX_RESPONSE_BYTES:
         raw = b'{"error":"Core response exceeds its size limit; inspect the original request ID."}'
     output.write(raw + b"\n")
+
+
+def _dispatch_core_request(request, catalog, state_id, key_binding):
+    if key_binding is not None:
+        _bound_controller(key_binding)
+    if request["action"] in ("node-info", "desktop-inspect"):
+        desktop = request["action"] == "desktop-inspect"
+        if desktop and (set(request) != {"action", "expected_core_state_id"} or state_id is None
+                        or request["expected_core_state_id"] != state_id):
+            raise ValueError("Desktop inspection requires the original Core state UUID.")
+        result = _core_node_info(catalog)
+        if state_id is not None and result["state_id"] != state_id:
+            raise ValueError("The destination Core state changed. Reauthorize this route locally.")
+        return _core_desktop_inspect(result, core_catalog=catalog) if desktop else result
+    expected = request.pop("expected_core_state_id", None)
+    if state_id is not None and expected not in (None, state_id):
+        raise ValueError("The destination Core state changed. Reverify the node before retrying.")
+    binding = _EXPECTED_CORE_STATE.set(state_id if state_id is not None else expected)
+    try:
+        if (key_binding is not None and state_id is not None and catalog is not None
+                and request["action"] == "copy-binding" and request.get("operation") == "prepare"):
+            request.pop("action")
+            request.pop("operation")
+            return copy_endpoint_runtime.paired_prepare(LOCAL_RUNTIME, catalog, **request)
+        return dispatch(**request)
+    finally:
+        _EXPECTED_CORE_STATE.reset(binding)
 
 
 def main():
@@ -2065,7 +2718,11 @@ def main():
     commands.add_parser("journal-stdin")
     commands.add_parser("journal-framed-stdin")
     commands.add_parser("process-stdin")
-    commands.add_parser("core-stdin", help="Fixed-purpose framed Core RPC; no owner CLI operations.")
+    core = commands.add_parser("core-stdin", help="Fixed-purpose framed Core RPC; no owner CLI operations.")
+    core.add_argument("--catalog", type=Path, help="Destination-local catalog for node identity and desktop inspection.")
+    core.add_argument("--state-id", type=UUID, help="Bind a forced SSH authorization to this runtime state.")
+    core.add_argument("--key-binding", type=UUID, help="Bind the forced SSH command to an owner-managed key.")
+    core.add_argument("--windows-transfer-envelope", action="store_true", help=argparse.SUPPRESS)
     commands.add_parser("large-files-stdin")
     commands.add_parser("copy-binding-framed-stdin")
     args = parser.parse_args()
@@ -2076,7 +2733,10 @@ def main():
             parser.error("The local JSON document exceeds 16 KiB.")
         args.document = json.loads(raw)
     if args.command == "core-stdin":
-        core_rpc_serve(sys.stdin.buffer, sys.stdout.buffer, os.environ.get("SSH_ORIGINAL_COMMAND"))
+        core_rpc_serve(sys.stdin.buffer, sys.stdout.buffer, os.environ.get("SSH_ORIGINAL_COMMAND"),
+                       catalog=args.catalog, state_id=str(args.state_id) if args.state_id is not None else None,
+                       key_binding=str(args.key_binding) if args.key_binding is not None else None,
+                       wrapped_transfer=args.windows_transfer_envelope)
     elif args.command == "init":
         initialize()
     elif args.command == "worker":
@@ -2102,18 +2762,7 @@ def main():
             raw = b'{"error":"Copy binding response exceeds its size limit."}'
         sys.stdout.buffer.write(raw + b"\n")
     elif args.command == "large-files-stdin":
-        body = b""
-        try:
-            request, payload = transfer_wire.read(sys.stdin.buffer)
-            if not isinstance(request, dict) or request.pop("action", None) != "large-files":
-                raise ValueError("Only large-file operations are accepted by this binary entrypoint.")
-            result, body = large_files.dispatch(LOCAL_RUNTIME, payload=payload, **request)
-            reply = {"result": result}
-        except OSError:
-            reply = {"error": "Large-file storage is unavailable; preserve the handle and check its status."}
-        except (ValueError, KeyError, TypeError, sqlite3.Error, RuntimeError) as error:
-            reply = {"error": str(error)}
-        transfer_wire.write(sys.stdout.buffer, reply, body)
+        large_files_serve(sys.stdin.buffer, sys.stdout.buffer)
     elif args.command == "capability-register":
         raw = sys.stdin.buffer.read(capabilities.MAX_MANIFEST_BYTES + 1)
         if len(raw) > capabilities.MAX_MANIFEST_BYTES:
@@ -2185,5 +2834,10 @@ if __name__ == "__main__":
         import ctypes
         code = windows_launch(json.load(sys.stdin))
         ctypes.windll.kernel32.ExitProcess(ctypes.c_uint32(code))
+    elif len(sys.argv) == 5 and sys.argv[1] == "_terminal_launch" and WINDOWS:
+        ROOT = Path.cwd().parent
+        DATABASE = ROOT / "jobs.sqlite3"
+        claim = dict(zip(("generation", "job_id", "cleanup_nonce"), sys.argv[2:]))
+        sys.exit(windows_terminal_launch(json.load(sys.stdin), claim))
     else:
         main()

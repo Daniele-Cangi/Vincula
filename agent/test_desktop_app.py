@@ -4,12 +4,17 @@
 import asyncio
 from contextlib import ExitStack
 from copy import deepcopy
+import json
+import os
 from pathlib import Path
 from queue import Queue
+import shlex
 import sys
 import subprocess
+from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -55,8 +60,46 @@ class AppPipeTests(unittest.TestCase):
         self.fixture("from desktop_app import StatusOutput;from threading import Event;import time;"
                      "o=StatusOutput(Event());o.queue.put({'payload':'x'*1048576});time.sleep(.15)")
 
+    def test_legacy_linux_node_gets_exact_request_without_ssh_stdin(self):
+        payload = json.dumps({"node": "aè", "value": "literal ' ; ` $ words"}, ensure_ascii=True).encode("ascii")
+        argv = shlex.split(app.legacy_linux_node_command(payload))
+        with TemporaryDirectory() as home:
+            path = Path(home) / ".local/share/vincula-desktop/desktop_node.py"
+            path.parent.mkdir(parents=True)
+            path.write_text("import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read())\n", encoding="utf-8")
+            run = subprocess.run([sys.executable, *argv[1:]], stdin=subprocess.DEVNULL,
+                env=dict(os.environ, HOME=home, USERPROFILE=home), capture_output=True, timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, payload)
+
 
 class AppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pinned_desktop_bundle_accepts_the_old_ssh_route_shape(self):
+        route = SimpleNamespace(configured=lambda: True, options=(), destination="linux-dock")
+        catalog = SimpleNamespace(local_id="windows",
+                                  get=lambda _node: SimpleNamespace(route=route, family="linux"))
+        requests = app.NodeRequests(catalog)
+        with patch.object(app.sys, "platform", "win32"), \
+                patch.object(app.node_ssh, "executable", return_value="ssh.exe"), \
+                patch.object(requests, "exchange", return_value={"ready": True}) as exchange:
+            self.assertEqual(await requests("ubuntu", {"action": "inspect"}), {"ready": True})
+        argv, payload, response = exchange.call_args.args
+        self.assertEqual(argv[:2], ["ssh.exe", "-nT"])
+        self.assertEqual(argv[-2], "linux-dock")
+        self.assertIsNone(payload)
+        self.assertTrue(response.closed)
+
+    async def test_desktop_reply_spool_bounds_the_legacy_subprocess_output(self):
+        requests = app.NodeRequests(None)
+        with await asyncio.to_thread(app.TemporaryFile) as response:
+            answer = await requests.exchange(
+                [sys.executable, "-c", 'print(\'{"ok":true,"result":{"accepted":true}}\')'], None, response)
+        self.assertEqual(answer, {"accepted": True})
+        with await asyncio.to_thread(app.TemporaryFile) as response, \
+                self.assertRaisesRegex(ValueError, "response too large"):
+            await requests.exchange([sys.executable, "-c", 'print("x" * 65537)'], None, response)
+        self.assertFalse(requests.children)
+
     def setUp(self):
         self.ids = [str(uuid4()) for _ in range(3)]
         family = "windows" if sys.platform == "win32" else "linux"
@@ -69,7 +112,8 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.gate = asyncio.Event()
         self.release = asyncio.Event()
 
-    def patches(self, stack, *, block_heartbeat=False, inspect_failure=False, delay_terminal=False):
+    def patches(self, stack, *, block_heartbeat=False, inspect_failure=False, delay_terminal=False,
+                lost_desktop=None):
         owner = self
         class Requests:
             def __init__(self, catalog):
@@ -101,6 +145,11 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
                     self.gates[(owner.ids[0], "heartbeat")] = owner.gate, owner.release
 
             async def __call__(self, node, request):
+                if (lost_desktop and node == owner.ids[2] and request["action"] == "heartbeat"
+                        and any(state == "ready" for state, _, _ in owner.output.events)):
+                    if lost_desktop == "timeout":
+                        raise asyncio.TimeoutError("Synthetic private transport detail.")
+                    self.ready[node] = False
                 response = await super().__call__(node, request)
                 state = response["session"]
                 state["desktop_ready_remaining"] = 1.5 if state.get("desktop_ready") else 0
@@ -139,6 +188,21 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.output.events[-1][2])
         self.assertEqual(self.output.events[-1][0], "failed")
         self.assertIn("Gruppo non disponibile", self.output.events[-1][1])
+
+    async def test_group_reports_the_node_that_lost_control_or_readiness(self):
+        self.document["nodes"][2]["label"] = "Kali di prova"
+        for failure, detail in (("timeout", "canale di controllo"), ("readiness", "motore desktop")):
+            with self.subTest(failure=failure), ExitStack() as stack:
+                self.stopped, self.output = Event(), Output()
+                self.patches(stack, lost_desktop=failure)
+                await asyncio.wait_for(app.run(self.stopped, self.output), 3)
+                state, message, complete = self.output.events[-1]
+                self.assertEqual(state, "failed")
+                self.assertIn("Kali di prova", message)
+                self.assertIn(detail, message)
+                self.assertNotIn("Synthetic private", message)
+                self.assertTrue(complete)
+                self.assertTrue(any(event[0] == "ready" for event in self.output.events))
 
     async def test_stop_is_independent_of_pending_heartbeat_and_waits_for_terminal_cleanup(self):
         with ExitStack() as stack:

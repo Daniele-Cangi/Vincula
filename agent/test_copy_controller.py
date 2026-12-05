@@ -134,6 +134,21 @@ class CopyResultTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in self.runtime._io_directory.call_args_list],
             [self.root / "copy-io", self.root / "copy-io/results", self.root / "copy-io/results" / self.ticket["claim"]["generation"]])
 
+    def test_crash_recovery_requires_the_original_cleanup_and_authenticated_result(self):
+        receipt = dict(self.ticket["claim"], kind="copy-io-cleanup", protocol_version=1,
+                       intent_sha256=self.ticket["intent_sha256"], proof="guardian-tree-quiescent")
+        with self.assertRaisesRegex(ValueError, "exact original guardian cleanup"):
+            controller.reconcile_completed(self.runtime, self.ticket, crash_receipt=dict(receipt, proof="never-launched"))
+        self.assertFalse(controller.reconcile_completed(self.runtime, self.ticket, crash_receipt=receipt))
+        self.packet(self.result())
+        with self.assertRaisesRegex(ValueError, "authenticated source status"):
+            controller.reconcile_completed(self.runtime, self.ticket, crash_receipt=receipt)
+        with self.runtime.transaction() as db:
+            status = state.status(db, self.key)
+        self.assertTrue(status["local_slot_held"])
+        self.assertIsNone(status["outcome"])
+        self.assertFalse(status["reconciled"])
+
     def test_private_success_packet_cannot_invent_a_source_header(self):
         self.ack("source", "status", {"job": None})
         self.packet(self.result())

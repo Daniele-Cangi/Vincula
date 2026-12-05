@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Daniele Cangi
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Opt-in destination-side manifests for native noninteractive process execution."""
+"""Opt-in destination-side manifests for native process execution."""
 
+import base64
 from hashlib import sha256
 import json
 import os
@@ -15,9 +16,12 @@ import resource_policy
 
 PROTOCOL_VERSION = 1
 RESOURCE_PROTOCOL_VERSION = 2
-SUPPORTED_PROTOCOLS = (PROTOCOL_VERSION, RESOURCE_PROTOCOL_VERSION)
+TERMINAL_PROTOCOL_VERSION = 3
+SUPPORTED_PROTOCOLS = (PROTOCOL_VERSION, RESOURCE_PROTOCOL_VERSION, TERMINAL_PROTOCOL_VERSION)
 PROGRAM = "@process-v1"
 PROGRAM_V2 = "@process-v2"
+TERMINAL_PROGRAM = "@terminal-v3"
+PROGRAMS = {PROTOCOL_VERSION: PROGRAM, RESOURCE_PROTOCOL_VERSION: PROGRAM_V2, TERMINAL_PROTOCOL_VERSION: TERMINAL_PROGRAM}
 # JSON null is deliberately not argv. Legacy workers fail before launching anything.
 LEGACY_ARGV = "null"
 MAX_REQUEST_BYTES = 256 * 1024
@@ -26,6 +30,9 @@ MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_TRANSPORT_BYTES = MAX_REQUEST_BYTES + 4096
 DEFAULT_TIMEOUT_SECONDS = 300
 MAX_TIMEOUT_SECONDS = 3600
+TERMINAL_INPUT_BYTES = 16 * 1024
+TERMINAL_PAGE_BYTES = 32 * 1024
+TERMINAL_PENDING_LIMIT = 64
 WINDOWS = sys.platform == "win32"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS direct_execution_policy(
@@ -36,6 +43,51 @@ CREATE TABLE IF NOT EXISTS direct_process_jobs(
     id TEXT PRIMARY KEY, manifest TEXT NOT NULL, approved_sha256 TEXT, approval_mode TEXT, outcome TEXT
 );
 """
+TERMINAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS terminal_worker(
+    id INTEGER PRIMARY KEY CHECK(id=1), generation TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS terminal_controls(
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, event_id TEXT NOT NULL,
+    operation TEXT NOT NULL, digest TEXT NOT NULL, payload BLOB,
+    state TEXT NOT NULL CHECK(state IN ('pending','applied','discarded')),
+    UNIQUE(job_id,event_id)
+);
+CREATE INDEX IF NOT EXISTS terminal_control_queue ON terminal_controls(job_id,state,sequence);
+"""
+SCHEMA += TERMINAL_SCHEMA
+
+
+def has_terminal_schema(db):
+    return db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN "
+                      "('terminal_worker','terminal_controls')").fetchone()[0] == 2
+
+
+def terminal_ready(db):
+    if sys.platform not in {"linux", "win32"} or not has_terminal_schema(db):
+        return False
+    worker = resource_policy.worker_status(db)
+    row = db.execute("SELECT generation FROM terminal_worker WHERE id=1").fetchone()
+    return bool(worker and row and worker["fresh"] and not worker["stopped"] and worker["generation"] == row[0])
+
+
+def terminal_backend_available():
+    if sys.platform == "linux":
+        return os.path.exists("/dev/ptmx")
+    if not WINDOWS:
+        return False
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32")
+    return all(hasattr(kernel, name) for name in ("CreatePseudoConsole", "ResizePseudoConsole", "ClosePseudoConsole"))
+
+
+def terminal_worker_started(db, generation):
+    if has_terminal_schema(db):
+        db.execute("DELETE FROM terminal_worker WHERE id=1")
+        db.execute("UPDATE terminal_controls SET payload=NULL,state='discarded' WHERE state='pending'")
+        if terminal_backend_available():
+            db.execute("INSERT INTO terminal_worker VALUES(1,?)", (generation,))
 
 
 def encode(value):
@@ -45,11 +97,15 @@ def encode(value):
 def support(db, protocol_version=PROTOCOL_VERSION):
     if type(protocol_version) is not int or protocol_version not in SUPPORTED_PROTOCOLS:
         raise ValueError("Unsupported direct process protocol version.")
-    return {"protocol_version": protocol_version,
-            "enabled": bool(db.execute("SELECT enabled FROM direct_execution_policy WHERE id=1").fetchone()[0]),
-            "interactive": False, "max_request_bytes": MAX_REQUEST_BYTES,
-            "max_stdin_bytes": MAX_STDIN_BYTES, "max_response_bytes": MAX_RESPONSE_BYTES, "default_timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
-            "max_timeout_seconds": MAX_TIMEOUT_SECONDS}
+    result = {"protocol_version": protocol_version,
+              "enabled": bool(db.execute("SELECT enabled FROM direct_execution_policy WHERE id=1").fetchone()[0]),
+              "interactive": False, "max_request_bytes": MAX_REQUEST_BYTES,
+              "max_stdin_bytes": MAX_STDIN_BYTES, "max_response_bytes": MAX_RESPONSE_BYTES,
+              "default_timeout_seconds": DEFAULT_TIMEOUT_SECONDS, "max_timeout_seconds": MAX_TIMEOUT_SECONDS}
+    if protocol_version == TERMINAL_PROTOCOL_VERSION:
+        result.update(interactive=terminal_ready(db), destination_state_id=resource_policy.state_id(db),
+                      max_stdin_bytes=TERMINAL_INPUT_BYTES, max_output_page_bytes=TERMINAL_PAGE_BYTES)
+    return result
 
 
 def set_enabled(db, enabled):
@@ -71,12 +127,23 @@ def text(value, label, empty=True, allow_nul=False):
     return value
 
 
+def terminal_size(value):
+    if (not isinstance(value, dict) or set(value) != {"rows", "columns"}
+            or any(type(size) is not int or not 1 <= size <= 32767 for size in value.values())):
+        raise ValueError("Terminal rows and columns must be integers from 1 to 32767.")
+    return value
+
+
 def request(argv, cwd=None, env=None, stdin_text=None, timeout_seconds=DEFAULT_TIMEOUT_SECONDS, *,
-            resources=None, protocol_version=PROTOCOL_VERSION, _check_size=True, _platform=None):
+            resources=None, terminal=None, protocol_version=PROTOCOL_VERSION, _check_size=True, _platform=None):
     if type(protocol_version) is not int or protocol_version not in SUPPORTED_PROTOCOLS:
         raise ValueError("Unsupported direct process protocol version.")
     if protocol_version == PROTOCOL_VERSION and resources is not None:
-        raise ValueError("Declared resources require process protocol version 2.")
+        raise ValueError("Declared resources require process protocol version 2 or 3.")
+    if protocol_version != TERMINAL_PROTOCOL_VERSION and terminal is not None:
+        raise ValueError("Terminal geometry requires process protocol version 3.")
+    if protocol_version == TERMINAL_PROTOCOL_VERSION and stdin_text is not None:
+        raise ValueError("Send interactive terminal input after launch.")
     if _platform not in (None, "linux", "windows", "portable"):
         raise ValueError("Unsupported process path platform.")
     if not isinstance(argv, list) or not argv:
@@ -113,6 +180,9 @@ def request(argv, cwd=None, env=None, stdin_text=None, timeout_seconds=DEFAULT_T
              "timeout_seconds": timeout_seconds}
     if protocol_version == RESOURCE_PROTOCOL_VERSION:
         value["resources"] = resource_policy.validate_requirements(resources)
+    if protocol_version == TERMINAL_PROTOCOL_VERSION:
+        value["terminal"] = terminal_size(terminal)
+        value["resources"] = resource_policy.validate_requirements(resources) if resources is not None else None
     if _check_size and len(encode(value).encode("utf-8")) > MAX_REQUEST_BYTES:
         raise ValueError("The process request exceeds 256 KiB of UTF-8 JSON.")
     # Detach mutable lists and dictionaries from caller-owned objects.
@@ -156,14 +226,14 @@ def absolute_path(value, platform):
 
 
 def queue(db, access, job_id, argv, cwd=None, env=None, stdin_text=None,
-          timeout_seconds=DEFAULT_TIMEOUT_SECONDS, *, home=None, resources=None,
+          timeout_seconds=DEFAULT_TIMEOUT_SECONDS, *, home=None, resources=None, terminal=None,
           protocol_version=PROTOCOL_VERSION, expected_state_id=None):
     job_id = str(UUID(job_id))
     original = request(argv, cwd, env, stdin_text, timeout_seconds,
-                       resources=resources, protocol_version=protocol_version)
+                       resources=resources, terminal=terminal, protocol_version=protocol_version)
     if expected_state_id is not None:
-        if protocol_version != RESOURCE_PROTOCOL_VERSION or str(UUID(expected_state_id)) != expected_state_id:
-            raise ValueError("Use a canonical resource destination state UUID with protocol 2.")
+        if protocol_version == PROTOCOL_VERSION or str(UUID(expected_state_id)) != expected_state_id:
+            raise ValueError("Use a canonical destination state UUID with process protocol 2 or 3.")
         if resource_policy.state_id(db) != expected_state_id:
             raise ValueError("The destination durable state changed; do not replay this execution plan.")
     existing = db.execute("SELECT manifest FROM direct_process_jobs WHERE id=?", (job_id,)).fetchone()
@@ -179,8 +249,10 @@ def queue(db, access, job_id, argv, cwd=None, env=None, stdin_text=None,
         raise ValueError("Direct execution is disabled. The node owner must explicitly enable it locally.")
     if access not in {"ask", "full"}:
         raise ValueError("Unknown destination access mode.")
+    if protocol_version == TERMINAL_PROTOCOL_VERSION and not terminal_ready(db):
+        raise ValueError("This destination has no live native terminal worker.")
     destination_state = None
-    if protocol_version == RESOURCE_PROTOCOL_VERSION:
+    if original.get("resources") is not None:
         snapshot = resource_policy.status(db)
         destination_state = snapshot["state_id"]
         if expected_state_id is not None and expected_state_id != destination_state:
@@ -188,6 +260,8 @@ def queue(db, access, job_id, argv, cwd=None, env=None, stdin_text=None,
         eligibility = resource_policy.evaluate(snapshot, original["resources"])
         if not eligibility["eligible"]:
             raise ValueError("Resource-aware process unavailable: " + eligibility["reason"])
+    elif protocol_version == TERMINAL_PROTOCOL_VERSION:
+        destination_state = resource_policy.state_id(db)
     saved_env = db.execute("SELECT path,pathext FROM worker_environment WHERE id=1").fetchone()
     if saved_env is None:
         raise ValueError("Start the destination worker before resolving an executable.")
@@ -196,18 +270,19 @@ def queue(db, access, job_id, argv, cwd=None, env=None, stdin_text=None,
         raise ValueError("cwd must identify an existing absolute destination directory.")
     resolved = dict(original, argv=[executable(argv[0], *saved_env), *argv[1:]],
                     cwd=str(resolved_cwd.resolve()), env=env or {})
-    manifest = {"protocol_version": protocol_version, "kind": "process", "original": original,
+    manifest = {"protocol_version": protocol_version,
+                "kind": "terminal" if protocol_version == TERMINAL_PROTOCOL_VERSION else "process", "original": original,
                 "resolved": resolved}
-    if protocol_version == RESOURCE_PROTOCOL_VERSION:
+    if protocol_version != PROTOCOL_VERSION:
         manifest["destination_state_id"] = destination_state
     manifest["sha256"] = digest(manifest)
     db.execute("INSERT INTO direct_process_jobs VALUES(?,?,?,?,NULL)",
                (job_id, encode(manifest), manifest["sha256"] if access == "full" else None,
                 "full" if access == "full" else None))
     db.execute("INSERT INTO jobs(id,program,argv,state,created) VALUES(?,?,?,?,?)",
-               (job_id, PROGRAM_V2 if protocol_version == RESOURCE_PROTOCOL_VERSION else PROGRAM,
+               (job_id, PROGRAMS[protocol_version],
                 LEGACY_ARGV, "queued" if access == "full" else "pending", time.time()))
-    if protocol_version == RESOURCE_PROTOCOL_VERSION:
+    if original.get("resources") is not None:
         resource_policy.set_request(db, job_id, original["resources"])
     return manifest
 
@@ -218,20 +293,23 @@ def checked_manifest(raw, *, _platform=None):
         raise ValueError("Invalid or unsupported immutable process manifest.")
     version = value.get("protocol_version")
     fields = {"protocol_version", "kind", "original", "resolved", "sha256"}
-    if version == RESOURCE_PROTOCOL_VERSION:
+    if version in (RESOURCE_PROTOCOL_VERSION, TERMINAL_PROTOCOL_VERSION):
         fields.add("destination_state_id")
     if (value.keys() != fields or type(version) is not int or version not in SUPPORTED_PROTOCOLS
-            or value["kind"] != "process" or value["sha256"] != digest(value)):
+            or value["kind"] != ("terminal" if version == TERMINAL_PROTOCOL_VERSION else "process")
+            or value["sha256"] != digest(value)):
         raise ValueError("Invalid or unsupported immutable process manifest.")
-    if version == RESOURCE_PROTOCOL_VERSION:
+    if version != PROTOCOL_VERSION:
         state_id = value["destination_state_id"]
         if not isinstance(state_id, str) or str(UUID(state_id)) != state_id:
             raise ValueError("Invalid immutable resource destination state.")
     for field in ("original", "resolved"):
         entry = value[field]
         expected = {"argv", "cwd", "env", "stdin_text", "timeout_seconds"}
-        if version == RESOURCE_PROTOCOL_VERSION:
+        if version in (RESOURCE_PROTOCOL_VERSION, TERMINAL_PROTOCOL_VERSION):
             expected.add("resources")
+        if version == TERMINAL_PROTOCOL_VERSION:
+            expected.add("terminal")
         if not isinstance(entry, dict) or entry.keys() != expected:
             raise ValueError("Invalid immutable process request.")
         request(**entry, protocol_version=version, _check_size=field == "original", _platform=_platform)
@@ -241,7 +319,8 @@ def checked_manifest(raw, *, _platform=None):
             or resolved["env"] != (original["env"] or {})
             or resolved["stdin_text"] != original["stdin_text"]
             or resolved["timeout_seconds"] != original["timeout_seconds"]
-            or version == RESOURCE_PROTOCOL_VERSION and resolved["resources"] != original["resources"]):
+            or version == TERMINAL_PROTOCOL_VERSION and resolved["terminal"] != original["terminal"]
+            or resolved.get("resources") != original.get("resources")):
         raise ValueError("The resolved process differs from its approved request.")
     return value
 
@@ -252,7 +331,7 @@ def read(db, job_id):
     if row is None:
         raise ValueError("Unknown direct process ID on this node.")
     manifest = checked_manifest(row[2])
-    marker = PROGRAM_V2 if manifest["protocol_version"] == RESOURCE_PROTOCOL_VERSION else PROGRAM
+    marker = PROGRAMS[manifest["protocol_version"]]
     if row[0] != marker or row[1] != LEGACY_ARGV:
         raise ValueError("The direct process job marker is invalid.")
     return manifest
@@ -271,20 +350,27 @@ def approve(db, job_id, expected_sha256):
                (expected_sha256, job_id))
 
 
+def authorization_matches(db, job_id, manifest):
+    approval = db.execute("SELECT approved_sha256,approval_mode FROM direct_process_jobs WHERE id=?",
+                          (job_id,)).fetchone()
+    access = db.execute("SELECT mode FROM policy").fetchone()[0]
+    return (approval[0] == manifest["sha256"] and approval[1] in {"ask", "full"}
+            and (access == "full" or access == "ask" and approval[1] == "ask"))
+
+
 def launch_spec(db, job_id, base_env):
     manifest = read(db, job_id)
     state = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
     if state != "running" or not support(db)["enabled"]:
         raise ValueError("The enabled destination worker must launch the approved process job.")
-    approval = db.execute("SELECT approved_sha256,approval_mode FROM direct_process_jobs WHERE id=?",
-                          (job_id,)).fetchone()
-    access = db.execute("SELECT mode FROM policy").fetchone()[0]
-    if (approval[0] != manifest["sha256"] or approval[1] not in {"ask", "full"}
-            or (access == "ask" and approval[1] != "ask")):
+    if not authorization_matches(db, job_id, manifest):
         raise ValueError("The immutable process request has no matching destination authorization.")
-    if manifest["protocol_version"] == RESOURCE_PROTOCOL_VERSION:
+    if manifest["protocol_version"] == TERMINAL_PROTOCOL_VERSION:
+        if not terminal_ready(db) or manifest["destination_state_id"] != resource_policy.state_id(db):
+            raise ValueError("The approved terminal does not belong to this live destination state.")
+    declared = manifest["original"].get("resources")
+    if declared is not None:
         snapshot = resource_policy.status(db)
-        declared = manifest["original"]["resources"]
         worker = snapshot["worker"]
         if (snapshot["state_id"] != manifest["destination_state_id"]
                 or resource_policy.request_for_job(db, job_id) != declared or worker is None
@@ -292,14 +378,16 @@ def launch_spec(db, job_id, base_env):
                            and claim["requirements"] == declared and not claim["legacy"]
                            for claim in snapshot["claims"])):
             raise ValueError("The resource-aware process has no matching owned admission claim.")
-    # Resource declarations are enforced by admission; the internal launcher
-    # continues to receive the existing five-field execution specification.
+    # Resource declarations are enforced by admission rather than the launcher.
     spec = {key: value for key, value in manifest["resolved"].items() if key != "resources"}
     spec["env"] = dict(base_env)
     if WINDOWS:
         overrides = {key.casefold() for key in manifest["resolved"]["env"]}
         spec["env"] = {key: value for key, value in spec["env"].items() if key.casefold() not in overrides}
     spec["env"].update(manifest["resolved"]["env"])
+    if (sys.platform == "linux" and manifest["protocol_version"] == TERMINAL_PROTOCOL_VERSION
+            and "TERM" not in manifest["resolved"]["env"]):
+        spec["env"]["TERM"] = "xterm-256color"
     return spec
 
 
@@ -308,13 +396,65 @@ def record_outcome(db, job_id, state, code, reason, started):
     # failed. The job marker selects the wire generation; read() still rejects
     # malformed manifests before exposing a usable process result.
     row = db.execute("SELECT program FROM jobs WHERE id=?", (job_id,)).fetchone()
-    version = RESOURCE_PROTOCOL_VERSION if row and row[0] == PROGRAM_V2 else PROTOCOL_VERSION
+    version = next((version for version, marker in PROGRAMS.items() if row and row[0] == marker), PROTOCOL_VERSION)
     value = {"runtime_protocol_version": version, "state": state,
              "program_exit_code": code, "reason": reason, "started": started}
     db.execute("UPDATE direct_process_jobs SET outcome=? WHERE id=?", (encode(value), job_id))
+    if version == TERMINAL_PROTOCOL_VERSION and has_terminal_schema(db):
+        db.execute("UPDATE terminal_controls SET payload=NULL,state='discarded' WHERE job_id=? AND state='pending'", (job_id,))
 
 
 def result(db, job_id):
     manifest = read(db, job_id)
     row = db.execute("SELECT outcome FROM direct_process_jobs WHERE id=?", (job_id,)).fetchone()
     return {"manifest": manifest, "outcome": json.loads(row[0]) if row[0] is not None else None}
+
+
+def terminal_manifest(db, job_id):
+    manifest = read(db, job_id)
+    if (manifest["protocol_version"] != TERMINAL_PROTOCOL_VERSION
+            or manifest["destination_state_id"] != resource_policy.state_id(db)):
+        raise ValueError("This terminal does not belong to the current destination state.")
+    return manifest
+
+
+def terminal_authorized(db, job_id, manifest):
+    state = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
+    return state == "running" and support(db)["enabled"] and authorization_matches(db, job_id, manifest)
+
+
+def queue_terminal_control(db, job_id, event_id, operation, value):
+    manifest = terminal_manifest(db, job_id)
+    event_id = str(UUID(event_id))
+    if operation == "input":
+        if not isinstance(value, str) or len(value) > (TERMINAL_INPUT_BYTES + 2) // 3 * 4:
+            raise ValueError("Terminal input must contain at most 16 KiB of base64 bytes.")
+        try:
+            payload = base64.b64decode(value, validate=True)
+        except ValueError:
+            raise ValueError("Terminal input must use valid base64.") from None
+        if not 1 <= len(payload) <= TERMINAL_INPUT_BYTES:
+            raise ValueError("Terminal input must contain 1 to 16384 decoded bytes.")
+    elif operation == "resize":
+        payload = encode(terminal_size(value)).encode("ascii")
+    else:
+        raise ValueError("Unknown terminal control.")
+    checksum = sha256(payload).hexdigest()
+    existing = db.execute("SELECT sequence,operation,digest,state FROM terminal_controls WHERE job_id=? AND event_id=?",
+                          (job_id, event_id)).fetchone()
+    if existing is not None:
+        sequence, known_operation, known_checksum, state = existing
+        if (operation, checksum) != (known_operation, known_checksum):
+            raise ValueError("The terminal event UUID was already used for a different control.")
+    else:
+        if not terminal_authorized(db, job_id, manifest):
+            raise ValueError("Terminal input and resize require the running, approved destination job.")
+        pending = db.execute("SELECT count(*) FROM terminal_controls WHERE job_id=? AND state='pending'",
+                             (job_id,)).fetchone()[0]
+        if pending >= TERMINAL_PENDING_LIMIT:
+            raise ValueError("Pending terminal controls filled the queue. Retry the same event when it drains.")
+        state = "pending"
+        row = db.execute("INSERT INTO terminal_controls(job_id,event_id,operation,digest,payload,state) VALUES(?,?,?,?,?,?)",
+                         (job_id, event_id, operation, checksum, payload, state))
+        sequence = row.lastrowid
+    return {"event_id": event_id, "sequence": sequence, "state": state}

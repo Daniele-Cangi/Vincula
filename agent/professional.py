@@ -6,6 +6,7 @@
 import argparse
 from contextlib import closing
 from hashlib import sha256
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -14,9 +15,18 @@ import sqlite3
 import stat
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+from time import time
 from uuid import UUID, uuid4
 
 import local_process
+import node_enrollment
+import node_registry
+import node_setup
+import node_ssh
+import nodes
+import resource_policy
+import transfer_storage
 
 VERSION = 1
 PAIR = "vincula.discovery.pairing"
@@ -31,6 +41,7 @@ RELEASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}")
 MAX_MANIFEST = 1024 * 1024
 ACTIONS = {
     "interfaces": set(),
+    "discover": {"interface", "timeout"},
     "core-pair-start": {"session-id"},
     "core-pair-status": {"session-id"},
     "core-pair-cancel": {"session-id"},
@@ -38,6 +49,7 @@ ACTIONS = {
     "core-events": {"after", "stream"},
     "core-provision-prepare": {"node", "audience", "release", "sha256"},
     "core-provision-consume": {"node", "audience", "release", "sha256", "grant", "operation-id"},
+    "revoke": {"node-id"},
 }
 
 
@@ -93,6 +105,20 @@ def _unique_manifest_keys(pairs):
         require(key not in result, "Duplicate release manifest key.")
         result[key] = value
     return result
+
+
+def _read_setup_plan(path):
+    source = Path(path)
+    require(".." not in source.parts, "Select a setup plan without parent traversal.")
+    source = source.absolute()
+    if os.name == "nt":
+        require(re.fullmatch(r"[A-Za-z]:", source.drive) and all(":" not in part for part in source.parts[1:]),
+                "Select a local Windows file for the setup plan.")
+    transfer_storage._directory(source.parent)
+    with transfer_storage._open(source) as stream:
+        raw = stream.read(131073)
+    require(len(raw) <= 131072, "The node setup plan exceeds its bound.")
+    return json.loads(raw, object_pairs_hook=_unique_manifest_keys)
 
 
 def _release_parts(name):
@@ -161,7 +187,7 @@ class Discovery:
         # Values are bound to their named options, even when a value begins with a hyphen.
         args = [f"--{name}={value}" for name, value in options.items()]
         argv = [str(self.python), "-I", "-X", "utf8", "-m", "vincula_discovery", command]
-        if command != "interfaces":
+        if command not in {"interfaces", "discover"}:
             argv.append(f"--state-dir={self.state}")
         argv.extend(args)
         try:
@@ -195,7 +221,8 @@ class Discovery:
     def node(self, node_id):
         data = envelope(self.call("core-nodes", node=identity(node_id)), CORE)
         rows = data.get("nodes")
-        require(isinstance(rows, list) and len(rows) == 1 and rows[0].get("node_id") == node_id,
+        require(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                and rows[0].get("node_id") == node_id,
                 "Discovery did not return the selected identity.")
         require(rows[0].get("authorization") in ("associated", "revoked"), "Unknown Discovery authorization.")
         endpoint = rows[0].get("endpoint")
@@ -281,6 +308,140 @@ class Discovery:
                 "Discovery returned a mismatched runtime decision.")
         return receipt
 
+    def verify_destination(self, registry, plan, plan_sha256, *, session, state_id,
+                           release, release_directory, approved_digest, grant, activate=False):
+        """Verify a staged destination and optionally publish its origin-local Core route."""
+        require(grant is not None, "A Discovery provisioning grant is required.")
+        registry = Path(registry).resolve()
+        plan = node_setup.reviewed_plan(registry, plan, plan_sha256)
+        require(plan["requested_owner_configuration"]["profile"] == "full",
+                "The Professional setup plan must specify Full.")
+        require(isinstance(state_id, str) and str(UUID(state_id)) == state_id,
+                "A canonical Core state UUID is required.")
+        association = self.pairing("status", session)
+        require(association["state"] == "associated", "A live Discovery association is required.")
+        node_id = association["node_id"]
+        connection = dict(endpoint_index=plan["endpoint_index"], local_connection=plan["local_connection"],
+                          core_state_id=state_id, discovery_node_id=node_id,
+                          discovery={"controller_id": association["controller_id"], "node_id": node_id,
+                                     "python": str(self.python), "state_directory": str(self.state)})
+        entry, pin, pin_content = node_enrollment.invitation_entry(registry, plan["invitation"], **connection)
+        before = nodes.snapshot(registry)
+        require(before["registry"] is not None and before["registry"]["local"] == plan["origin_id"],
+                "The origin catalog changed.")
+        if before["revision"] != plan["expected_revision"]:
+            require(entry in before["registry"]["nodes"] and node_enrollment._pin_bytes(pin) == pin_content,
+                    "The origin catalog changed.")
+
+        receipt = self.runtime(node_id, release, release_directory, approved_digest,
+                               grant=grant, operation=plan["operation_id"])
+        require(receipt["controller_id"] == association["controller_id"],
+                "The provisioning decision belongs to another Discovery controller.")
+        observed = _probe_destination(entry, pin_content)
+        current = self.pairing("status", session)
+        require(current["state"] == "associated" and current["controller_id"] == association["controller_id"]
+                and current["node_id"] == association["node_id"], "The Discovery association changed.")
+        require(nodes.snapshot(registry)["revision"] == before["revision"],
+                "The origin catalog changed during Core verification.")
+        result = {"status": "worker_verified", "controller_id": association["controller_id"],
+                  "discovery_node_id": node_id, "operation_id": plan["operation_id"],
+                  "setup_plan_sha256": plan_sha256, "artifact_sha256": receipt["artifact_sha256"],
+                  "node_info": observed}
+        if activate:
+            published = node_enrollment.import_invitation(
+                registry, plan["invitation"], expected_revision=plan["expected_revision"],
+                expected_fingerprint=plan["expected_fingerprint"], **connection)
+            result.update(status="active", revision=published["revision"])
+        return result
+
+
+def _probe_destination(entry, pin_content):
+    with TemporaryDirectory(prefix="vincula-professional-pin-") as directory:
+        # The reviewed invitation is the source of the SSH trust pin.
+        # Discovery's presence address is never used as an execution route.
+        pin = Path(directory).resolve() / "known_hosts"
+        pin.write_bytes(pin_content)
+        route = node_registry.ssh_route({**entry["ssh"], "known_hosts_file": str(pin)},
+                                       node_ssh.EMPTY_CONFIG, entry["id"])
+        try:
+            info = node_ssh.core_node_info(route, entry["id"], entry["family"])
+        except (OSError, subprocess.SubprocessError):
+            raise ValueError("The pinned Core SSH route did not return node information.") from None
+    require(info.get("mode") == "full" and info.get("native_execution_enabled") is True,
+            "The destination has not enabled Full native execution.")
+    worker = info.get("worker")
+    require(isinstance(worker, dict) and worker.get("fresh") is True
+            and type(worker.get("protocol_version")) is int
+            and worker["protocol_version"] == resource_policy.PROTOCOL_VERSION,
+            "The destination has no fresh compatible worker.")
+    identity(worker.get("generation"))
+    return {"node_id": entry["id"], "os_family": entry["family"], "state_id": route.core_state_id,
+            "mode": "full", "native_execution_enabled": True, "worker_generation": worker["generation"]}
+
+
+def observed_address(row):
+    """Return one current authenticated presence address for an SSH identity check."""
+    presence, endpoint = row.get("presence"), row.get("endpoint")
+    if (row.get("authorization") != "associated" or not isinstance(presence, dict)
+            or presence.get("state") != "available" or type(presence.get("expires_at")) is not int
+            or presence["expires_at"] <= time() or not isinstance(endpoint, dict)
+            or endpoint.get("source") != "authenticated_discovery_connection"
+            or endpoint.get("usable_for_execution") is not False or not isinstance(endpoint.get("address"), str)):
+        return None
+    try:
+        address = ip_address(endpoint["address"])
+    except ValueError:
+        return None
+    if (endpoint.get("family") != address.version or address.is_multicast or address.is_unspecified
+            or str(address) == "255.255.255.255"
+            or address.version == 6 and (address.is_link_local or address.scope_id is not None)):
+        return None
+    return address
+
+
+def refresh_route(catalog, origin, entry, route, address, stopped):
+    """Publish a new host only after proving the previously paired Core identity."""
+    if str(address) == route.destination or not route.configured():
+        return
+    if address.is_loopback and route.destination not in {"localhost", "::1"}:
+        try:
+            if not ip_address(route.destination).is_loopback:
+                return
+        except ValueError:
+            return
+    pin_path = route.required_files[1]
+    pin_content = node_enrollment._pin_bytes(pin_path)
+    if pin_content is None:
+        return
+    try:
+        node_ssh.core_node_info(route, entry["id"], entry["family"])
+    except (OSError, subprocess.SubprocessError):
+        pass  # The configured route failed at the transport, before a trusted response.
+    else:
+        return
+    if stopped():
+        return
+    link = route.discovery
+    candidate_ssh = {**entry["ssh"], "host": str(address)}
+    with TemporaryDirectory(prefix="vincula-professional-route-") as directory:
+        pin = Path(directory).resolve() / "known_hosts"
+        pin.write_bytes(pin_content)
+        candidate = node_registry.ssh_route({**candidate_ssh, "known_hosts_file": str(pin)},
+                                            node_ssh.EMPTY_CONFIG, entry["id"])
+        node_ssh.core_node_info(candidate, entry["id"], entry["family"])
+    observation = Discovery(link.python, link.state_directory).node(link.node_id)
+    if observation["controller_id"] != link.controller_id or observed_address(observation["node"]) != address:
+        return
+    with nodes.edit_lock(catalog):
+        current = nodes.snapshot(catalog)["registry"]
+        if stopped() or current is None or current["local"] != origin:
+            return
+        current_entry = nodes.selected_node(current, entry["id"])
+        if current_entry != entry or node_enrollment._pin_bytes(pin_path) != pin_content:
+            return
+        current_entry["ssh"] = candidate_ssh
+        nodes.save(catalog, current)
+
 
 def update_mirror(client, path):
     path = Path(path).resolve()
@@ -315,6 +476,12 @@ def main():
         command = commands.add_parser("pair-" + action)
         command.add_argument("--session", required=action != "start")
     commands.add_parser("pair-window", help="Show a local QR and follow the pairing session.")
+    core_pair = commands.add_parser("pair-core", help="Open a single Core association and activate its receiver.")
+    for field in ("registry", "bind", "controller-public-key", "identity-file", "release",
+                  "release-dir", "approved-sha256", "ticket-output"):
+        core_pair.add_argument("--" + field, required=True)
+    core_pair.add_argument("--identity-agent")
+    core_pair.add_argument("--endpoint-index", type=int, default=0)
     node = commands.add_parser("node")
     node.add_argument("--node", required=True)
     sync = commands.add_parser("sync")
@@ -322,13 +489,18 @@ def main():
     sync.add_argument("--after", default=0, type=int)
     sync.add_argument("--controller")
     sync.add_argument("--mirror", type=Path)
-    for action in ("runtime-prepare", "runtime-authorize"):
+    for action in ("runtime-prepare", "runtime-authorize", "runtime-verify", "runtime-activate"):
         command = commands.add_parser(action)
-        for field in ("node", "release", "release-dir", "approved-sha256"):
+        for field in ("release", "release-dir", "approved-sha256"):
             command.add_argument("--" + field, required=True)
+        if action in ("runtime-prepare", "runtime-authorize"):
+            command.add_argument("--node", required=True)
         if action == "runtime-authorize":
             command.add_argument("--grant", required=True)
             command.add_argument("--operation", required=True)
+        elif action in ("runtime-verify", "runtime-activate"):
+            for field in ("session", "state-id", "registry", "setup-plan", "setup-plan-sha256", "grant"):
+                command.add_argument("--" + field, required=True)
     args = parser.parse_args()
     try:
         client = Discovery(args.discovery_python, args.controller_state)
@@ -337,7 +509,11 @@ def main():
 
             show(client)
             return 0
-        if args.action.startswith("pair-"):
+        if args.action == "pair-core":
+            from professional_handoff import pair_core
+
+            result = pair_core(client, args)
+        elif args.action.startswith("pair-"):
             result = client.pairing(args.action[5:], args.session)
         elif args.action == "node":
             result = client.node(args.node)
@@ -347,6 +523,12 @@ def main():
                     "The mirror manages its own event cursor.")
             result = (update_mirror(client, args.mirror) if args.mirror else
                       client.synchronization(args.stream, args.after, args.controller))
+        elif args.action in ("runtime-verify", "runtime-activate"):
+            result = client.verify_destination(
+                args.registry, _read_setup_plan(args.setup_plan), args.setup_plan_sha256,
+                session=args.session, state_id=args.state_id, release=args.release,
+                release_directory=args.release_dir, approved_digest=args.approved_sha256, grant=args.grant,
+                activate=args.action == "runtime-activate")
         else:
             result = client.runtime(args.node, args.release, args.release_dir, args.approved_sha256,
                                     grant=getattr(args, "grant", None), operation=getattr(args, "operation", None))

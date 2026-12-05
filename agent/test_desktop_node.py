@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reject stale/foreign provisioning before opening a local TLS profile."""
 from copy import deepcopy
+import json
+import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -41,6 +44,52 @@ class NodeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     node.execute(dict(self.request, **{field: "caller-controlled"}))
                 catalog.assert_not_called()
+
+    def test_a_paired_primary_supplies_the_layout_and_uses_its_authenticated_address(self):
+        registry = node.node_registry.Registry(self.local, (node.node_registry.Node(self.local, "Local", "linux"),))
+        layout = self.request["desktop"]
+        pairing = node.PairedOrigin(str(uuid4()), self.peer, Path("core-nodes.json"))
+        address = "::ffff:192.0.2.90 45678 192.0.2.4 22"
+        with patch.dict(os.environ, {"SSH_CONNECTION": address}), patch.object(node, "route_address") as route:
+            self.assertEqual(node.paired_layout(layout, registry, pairing, self.local), "192.0.2.90")
+            route.assert_not_called()
+            self.assertIsNone(registry.desktop)
+            self.assertEqual([entry.node_id for entry in registry.nodes], [self.local])
+            with self.assertRaisesRegex(ValueError, "must be registered"):
+                node.paired_layout(layout, registry,
+                                   node.PairedOrigin(pairing.grant, str(uuid4()), pairing.catalog), self.local)
+
+    def test_existing_desktop_data_route_precedes_the_observed_ssh_address(self):
+        entries = (
+            node.node_registry.Node(self.local, "Local", "linux"),
+            node.node_registry.Node(self.peer, "Primary", "windows", route=node.node_registry.Route("peer.invalid", ())),
+        )
+        registry = node.node_registry.Registry(self.local, entries)
+        pairing = node.PairedOrigin(str(uuid4()), self.peer, Path("core-nodes.json"))
+        with patch.dict(os.environ, {"SSH_CONNECTION": "192.0.2.90 45678 192.0.2.4 22"}), \
+                patch.object(node, "route_address", return_value="192.0.2.3") as route:
+            self.assertEqual(node.paired_layout(self.request["desktop"], registry, pairing, self.local), "192.0.2.3")
+            route.assert_called_once_with(registry, self.peer)
+
+    def test_primary_address_rejects_missing_malformed_and_unsupported_source(self):
+        for connection in ("", "192.0.2.9", "invalid 1 192.0.2.4 22", "224.1.1.1 1 192.0.2.4 22",
+                           "0.0.0.0 1 192.0.2.4 22", "2001:db8::1 1 192.0.2.4 22"):
+            with self.subTest(connection=connection), self.assertRaises(ValueError):
+                node.authenticated_primary_address(connection)
+
+    def test_paired_command_is_scoped_to_session_node_revision_and_grant(self):
+        binding = {"session_id": self.request["session_id"], "node_id": self.local, "revision": "a" * 64}
+        grant = str(uuid4())
+        command = {"name": "engine", "argv": ["managed"]}
+        receipt = {"node_id": self.local, "revision": binding["revision"], "core_grant": grant, "command": command}
+        with patch.object(node, "home", return_value=Path("fixture")), \
+                patch.object(node, "private_read", return_value=json.dumps(receipt).encode("ascii")) as read:
+            self.assertEqual(node.paired_session(binding, grant)["command"], command)
+            self.assertEqual(read.call_args.args[0], Path("fixture/profiles") / binding["session_id"] / "paired-command.json")
+            with self.assertRaisesRegex(ValueError, "another session or grant"):
+                node.paired_session(binding, str(uuid4()))
+            with self.assertRaisesRegex(ValueError, "another session or grant"):
+                node.paired_session({**binding, "revision": "b" * 64}, grant)
 
     def test_operations_do_not_expose_arbitrary_execution(self):
         for action in ("shell", "stop", "install", "unknown", None):

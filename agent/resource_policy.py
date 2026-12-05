@@ -245,9 +245,12 @@ def _remaining(timestamp, now):
     return float(FRESH_SECONDS - (now - timestamp)) if _fresh(timestamp, now) else 0.0
 
 
-def status(db, now=None):
-    value, now = policy(db), _clock(now)
+def worker_status(db, now=None):
+    """Observe the worker in the caller's existing SQLite snapshot."""
     row = db.execute("SELECT generation,protocol,platform,heartbeat,observation FROM resource_worker WHERE id=1").fetchone()
+    # A heartbeat can commit while the reader is opening its snapshot.
+    # Compare against a clock sampled after that read.
+    now = _clock(now)
     worker = None
     if row:
         stopped = db.execute("SELECT 1 FROM resource_worker_stops WHERE generation=?", (row[0],)).fetchone() is not None
@@ -261,6 +264,12 @@ def status(db, now=None):
                   "observation_fresh": not stopped and observation is not None and _fresh(observation["observed_at"], now),
                   "observation_remaining_seconds": _remaining(observation["observed_at"], now)
                   if not stopped and observation is not None else 0.0}
+    return worker
+
+
+def status(db, now=None):
+    value = policy(db)
+    worker = worker_status(db, now)
     claims = _claims(db)
     used = {"jobs": len(claims), "cpu_millis": sum(c["requirements"]["cpu_millis"] for c in claims),
             "memory_bytes": sum(c["requirements"]["memory_bytes"] for c in claims), "gpus": {}}

@@ -10,6 +10,10 @@ Il Core espone il flusso Professional e gli strumenti Mobile tramite
 `vincula.py`. Gli script e gli asset delle applicazioni desktop Vincula
 sono inclusi nella cartella `outputs`.
 
+La directory `core` contiene il rilascio Core associabile ai ricevitori
+Linux. Il suo manifest è identico a quello del pacchetto Debian costruito
+dallo stesso commit. Il manifest alla radice elenca i payload dello ZIP.
+
 ## Prima configurazione
 
 1. Verifica lo SHA-256 dello ZIP rispetto al valore consegnato tramite il

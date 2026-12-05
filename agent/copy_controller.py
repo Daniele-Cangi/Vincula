@@ -191,21 +191,27 @@ def _authenticated_result(db, row, result):
     manifest, context = controller["definition"]["manifest"], row["definition"]["runtime_context"]["endpoints"]
     latest_status, latest_binding, cleanup, bind_acks, queued = {}, {}, {}, {}, []
     publication, offset, checked, copied, copied_bytes = None, 0, set(), set(), 0
-    first_after_queue = None
+    first_after_queue, queue_ack_job = None, None
     while True:
         page = state.calls(db, row["run_id"], offset)
         if not page:
             break
         for call in page:
             offset = call["handle"]["sequence"]
-            if call["phase"] != "recorded" or len(call["results"]) != 1 or call["results"][0]["result"]["kind"] != "ack":
+            record = call["results"][0]["result"] if len(call["results"]) == 1 else {}
+            kind = record.get("kind")
+            if call["phase"] != "recorded" or kind not in {"ack", "commit_observed", "block_observed"}:
                 raise ValueError("Only fully acknowledged original calls can complete a flow.")
-            descriptor, actual = call["descriptor"], call["results"][0]["result"]["result"]
+            descriptor, actual = call["descriptor"], record["result"]
             side = next((side for side in state.SIDES if context[side]["node_id"] == descriptor["peer_node_id"]), None)
             if side is None or descriptor["peer_state_id"] != context[side]["state_id"]:
                 raise ValueError("An original ACK belongs to another endpoint history.")
             request = descriptor["request"]
             action, operation = request["action"], request["operation"]
+            if kind == "commit_observed" and (action, operation) != ("large-files", "queue"):
+                raise ValueError("A commit observation cannot replace another call acknowledgment.")
+            if kind == "block_observed" and (action, operation) != ("large-files", "block-write"):
+                raise ValueError("A block observation cannot replace another call acknowledgment.")
             if action == "copy-binding" and operation == "status":
                 latest_binding[side] = (offset, actual)
             elif action == "copy-binding" and operation == "bind":
@@ -223,6 +229,10 @@ def _authenticated_result(db, row, result):
             elif action == "large-files" and operation == "queue":
                 if side != "destination":
                     raise ValueError("This flow cannot enqueue source preparation.")
+                queue_ack_job = (state.observed_commit_job(row["run_id"], descriptor, actual) if kind == "commit_observed"
+                                 else actual.get("job_id") if isinstance(actual, dict) else None)
+                if queue_ack_job is not None:
+                    plans.identity(queue_ack_job)
                 queued.append(offset)
             elif action == "large-files" and operation in {"verify-block", "block-write"}:
                 reference = descriptor["body"]["block"]
@@ -234,7 +244,12 @@ def _authenticated_result(db, row, result):
                         raise ValueError("The original block checks differ from the flow progress.")
                     checked.add(index)
                 else:
-                    if actual != {"block": reference} or index in copied:
+                    if kind == "block_observed":
+                        if not state.observed_block_present(descriptor, actual):
+                            continue
+                    elif actual != {"block": reference}:
+                        raise ValueError("The original block write ACK differs.")
+                    if index in copied:
                         raise ValueError("The original block write ACK differs.")
                     copied.add(index);copied_bytes += reference["size"]
     expected_progress = {"blocks_checked": len(checked), "blocks_copied": len(copied), "bytes_copied": copied_bytes}
@@ -302,8 +317,11 @@ def _authenticated_result(db, row, result):
     if (result["endpoints"]["destination"]["status"]["spec"]["source_sha256"] != result["header"]["request_sha256"]
             or result["endpoints"]["source"]["status"]["request_sha256"] != result["header"]["request_sha256"]):
         raise ValueError("The exact endpoint request/content commitments disagree.")
-    if queued and (not isinstance(first_after_queue, dict) or first_after_queue.get("id") != result["endpoints"]["destination"]["status"]["job"]["id"]):
-        raise ValueError("The original commit job identity changed after queue.")
+    if queued:
+        destination_job = result["endpoints"]["destination"]["status"]["job"]["id"]
+        if (not isinstance(first_after_queue, dict) or first_after_queue.get("id") != destination_job
+                or queue_ack_job not in {None, destination_job}):
+            raise ValueError("The original commit job identity changed after queue.")
     return result
 
 
@@ -324,14 +342,23 @@ def load_result(runtime, ticket):
         return _authenticated_result(db, row, _validated_result(row, packet["result"]))
 
 
-def reconcile_completed(runtime, ticket):
-    """Caller already observed/reaped the original guardian and finished local."""
+def reconcile_completed(runtime, ticket, *, crash_receipt=None):
+    """Reconcile closed flow evidence after original guardian custody has ended."""
+    if crash_receipt is not None:
+        expected = dict(ticket["claim"], kind="copy-io-cleanup", protocol_version=1,
+                        intent_sha256=ticket["intent_sha256"], proof="guardian-tree-quiescent")
+        if state.canonical(crash_receipt) != state.canonical(expected):
+            raise ValueError("Crash recovery requires the exact original guardian cleanup.")
     result = load_result(runtime, ticket)
     if result is None:
         return False
     with runtime.transaction() as db:
         row, _ = state._ticket(db, ticket, held=False)
-        if row["finished"] is None or row["outcome"] != "completed":
+        if crash_receipt is not None:
+            if row["finished"] is not None:
+                return False
+            state.finish_local(db, crash_receipt, "completed")
+        elif row["finished"] is None or row["outcome"] != "completed":
             return False
         _authenticated_result(db, row, result)
         evidence = {"version": 1, "kind": "copy-io-reconciliation", "claim": ticket["claim"],
@@ -387,7 +414,7 @@ def run_local(root, run_id, state_id, context_sha256):
         ticket = state.launch_ticket(json.loads(record[0]))
         if ticket["claim"]["authority_state_id"] != state_id or ticket["claim"]["context_sha256"] != context_sha256:
             raise ValueError("The private helper launch scope differs.")
-        state.guard_run(db, ticket)
+        state.guard_launch(db, ticket)
     registry, pins = load_profile(runtime)
     context_value = row["definition"]["runtime_context"]
     if pins != {key: context_value[key] for key in pins}:

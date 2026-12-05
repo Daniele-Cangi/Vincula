@@ -7,6 +7,7 @@ PID adoption, TTL release or invented endpoint/relay reconciliation occurs here.
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import json
 import os
 import re
 import subprocess
@@ -44,7 +45,7 @@ class Runtime:
         self.generation, self.helpers_sha256 = generation, helpers_sha256
         self.records, self.unavailable = {}, {}
         self.stopping, self.closed, self.executor_drained = False, False, False
-        self.cursor, self.last_error_type = "", None
+        self.cursor, self.observation_cursor, self.last_error_type = "", "", None
         self.worker_fd = os.dup(worker_fd)  # Retain the exact flock description.
         try:
             self.worker_stream = os.fdopen(self.worker_fd, "rb", buffering=0)
@@ -104,16 +105,32 @@ class Runtime:
 
     def _observe_existing(self, record):
         ticket, claim = record.ticket, record.ticket["claim"]
-        # No launch or claim adoption: only a positive private guardian receipt
-        # plus the controller lock can settle an older generation's local slot.
+        # A successor holds the original worker lock through worker_fd. With
+        # the controller lock it can retire a reservation that never launched.
+        # Once launch was authorized, require the original guardian receipt.
         with self._controller_lock(ticket):
             receipt = self.runtime.read_cleanup(claim, intent_sha256=ticket["intent_sha256"])
+            if receipt is None and claim["generation"] != self.generation:
+                with self.runtime.transaction() as db:
+                    if self.ledger.recover_reservation(db, ticket, self.generation):
+                        return True
             if receipt is None:
                 return False
             with self.runtime.transaction() as db:
-                row = self.ledger.details(db, claim["run_id"])
-                outcome = row["outcome"] or "unconfirmed"
-            self._finish(ticket, receipt, outcome)
+                outcome = self.ledger.details(db, claim["run_id"])["outcome"]
+            if outcome is None and receipt["proof"] == "guardian-tree-quiescent":
+                controller = self.runtime.load_adapter("copy_controller")
+                try:
+                    if controller.reconcile_completed(self.runtime, ticket, crash_receipt=receipt):
+                        return True
+                    if claim["generation"] != self.generation:
+                        with self.runtime.transaction() as db:
+                            if self.ledger.recover_reservation(db, ticket, self.generation, cleanup=receipt):
+                                return True
+                except (ValueError, TypeError, KeyError):
+                    # The local slot can settle even if the flow evidence cannot.
+                    pass
+            self._finish(ticket, receipt, outcome or "unconfirmed")
             return True
 
     def _run(self, record):
@@ -124,7 +141,7 @@ class Runtime:
             record.controller_lock = manager.__enter__()
             entered = True
             with self.runtime.transaction() as db:
-                self.ledger.guard_run(db, ticket)
+                self.ledger.guard_launch(db, ticket)
             prepared = self.runtime.prepare_io_launch(claim)  # No SQLite lock across fsync.
             if prepared != ticket:
                 raise ValueError("The durable launch ticket differs from its SQL reservation.")
@@ -232,10 +249,11 @@ class Runtime:
             self.ledger.worker_seen(db, self.generation, {"version": 1, "helpers_sha256": self.helpers_sha256},
                                     expected_state_id=self.runtime.resource_policy.state_id(db))
             old = db.execute("SELECT c.document,l.intent_sha256 FROM copy_io_claims c JOIN copy_io_launches l USING(run_id) "
-                             "JOIN copy_io_runs r USING(run_id) WHERE (c.released IS NULL AND l.launch_possible=1) "
-                             "OR (r.finished IS NOT NULL AND r.reconciled=0 AND r.outcome='completed') ORDER BY c.acquired LIMIT 4").fetchall()
-            import json
+                             "JOIN copy_io_runs r USING(run_id) WHERE r.run_id>? AND "
+                             "(c.released IS NULL OR (r.reconciled=0 AND r.outcome='completed')) "
+                             "ORDER BY r.run_id LIMIT 4", (self.observation_cursor,)).fetchall()
             existing = [(json.loads(row[0]), row[1]) for row in old]
+            self.observation_cursor = existing[-1][0]["run_id"] if existing else ""
             pending = db.execute("SELECT run_id FROM copy_io_runs WHERE phase='queued' AND run_id>? ORDER BY run_id LIMIT 32",
                                  (self.cursor,)).fetchall()
             if not pending:

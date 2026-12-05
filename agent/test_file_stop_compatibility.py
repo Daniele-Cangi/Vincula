@@ -90,7 +90,6 @@ class FileStopCompatibilityTests(unittest.TestCase):
             db.execute("INSERT INTO worker_environment VALUES(1,?,?)", (os.environ.get("PATH", "/usr/bin:/bin"), ".COM;.EXE;.BAT;.CMD"))
             self.state = jobs.resource_policy.state_id(db)
             jobs.resource_policy.worker_start(db, self.generation, "linux")
-            jobs.transfer_state.worker_seen(db, self.generation)
 
     def produce(self, state="queued", *, stopped=False, expires_in=600):
         spec = dict(transfer_id=str(uuid4()), authority_node_id=str(uuid4()),
@@ -100,10 +99,17 @@ class FileStopCompatibilityTests(unittest.TestCase):
                     expires_at=time.time() + expires_in, source_sha256=None)
         def call(operation, **fields):
             return jobs.large_files.dispatch(jobs.LOCAL_RUNTIME, operation, **fields)[0]
-        endpoint = call("request", spec=spec)
-        pins = dict(request_id=endpoint["id"], epoch=endpoint["epoch"], expected_state_id=self.state)
-        self.assertTrue(call("reserve", **pins)["reservation"]["reserved"])
-        call("queue", **pins)
+        # This fixture does not run a heartbeat loop. Attest the file-aware
+        # worker for each admission and keep that logical tick through queueing.
+        with patch.object(time, "time", return_value=time.time()):
+            with jobs.transaction() as db:
+                jobs.resource_policy.heartbeat(db, self.generation)
+                jobs.transfer_state.worker_seen(db, self.generation)
+            endpoint = call("request", spec=spec)
+            pins = dict(request_id=endpoint["id"], epoch=endpoint["epoch"], expected_state_id=self.state)
+            reservation = call("reserve", **pins)["reservation"]
+            self.assertTrue(reservation["reserved"], reservation)
+            call("queue", **pins)
         with jobs.transaction() as db:
             key = db.execute("SELECT job_id FROM large_file_jobs WHERE endpoint_id=?", (endpoint["id"],)).fetchone()[0]
             if state != "queued":

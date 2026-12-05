@@ -13,7 +13,10 @@ DIRECTIONS = (("left", -1, 0), ("right", 1, 0), ("up", 0, -1), ("down", 0, 1))
 
 
 def compile_layout(registry):
-    desktop = registry.desktop
+    return compile_desktop(registry.desktop)
+
+
+def compile_desktop(desktop):
     if desktop is None:
         raise ValueError("Configure a desktop group before previewing its layout.")
     positions = {(member.x, member.y): member.node_id for member in desktop.members}
@@ -102,15 +105,19 @@ def preflight(registry):
                 configured = node.route.configured()
                 check(node.node_id, "ssh_route_files", "present" if configured else "missing",
                       "File SSH presenti; autenticazione non collaudata." if configured else "Mancano file della chiave SSH o known_hosts.")
-            check(node.node_id, "desktop_transport", "unverified",
-                  "Provisionare chiavi desktop dedicate e forwarding limitato; SSH MCP non abilita il tunnel desktop.")
+            if node.route is not None and node.route.core_state_id is not None:
+                check(node.node_id, "desktop_transport", "unverified",
+                      "Usa Verifica nodo per controllare il runtime desktop. I nodi associati usano la rotta Core anche per il controllo del gruppo.")
+            else:
+                check(node.node_id, "desktop_transport", "unverified",
+                      "Verificare il controllo SSH e la connessione Deskflow protetta da TLS.")
             check(node.node_id, "desktop_consent", "unverified",
                   "Verificare sessione grafica e consenso desktop sul nodo remoto.")
         check(node.node_id, "tls_identity", "unverified", "Verificare il certificato TLS Deskflow del nodo.")
         check(node.node_id, "tls_peer_trust", "unverified",
               "Verificare reciprocamente le impronte TLS tra principale e client; sono distinte dalle chiavi host SSH.")
-    check(None, "session_supervisor", "missing",
-          "Supervisor multinodo, lease e stop locale indipendente non ancora disponibili.")
+    check(None, "session_supervisor", "unverified",
+          "Verificare la disponibilità del supervisore desktop su ciascun nodo.")
     return {"ready": False, "active": False, "checks": checks,
             "summary": "Anteprima soltanto: nessuna sessione, connessione o modifica degli appunti è stata avviata."}
 

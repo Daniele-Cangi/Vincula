@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 from zipfile import ZIP_DEFLATED, ZipFile
-from build_core_release import git, regular_entries, release_entries
+from build_core_release import git, manifest_bytes, regular_entries, release_entries
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,8 +60,11 @@ def build(args):
         "wheels/" + discovery.name: discovery.read_bytes(),
         "wheels/" + mobile.name: mobile.read_bytes(),
     }
-    for name, object_id in release_entries(ROOT, revision):
-        payloads[name] = git(ROOT, "blob", object_id)
+    core = {name: git(ROOT, "blob", object_id) for name, object_id in release_entries(ROOT, revision)}
+    payloads.update(core)
+    payloads.update(("core/" + name, data) for name, data in core.items())
+    payloads["core/_release-manifest.json"] = manifest_bytes(revision, {
+        name: {"sha256": sha256(data).hexdigest(), "bytes": len(data)} for name, data in core.items()})
     redirects = {"tools/professional_mobile_bundle.py": "vincula.py",
                  "docs/professional-mobile-package.md": "README.md"}
     for name, object_id in regular_entries(git(ROOT, "professional-tree", revision)):

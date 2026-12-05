@@ -99,8 +99,16 @@ class LargeFilesRuntimeTests(unittest.TestCase):
         worker = subprocess.Popen([sys.executable, "-I", "-B", "-c", code], cwd=self.root,
                                   stdout=output, stderr=output, **options)
         self.workers.append(worker)
-        self.wait(lambda: self.rpc("info")[0]["file_worker_fresh"])
+        self.wait(self.worker_ready)
         return worker
+
+    def worker_ready(self):
+        # File heartbeats can arrive before the first resource sample. Real
+        # protocol 2 jobs require both attestations before they can be admitted.
+        with self.read_database() as db:
+            worker = jobs.resource_policy.worker_status(db)
+            return (jobs.transfer_state.info(db)["file_worker_fresh"]
+                    and worker is not None and worker["fresh"] and worker["observation_fresh"])
 
     def wait(self, predicate, seconds=20):
         deadline = time.monotonic() + seconds
@@ -113,13 +121,21 @@ class LargeFilesRuntimeTests(unittest.TestCase):
                 raise
             if result:
                 return result
-            time.sleep(.025)
-        with jobs.transaction() as db:
+            time.sleep(.1)
+        with self.read_database() as db:
             rows = [dict(row) for row in db.execute("SELECT " + jobs.SUMMARY + " FROM jobs")]
+            resources = jobs.resource_policy.status(db)
+            file_worker = jobs.transfer_state.info(db)
+            for row in rows:
+                if row["state"] == "queued":
+                    demand = jobs.resource_policy.request_for_job(db, row["id"])
+                    if demand is not None:
+                        row["admission"] = jobs.resource_policy.evaluate(resources, demand)["reason"]
         for row in rows:
             row["stderr"] = jobs.tail(row["id"], "err")
         logs = self.worker_logs()
-        self.fail("Private file worker timed out: " + json.dumps({"jobs": rows, "logs": logs}))
+        self.fail("Private file worker timed out: " + json.dumps({"jobs": rows, "logs": logs,
+            "worker": resources["worker"], "file_worker_fresh": file_worker["file_worker_fresh"]}))
 
     def worker_logs(self):
         logs = {}
@@ -160,6 +176,29 @@ class LargeFilesRuntimeTests(unittest.TestCase):
                 jobs.transfer_state.decide(db, endpoint["id"], True, "f" * 64)
             return jobs.transfer_state.decide(db, endpoint["id"], True, value["approval_sha256"])
 
+    def reserve_when_ready(self, endpoint):
+        def attempt():
+            reservation = self.rpc("reserve", endpoint)[0]["reservation"]
+            if reservation["reason"] == "file_worker_unavailable":
+                return None
+            self.assertTrue(reservation["reserved"], reservation)
+            return reservation
+
+        return self.wait(attempt)
+
+    def queue_when_ready(self, endpoint):
+        def attempt():
+            try:
+                return self.rpc("queue", endpoint)
+            except ValueError as error:
+                # This rejection precedes the attempt and job inserts. A
+                # delayed heartbeat can be retried without queuing twice.
+                if str(error) != "No current file-aware worker is attested.":
+                    raise
+                return None
+
+        return self.wait(attempt)
+
     def fixture_source(self, size=64 * 1024 * 1024 + 257):
         path = self.source / "source.bin"
         block = bytes(range(256)) * (jobs.transfer_wire.BLOCK_BYTES // 256)
@@ -185,7 +224,7 @@ class LargeFilesRuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.rpc("reserve", export)
             export = self.approve(export)
-        self.assertTrue(self.rpc("reserve", export)[0]["reservation"]["reserved"])
+        self.reserve_when_ready(export)
         self.rpc("queue", export)
         self.complete_attempt(export, "prepare")
         export = self.status(export)
@@ -194,7 +233,7 @@ class LargeFilesRuntimeTests(unittest.TestCase):
         target = self.rpc("request", spec=dict(base, role="import", source_sha256=export["request_sha256"]))[0]
         if access == "ask":
             target = self.approve(target)
-        self.assertTrue(self.rpc("reserve", target)[0]["reservation"]["reserved"])
+        self.reserve_when_ready(target)
         if bind_destination:
             target = self.rpc("bind", target, header=export["header"])[0]
             if access == "ask":
@@ -279,9 +318,14 @@ class LargeFilesRuntimeTests(unittest.TestCase):
             key = db.execute("SELECT job_id FROM large_file_jobs WHERE endpoint_id=? AND kind=? ORDER BY rowid DESC LIMIT 1",
                              (endpoint["id"], kind)).fetchone()[0]
         def complete():
-            with self.read_database() as db:
-                row = db.execute("SELECT j.state,j.exit_code,a.cleanup_confirmed,a.outcome FROM jobs j "
-                                 "JOIN large_file_attempts a ON a.id=j.id WHERE j.id=?", (key,)).fetchone()
+            try:
+                with self.read_database() as db:
+                    row = db.execute("SELECT j.state,j.exit_code,a.cleanup_confirmed,a.outcome FROM jobs j "
+                                     "JOIN large_file_attempts a ON a.id=j.id WHERE j.id=?", (key,)).fetchone()
+            except sqlite3.OperationalError as error:
+                if str(error).casefold() != "database is locked":
+                    raise
+                return None  # The observer can retry within its original deadline.
             return row if row[0] not in jobs.ACTIVE and row[2] else None
         result = self.wait(complete)
         self.assertEqual(tuple(result), ("completed", 0, 1, "completed"), jobs.tail(key, "err"))
@@ -363,6 +407,30 @@ class LargeFilesRuntimeTests(unittest.TestCase):
         self.publish_and_cleanup(export, target, size, digest)
         with jobs.transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM programs").fetchone()[0], 0)
+
+    def test_queued_file_attempt_survives_expired_observation(self):
+        generation = str(uuid4())
+        with jobs.transaction() as db:
+            jobs.resource_policy.worker_start(db, generation, platform="windows" if jobs.WINDOWS else "linux")
+            jobs.resource_policy.heartbeat(db, generation, observation={
+                "observed_at": time.time() - 60, "cpu_millis": 1000, "cpu_percent": None,
+                "memory_total_bytes": 1024 ** 3, "memory_available_bytes": 1024 ** 3, "gpus": []})
+            jobs.transfer_state.worker_seen(db, generation)
+        endpoint = self.request_export(size=1024 * 1024 + 19)
+        self.assertTrue(self.rpc("reserve", endpoint)[0]["reservation"]["reserved"])
+        self.rpc("queue", endpoint)
+        job_id = self.status(endpoint)["job"]["id"]
+        with jobs.transaction() as db:
+            observed = jobs.resource_policy.status(db)["worker"]
+            self.assertTrue(observed["fresh"])
+            self.assertFalse(observed["observation_fresh"])
+        self.assertEqual(jobs.claim_jobs(generation, 1), ([], []))
+        self.assertEqual(self.status(endpoint)["job"]["state"], "queued")
+        with jobs.transaction() as db:
+            self.assertEqual(jobs.resource_policy.status(db)["claims"], [])
+        self.start_worker()
+        self.assertEqual(self.complete_attempt(endpoint, "prepare"), job_id)
+        self.assertEqual(self.rpc("cleanup", endpoint)[0]["state"], "cleaned")
 
     def test_ask_real_worker_requires_exact_intent_and_content_approvals(self):
         self.start_worker()
@@ -498,10 +566,10 @@ class LargeFilesRuntimeTests(unittest.TestCase):
         jobs.rpc("start", holding, "capacity")
         self.wait(marker.exists)
         endpoint = self.request_export(size=1024 * 1024 + 7)
-        self.assertTrue(self.rpc("reserve", endpoint)[0]["reservation"]["reserved"])
+        self.reserve_when_ready(endpoint)
         for control in ("generic-job-stop", "endpoint-stop"):
             with self.subTest(control=control):
-                self.rpc("queue", endpoint)
+                self.queue_when_ready(endpoint)
                 queued = self.status(endpoint)
                 key = queued["job"]["id"]
                 self.assertEqual(queued["job"]["state"], "queued")
@@ -524,7 +592,7 @@ class LargeFilesRuntimeTests(unittest.TestCase):
                 endpoint = self.rpc("resume", stopped)[0]
         jobs.rpc("stop", holding)
         self.wait(lambda: jobs.rpc("read", holding)["state"] == "cancelled")
-        self.rpc("queue", endpoint)
+        self.queue_when_ready(endpoint)
         key = self.complete_attempt(endpoint, "prepare")
         ready = self.status(endpoint)
         self.assertEqual(ready["state"], "ready")

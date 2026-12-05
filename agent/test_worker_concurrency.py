@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import select
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -111,7 +112,7 @@ class WorkerConcurrencyTests(unittest.TestCase):
             value = dict(jobs.resource_policy.DEFAULT_POLICY, **overrides)
             jobs.resource_policy.set_policy(db, value)
 
-    def start_worker(self, slow_marker=None, slow_gate=None):
+    def start_worker(self, slow_marker=None, slow_gate=None, observation_gate=None):
         code = ("import runpy,time\nfrom pathlib import Path\nfrom contextlib import contextmanager\n"
                 "m=runpy.run_path(" + repr(str(self.root / "jobs.py")) + ",run_name='owned_worker_fixture')\n"
                 "g=m['work'].__globals__\n")
@@ -155,6 +156,17 @@ class WorkerConcurrencyTests(unittest.TestCase):
                      "  Path(" + repr(str(slow_marker)) + ").touch()\n"
                      "  while not Path(" + repr(str(slow_gate)) + ").exists():time.sleep(.025)\n"
                      " with original(argv,*a,**kw) as p:yield p\ng['program_process']=slow\n")
+        if observation_gate is not None:
+            self.launch_gates.append(observation_gate)
+            code += (
+                "observation_gate=Path(" + repr(str(observation_gate)) + ")\n"
+                "original_observe=g['worker_resources'].observe\n"
+                "def blocked_observation():\n"
+                " observation_gate.with_suffix('.entered').touch()\n"
+                " while not observation_gate.exists():time.sleep(.025)\n"
+                " return original_observe()\n"
+                "g['worker_resources'].observe=blocked_observation\n"
+            )
         code += "m['work']()\n"
         stream = (self.home / ("worker-" + uuid4().hex + ".log")).open("wb")
         self.streams.append(stream)
@@ -198,9 +210,14 @@ class WorkerConcurrencyTests(unittest.TestCase):
         return json.dumps(report, indent=2, ensure_ascii=True)
 
     def worker_ready(self):
-        with jobs.transaction() as db:
-            worker = jobs.resource_policy.status(db)["worker"]
-            return worker and worker["fresh"] and worker["observation_fresh"]
+        try:
+            with jobs.transaction(read_only=True) as db:
+                worker = jobs.resource_policy.worker_status(db)
+                return worker and worker["fresh"] and worker["observation_fresh"]
+        except sqlite3.OperationalError as error:
+            if str(error).casefold() != "database is locked":
+                raise
+            return False  # The polling deadline still bounds readiness.
 
     def registered(self, name, detached=False):
         marker, gate = self.home / (name + ".json"), self.home / (name + ".done")
@@ -311,6 +328,30 @@ class WorkerConcurrencyTests(unittest.TestCase):
                 release.touch()
                 gate_a.touch()
         self.wait(lambda: jobs.rpc("read", first)["state"] == "completed")
+
+    def test_slow_resource_sample_does_not_block_worker_heartbeat_or_jobs(self):
+        key, marker, job_gate = self.registered("while_sampling")
+        observation_gate = self.home / "observe.release"
+        self.start_worker(observation_gate=observation_gate)
+        try:
+            self.wait(observation_gate.with_suffix(".entered").exists)
+
+            def worker_status():
+                with jobs.transaction(read_only=True) as db:
+                    return jobs.resource_policy.worker_status(db)
+
+            before = worker_status()
+            self.assertIsNone(before["observation"])
+            self.wait(marker.exists)
+            job_gate.touch()
+            self.wait(lambda: jobs.rpc("read", key)["state"] == "completed")
+            current = worker_status()
+            self.assertGreater(current["heartbeat_at"], before["heartbeat_at"])
+            self.assertTrue(current["fresh"])
+            self.assertIsNone(current["observation"])
+        finally:
+            observation_gate.touch()
+        self.wait(self.worker_ready)
 
     def test_crash_two_guardians_reconciles_only_scoped_receipts_and_never_relaunches(self):
         self.policy(max_jobs=2, legacy_defaults=ZERO)
@@ -536,15 +577,13 @@ class WorkerConcurrencyTests(unittest.TestCase):
 
     def test_targeted_v2_read_binds_database_and_manifest_in_one_transaction(self):
         generation = str(uuid4())
-        with jobs.transaction() as db:
-            db.execute("INSERT OR REPLACE INTO worker_environment VALUES(1,?,?)",
-                       (os.environ.get("PATH", ""), os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")))
-            jobs.resource_policy.worker_start(db, generation, platform="windows" if jobs.WINDOWS else "linux")
-            jobs.resource_policy.heartbeat(db, generation, observation={
-                "observed_at": time.time(), "cpu_millis": 1000, "cpu_percent": None,
-                "memory_total_bytes": 1024 ** 3, "memory_available_bytes": 1024 ** 3, "gpus": []})
-        request = jobs.dispatch_process("execute", 2, job_id=str(uuid4()),
-            argv=[sys.executable, "-c", "pass"], cwd=str(self.home), resources=ZERO)
+        with patch.object(time, "time", return_value=time.time()):
+            with jobs.transaction() as db:
+                db.execute("INSERT OR REPLACE INTO worker_environment VALUES(1,?,?)",
+                           (os.environ.get("PATH", ""), os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")))
+                jobs.resource_policy.worker_start(db, generation, platform="windows" if jobs.WINDOWS else "linux")
+            request = jobs.dispatch_process("execute", 2, job_id=str(uuid4()),
+                argv=[sys.executable, "-c", "pass"], cwd=str(self.home), resources=ZERO)
         legacy = jobs.dispatch_process("execute", 1, job_id=str(uuid4()),
             argv=[sys.executable, "-c", "pass"], cwd=str(self.home))
         key, expected = request["id"], request["manifest"]["destination_state_id"]
@@ -572,7 +611,9 @@ class WorkerConcurrencyTests(unittest.TestCase):
             jobs.dispatch_process("read", 2, job_id=key, expected_state_id=expected, extra=True)
         # A valid immutable manifest from a different durable state must fail
         # even when the receiver's current identity matches the caller's pin.
-        with jobs.transaction() as db:
+        with patch.object(time, "time", return_value=time.time()), jobs.transaction() as db:
+            # The foreign fixture is a fresh admission with the same worker.
+            jobs.resource_policy.heartbeat(db, generation)
             db.execute("UPDATE resource_identity SET state_id=? WHERE id=1", (str(uuid4()),))
             foreign_key = str(uuid4())
             jobs.direct_execution.queue(db, "full", foreign_key, [sys.executable, "-c", "pass"],
