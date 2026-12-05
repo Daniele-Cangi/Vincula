@@ -4,10 +4,14 @@
 import asyncio
 from contextlib import ExitStack
 from copy import deepcopy
+import json
+import os
 from pathlib import Path
 from queue import Queue
+import shlex
 import sys
 import subprocess
+from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic
 import unittest
@@ -54,6 +58,18 @@ class AppPipeTests(unittest.TestCase):
     def test_exit_with_blocked_gui_stdout_does_not_hold_a_buffered_lock(self):
         self.fixture("from desktop_app import StatusOutput;from threading import Event;import time;"
                      "o=StatusOutput(Event());o.queue.put({'payload':'x'*1048576});time.sleep(.15)")
+
+    def test_legacy_linux_node_gets_exact_request_without_ssh_stdin(self):
+        payload = json.dumps({"node": "aè", "value": "literal ' ; ` $ words"}, ensure_ascii=True).encode("ascii")
+        argv = shlex.split(app.legacy_linux_node_command(payload))
+        with TemporaryDirectory() as home:
+            path = Path(home) / ".local/share/vincula-desktop/desktop_node.py"
+            path.parent.mkdir(parents=True)
+            path.write_text("import sys\nsys.stdout.buffer.write(sys.stdin.buffer.read())\n", encoding="utf-8")
+            run = subprocess.run([sys.executable, *argv[1:]], stdin=subprocess.DEVNULL,
+                env=dict(os.environ, HOME=home, USERPROFILE=home), capture_output=True, timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, payload)
 
 
 class AppTests(unittest.IsolatedAsyncioTestCase):

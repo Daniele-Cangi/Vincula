@@ -8,12 +8,15 @@ group on independent channels; application work/transfer locks are never used.
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 from pathlib import Path
 from queue import Queue, Full
+import shlex
 import subprocess
 import sys
+from tempfile import TemporaryFile
 from threading import Event, Thread
 from time import monotonic
 from uuid import uuid4
@@ -83,6 +86,17 @@ def fixed_node_command(family):
     return 'py.exe -3 -IB -c "' + source + '"'
 
 
+def legacy_linux_node_command(request):
+    # Windows OpenSSH can deliver a request without forwarding stdin EOF.
+    # The Linux helper sees a complete, bounded request via its usual stdin API.
+    runner = ("import base64,io,runpy,sys;from pathlib import Path;"
+              "p=Path.home()/'.local/share/vincula-desktop/desktop_node.py';"
+              "sys.path.insert(0,str(p.parent));"
+              "sys.stdin=io.TextIOWrapper(io.BytesIO(base64.b64decode(sys.argv[1],validate=True)));"
+              "sys.argv=[str(p)];runpy.run_path(str(p),run_name='__main__')")
+    return shlex.join(("python3", "-IB", "-c", runner, base64.b64encode(request).decode("ascii")))
+
+
 class NodeRequests:
     def __init__(self, catalog):
         self.catalog = catalog
@@ -98,25 +112,41 @@ class NodeRequests:
         else:
             if node.route is None or not node.route.configured():
                 raise ValueError("A group member has no usable SSH route.")
+            flags = "-T"
             if node.route.core_state_id is not None:
                 command = node_ssh.CORE_DESKTOP_COMMAND
                 await asyncio.to_thread(node_ssh.require_route, node.route, "ssh", (command,))
                 raw = desktop_ssh.encode({"expected_core_state_id": node.route.core_state_id, "request": payload},
                                          desktop_ssh.MAX_MESSAGE)
+            elif sys.platform == "win32" and node.family == "linux":
+                command = legacy_linux_node_command(raw)
+                raw, flags = None, "-nT"
             else:
                 command = fixed_node_command(node.family)
-            argv = [str(node_ssh.executable("ssh")), "-T", *node_ssh.OPTIONS, *node.route.options,
+            argv = [str(node_ssh.executable("ssh")), flags, *node_ssh.OPTIONS, *node.route.options,
                     node.route.destination, command]
-        process = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=node_ssh.environment(),
+            if raw is None and len(subprocess.list2cmdline(argv)) > 30000:
+                raise ValueError("Desktop request exceeds the supported Windows SSH command size.")
+        if raw is None:
+            # Windows OpenSSH can also leave a pipe handle open after its reply.
+            with TemporaryFile() as response:
+                return await self.exchange(argv, raw, response)
+        return await self.exchange(argv, raw)
+
+    async def exchange(self, argv, raw, response=None):
+        process = await asyncio.create_subprocess_exec(*argv,
+            stdin=asyncio.subprocess.DEVNULL if raw is None else asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE if response is None else response,
+            stderr=asyncio.subprocess.DEVNULL, env=node_ssh.environment(),
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
         self.children.add(process)
         try:
             # Installed peers emit a small bounded reply. A bounded reader also
             # rejects a broken peer instead of buffering arbitrary diagnostics.
-            process.stdin.write(raw)
-            await process.stdin.drain()
-            process.stdin.close()
+            if raw is not None:
+                process.stdin.write(raw)
+                await process.stdin.drain()
+                process.stdin.close()
             async def bounded_output():
                 output = bytearray()
                 while True:
@@ -126,8 +156,21 @@ class NodeRequests:
                     output.extend(block)
                     if len(output) > 65536:
                         raise ValueError("Desktop node response too large.")
-            output = await asyncio.wait_for(bounded_output(), timeout=30)
-            await asyncio.wait_for(process.wait(), timeout=3)
+            if response is None:
+                output = await asyncio.wait_for(bounded_output(), timeout=30)
+                await asyncio.wait_for(process.wait(), timeout=3)
+            else:
+                deadline = monotonic() + 30
+                while process.returncode is None:
+                    if os.fstat(response.fileno()).st_size > 65536:
+                        raise ValueError("Desktop node response too large.")
+                    if monotonic() >= deadline:
+                        raise asyncio.TimeoutError()
+                    await asyncio.sleep(0.05)
+                response.seek(0)
+                output = response.read(65537)
+                if len(output) > 65536:
+                    raise ValueError("Desktop node response too large.")
             reply = desktop_ssh.decode(output)
             if process.returncode or not isinstance(reply, dict) or reply.get("ok") is not True:
                 raise ValueError("A desktop node is unavailable, occupied or needs installation.")
