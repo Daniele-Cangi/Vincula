@@ -3,6 +3,8 @@
 
 import base64
 from hashlib import sha256
+from io import StringIO
+from ipaddress import ip_interface
 import json
 from pathlib import Path
 import sqlite3
@@ -16,12 +18,101 @@ import node_enrollment
 import node_setup
 import node_ssh
 import nodes
+import local_process
 import resource_policy
 import wire_framing
 from professional import CORE, Discovery, _read_setup_plan, update_mirror, verify_runtime_artifact
+from professional_desktop import nearby_devices
+from professional_inventory import inventory_rows, inventory_segments, on_link_resolvers, ptr_name
+from professional_pair_window import device_rows, inventory_values
 
 
 class ProfessionalTests(TestCase):
+    def test_inventory_scopes_shared_ipv4_and_keeps_ipv6_zones_separate(self):
+        links = [("ethernet", ip_interface("192.168.1.3/24")),
+                 ("wifi", ip_interface("192.168.1.70/25")),
+                 ("wifi", ip_interface("fe80::31/64")), ("ethernet", ip_interface("fe80::20/64")),
+                 ("loopback", ip_interface("127.0.0.1/8"))]
+        scopes = inventory_segments(links)
+        self.assertEqual([(row["cidr"], row["interfaces"]) for row in scopes], [
+            ("192.168.1.0/24", ["ethernet", "wifi"]),
+            ("fe80::/64", ["ethernet"]), ("fe80::/64", ["wifi"]),
+        ])
+
+    def test_inventory_names_use_only_configured_on_link_dns(self):
+        links = [("wifi", ip_interface("192.168.1.117/24"))]
+        self.assertEqual(on_link_resolvers(links, {"wifi": ["192.168.1.1", "8.8.8.8", None]}),
+                         {"wifi": [(links[0][1].network, "192.168.1.1")]})
+        pointer = "192.1.168.192.in-addr.arpa"
+        self.assertEqual(ptr_name(f"Server: router\n{pointer} name = Galaxy-S21.\n", pointer), "Galaxy-S21")
+        self.assertIsNone(ptr_name(f"wrong.{pointer} name = Galaxy-S21", pointer))
+
+    def test_inventory_only_displays_validated_neighbor_observations(self):
+        row = {"source": "arp", "address": "192.168.1.20", "mac": "02:00:00:00:00:01",
+               "interface": {"name": "wifi"}, "status": "stale"}
+        self.assertEqual(inventory_rows({"observations": [row, row, {**row, "mac": None},
+                                                          {**row, "source": "cmdb"}]}), [
+            {"address": "192.168.1.20", "mac": "02:00:00:00:00:01", "interface": "wifi", "status": "stale",
+             "source": "arp"},
+        ])
+
+    def test_inventory_preserves_lease_provenance_without_labeling_device_online(self):
+        lease = {"source": "dhcp", "address": "192.0.2.42", "mac": "02:00:00:00:00:04", "status": "unknown",
+                 "hostname": "samsung-fixture", "lease_state": "active", "expires_at": "2090-01-01T10:00:00Z"}
+        neighbor = {**lease, "source": "arp", "interface": {"name": "wifi"}, "status": "observed"}
+        rows = inventory_rows({"observations": [lease, neighbor, lease]})
+        self.assertEqual([row["source"] for row in rows], ["arp", "dhcp"])
+        self.assertEqual(inventory_values(rows[1]),
+                         ("samsung-fixture", "192.0.2.42", "02:00:00:00:00:04", "—", "DHCP", "Lease attivo"))
+
+    def test_device_search_returns_unassociated_candidates_and_partial_failure(self):
+        interface_rows = {"interfaces": [{"name": "Wi-Fi", "address": "192.168.10.2"},
+                                         {"name": "Ethernet", "address": "192.168.77.1"},
+                                         {"name": "Disconnected", "address": "169.254.1.1"}]}
+        candidate = {"label": "Kali", "instance": "fixture._vincula-disc._udp.local.", "status": "compatible",
+                     "authorization": "not_associated"}
+
+        def discovery_call(command, **options):
+            if command == "interfaces":
+                return interface_rows
+            self.assertEqual(command, "discover")
+            self.assertEqual(options["timeout"], "3")
+            if options["interface"] == "Ethernet":
+                raise ValueError("Interface unavailable")
+            self.assertEqual(options["interface"], "Wi-Fi")
+            return {"schema_version": 1, "candidates": [candidate]}
+
+        from types import SimpleNamespace
+        result = nearby_devices(SimpleNamespace(call=discovery_call))
+        self.assertEqual(result, {"inspected": 1, "failed": ["Ethernet"], "devices": [{
+            "name": "Kali", "instance": candidate["instance"], "network": "Wi-Fi",
+            "bind": "192.168.10.2", "compatible": True,
+        }]})
+
+    def test_windows_frontend_provider_starts_without_a_console(self):
+        argv = ["python.exe", "-I", "-m", "vincula_discovery", "core-nodes"]
+        with patch.object(sys, "platform", "win32"), patch.object(sys, "argv", ["local_process.py", "--launch"]), \
+                patch.object(sys, "stdin", StringIO(json.dumps(argv))), \
+                patch.object(local_process.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+                patch.object(local_process.subprocess, "Popen") as start:
+            start.return_value.wait.return_value = 0
+            self.assertEqual(local_process.main(), 0)
+        start.assert_called_once_with(argv, stdin=local_process.subprocess.DEVNULL, close_fds=True,
+                                      creationflags=0x08000000)
+
+    def test_device_window_projects_only_associated_and_fresh_presence(self):
+        online, offline, revoked = (str(uuid4()) for _ in range(3))
+        observed = {"address": "192.168.1.20", "source": "authenticated_discovery_connection",
+                    "usable_for_execution": False}
+        def row(node_id, authorization, expiry, capabilities=None):
+            return {"node_id": node_id, "authorization": authorization, "endpoint": observed,
+                    "presence": {"state": "available", "expires_at": expiry}, "capabilities": capabilities}
+        snapshot = {"nodes": [row(online, "associated", 101, {"claims": {"os": "android"}}),
+                              row(offline, "associated", 100), row(revoked, "revoked", 101)]}
+        self.assertEqual(device_rows(snapshot, now=100),
+                         [("Android " + online[:8], "Online", "192.168.1.20"),
+                          ("Dispositivo " + offline[:8], "Non raggiungibile", "—")])
+
     def test_setup_plan_requires_a_bounded_regular_file_without_links(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()

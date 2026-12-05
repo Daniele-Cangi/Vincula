@@ -41,6 +41,7 @@ RELEASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}")
 MAX_MANIFEST = 1024 * 1024
 ACTIONS = {
     "interfaces": set(),
+    "discover": {"interface", "timeout"},
     "core-pair-start": {"session-id"},
     "core-pair-status": {"session-id"},
     "core-pair-cancel": {"session-id"},
@@ -186,7 +187,7 @@ class Discovery:
         # Values are bound to their named options, even when a value begins with a hyphen.
         args = [f"--{name}={value}" for name, value in options.items()]
         argv = [str(self.python), "-I", "-X", "utf8", "-m", "vincula_discovery", command]
-        if command != "interfaces":
+        if command not in {"interfaces", "discover"}:
             argv.append(f"--state-dir={self.state}")
         argv.extend(args)
         try:

@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -19,14 +20,19 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import discovery_bridge
+import local_process
 import nodes
 import professional
 import transfer_storage as storage
 
 
+def inventory_state():
+    return Path(os.environ.get("VINCULA_DISCOVERY_STATE") or discovery_bridge._state_directory())
+
+
 def discovery_client(python=None, state=None):
     default_state = discovery_bridge._state_directory()
-    state = Path(state or os.environ.get("VINCULA_DISCOVERY_STATE") or default_state)
+    state = Path(state) if state is not None else inventory_state()
     python = python or os.environ.get("VINCULA_DISCOVERY_PYTHON")
     if not python:
         installed = discovery_bridge._installation(default_state)
@@ -52,6 +58,64 @@ def selectable_networks(discovery):
             addresses.setdefault(str(address), {"name": name, "address": str(address)})
     professional.require(addresses, "Connetti il controller a una rete IPv4 prima di generare il ticket.")
     return list(addresses.values())
+
+
+def nearby_devices(discovery):
+    """Browse the local IPv4 links using the provider's Vincula-only service probe."""
+    devices, inspected, failed = [], 0, []
+    for link in selectable_networks(discovery):
+        if IPv4Address(link["address"]).is_link_local:
+            continue
+        try:
+            result = discovery.call("discover", interface=link["name"], timeout="3")
+            candidates = result.get("candidates")
+            professional.require(type(result.get("schema_version")) is int and result["schema_version"] == 1
+                                 and isinstance(candidates, list) and len(candidates) <= 128,
+                                 "Risposta Discovery non valida.")
+        except (OSError, ValueError, KeyError, TypeError):
+            failed.append(link["name"])
+            continue
+        inspected += 1
+        for candidate in candidates:
+            if not isinstance(candidate, dict) or candidate.get("status") not in {"compatible", "unverified_candidate"}:
+                continue
+            name, instance = candidate.get("label"), candidate.get("instance")
+            if not isinstance(instance, str) or not 1 <= len(instance) <= 128 or not instance.isprintable():
+                continue
+            if not isinstance(name, str) or not 1 <= len(name) <= 48 or not name.isprintable():
+                name = "Dispositivo Vincula"
+            devices.append({"name": name, "instance": instance, "network": link["name"],
+                            "bind": link["address"], "compatible": candidate["status"] == "compatible"})
+    return {"devices": devices, "inspected": inspected, "failed": failed}
+
+
+def device_controller_active(discovery):
+    if sys.platform == "win32":
+        # Discovery's CLI uses PowerShell for Task Scheduler status. Query the
+        # exact task through COM so refreshing the desktop never opens a console.
+        import pythoncom
+        from pywintypes import com_error
+        from win32com.client import Dispatch
+        from vincula_discovery.daemon import status as presence_status
+        from vincula_discovery.service import service_name
+
+        pythoncom.CoInitialize()
+        try:
+            scheduler = Dispatch("Schedule.Service")
+            scheduler.Connect()
+            task = scheduler.GetFolder("\\").GetTask(service_name(discovery.state, "controller"))
+            return task.State == 4 and presence_status(discovery.state, "controller")["status"] == "listening"
+        except (com_error, OSError, ValueError, KeyError):
+            return False
+        finally:
+            pythoncom.CoUninitialize()
+    argv = [str(discovery.python), "-I", "-B", "-m", "vincula_discovery", "service", "status",
+            "--role=controller", f"--state-dir={discovery.state}"]
+    try:
+        status = json.loads(local_process.capture(argv, timeout=12, max_output=65536))
+    except (OSError, ValueError, TimeoutError, subprocess.SubprocessError, local_process.CleanupUnconfirmed):
+        return False
+    return isinstance(status, dict) and status.get("status") == "listening" and status.get("launcher") == "active"
 
 
 def controller_identity(parent, origin):
@@ -216,6 +280,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("options")
+    commands.add_parser("devices-window")
+    commands.add_parser("devices-list")
+    commands.add_parser("devices-discover")
+    inventory = commands.add_parser("devices-inventory")
+    inventory.add_argument("--dhcp-only", action="store_true", help="legge i lease senza usare cache ARP/NDP o DNS")
     commands.add_parser("join")
     commands.add_parser("join-preview")
     bundle = commands.add_parser("pack-tickets")
@@ -242,6 +311,32 @@ def main(argv=None):
 
         return receive(["join", "--installed"])
     try:
+        if args.action == "devices-inventory":
+            from professional_inventory import local_inventory
+
+            emit("inventory", **local_inventory(inventory_state(), dhcp_only=args.dhcp_only))
+            return 0
+        if args.action in {"devices-window", "devices-list", "devices-discover"}:
+            from professional_pair_window import device_rows, show_devices
+
+            discovery = discovery_client()
+            if args.action == "devices-window":
+                from professional_inventory import local_inventory
+
+                result = show_devices(discovery, device_controller_active, nearby_devices,
+                                      lambda: local_inventory(discovery.state))
+                emit("device_window", **result)
+            elif args.action == "devices-discover":
+                emit("candidates", **nearby_devices(discovery))
+            else:
+                active = device_controller_active(discovery)
+                try:
+                    devices = device_rows(discovery.read_snapshot())
+                except (OSError, ValueError, KeyError, TypeError):
+                    devices = None
+                emit("devices", controller_active=active, registry_available=devices is not None,
+                     devices=devices or [])
+            return 0
         if args.action == "collect-tickets":
             from asyncio import run
             from professional_group import collect_group

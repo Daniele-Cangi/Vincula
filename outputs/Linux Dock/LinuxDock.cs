@@ -873,6 +873,21 @@ internal static class NodeCatalog
         };
     }
 
+    internal static ProcessStartInfo DeviceWindow()
+    {
+        string helper = Path.Combine(Path.GetDirectoryName(RuntimeScript(false, false)), "professional_desktop.py");
+        string python = Environment.GetEnvironmentVariable("VINCULA_DISCOVERY_PYTHON");
+        if (String.IsNullOrWhiteSpace(python))
+            python = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                  "VinculaDiscovery", "runtime", "Scripts", "python.exe");
+        if (!File.Exists(python) || !File.Exists(helper))
+            throw new IOException("Installa il runtime Discovery con il supporto QR prima di aggiungere un dispositivo.");
+        return new ProcessStartInfo(python, "-IB \"" + helper + "\" devices-window") {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+    }
+
     private static async Task<Dictionary<string, object>> TicketReply(string action, string ticket, int timeout)
     {
         using (var child = Process.Start(ProfessionalCommand(action)))
@@ -1027,7 +1042,7 @@ internal sealed class DockWindow : Form
     private Dictionary<string, object> nodesSnapshot;
     private readonly ListView nodeList = new ListView();
     private readonly Label nodesStatus = new Label();
-    private Button nodeAdd, nodeEdit, nodeRemove, nodeRefresh, nodeDesktop, nodeImport, nodeExport, nodeCheck;
+    private Button nodeEdit, nodeRemove, nodeRefresh, nodeDesktop, nodeImport, nodeExport, nodeCheck;
     private readonly TabPage nodesPage;
     private NodeEditor nodeEditor;
     private DesktopEditor desktopEditor;
@@ -1428,11 +1443,41 @@ internal sealed class DockWindow : Form
         nodeList.SelectedIndexChanged += delegate { SetCatalogButtons(); };
         content.Controls.Add(nodeList, 0, 1);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoSize = true };
-        nodeAdd = ActionButton("Aggiungi", () => EditNode(null));
+        Button device = null;
+        device = ActionButton("Aggiungi dispositivo", async () => {
+            device.Enabled = false;
+            try
+            {
+                using (var child = Process.Start(NodeCatalog.DeviceWindow()))
+                {
+                    if (child == null)
+                        throw new IOException("Impossibile aprire Aggiungi dispositivo.");
+                    Task<string> output = child.StandardOutput.ReadToEndAsync();
+                    Task<string> errors = child.StandardError.ReadToEndAsync();
+                    await Task.WhenAll(output, errors);
+                    child.WaitForExit();
+                    if (child.ExitCode != 0)
+                        throw new IOException("Impossibile aprire Aggiungi dispositivo. Verifica Discovery, Tk e il supporto QR.");
+                    var reply = NodeCatalog.Map(new JavaScriptSerializer().DeserializeObject(output.Result));
+                    if (NodeCatalog.Text(reply, "state") != "device_window")
+                        throw new IOException("Risposta di Aggiungi dispositivo non valida.");
+                    switch (NodeCatalog.Text(reply, "selection"))
+                    {
+                        case "closed": break;
+                        case "manual": EditNode(null); break;
+                        case "join": EditNode(null, true); break;
+                        case "pc": PairDevice(NodeCatalog.Text(reply, "bind")); break;
+                        default: throw new IOException("Azione di associazione non valida.");
+                    }
+                }
+            }
+            catch (Exception problem) { nodesStatus.Text = problem.Message; }
+            finally { device.Enabled = true; }
+        });
         nodeEdit = ActionButton("Modifica", () => EditNode(SelectedNode()), false);
         nodeRemove = ActionButton("Rimuovi", RemoveNode, false);
         nodeRefresh = ActionButton("Aggiorna", () => StartCatalog(new Dictionary<string, object> { { "action", "list" } }), false);
-        actions.Controls.AddRange(new Control[] { nodeAdd, nodeEdit, nodeRemove, nodeRefresh });
+        actions.Controls.AddRange(new Control[] { device, nodeEdit, nodeRemove, nodeRefresh });
         content.Controls.Add(actions, 0, 2);
         var invitations = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoSize = true };
         nodeImport = ActionButton("Importa invito", ImportInvitation, false);
@@ -1464,14 +1509,12 @@ internal sealed class DockWindow : Form
 
     private void SetCatalogButtons()
     {
-        if (nodeAdd == null)
+        if (nodeEdit == null)
             return;
         var selected = SelectedNode();
         bool available = nodesSnapshot != null && !nodesBusy;
         var registry = nodesSnapshot != null && nodesSnapshot["registry"] != null
             ? NodeCatalog.Map(nodesSnapshot["registry"]) : null;
-        nodeAdd.Enabled = available;
-        nodeAdd.Text = available && registry == null ? "Registra questo PC" : "Aggiungi";
         nodeEdit.Enabled = available && selected != null;
         nodeRemove.Enabled = available && selected != null && registry != null
             && NodeCatalog.Text(selected, "id") != NodeCatalog.Text(registry, "local");
@@ -1560,7 +1603,7 @@ internal sealed class DockWindow : Form
         }
     }
 
-    private void EditNode(Dictionary<string, object> node)
+    private void EditNode(Dictionary<string, object> node, bool join = false)
     {
         if (nodesSnapshot == null || nodesBusy)
             return;
@@ -1572,6 +1615,22 @@ internal sealed class DockWindow : Form
         nodeEditor = new NodeEditor(this, node);
         nodeEditor.FormClosed += delegate { nodeEditor = null; };
         nodeEditor.Show(this);
+        if (join)
+            nodeEditor.AcceptProfessional();
+    }
+
+    private void PairDevice(string bind)
+    {
+        using (var dialog = new ProfessionalPairEditor(this, bind))
+        {
+            dialog.ShowDialog(this);
+            if (dialog.AssociatedNode == null)
+                return;
+            if (dialog.LayoutRequested)
+                ConfigureDesktopGroupFor(dialog.AssociatedNode);
+            else
+                StartCatalog(new Dictionary<string, object> { { "action", "list" } });
+        }
     }
 
     private void ImportInvitation()
@@ -2987,12 +3046,14 @@ internal sealed class DockWindow : Form
         private bool cancelRequested;
         private bool closePending;
         private bool groupSupported;
+        private readonly string preferredBind;
 
         internal string AssociatedNode { get; private set; }
         internal bool LayoutRequested { get; private set; }
 
-        internal ProfessionalPairEditor(Form parent)
+        internal ProfessionalPairEditor(Form parent, string preferredBind = null)
         {
+            this.preferredBind = preferredBind;
             Text = "Associa un nodo Professional";
             BackColor = Canvas;
             ForeColor = Ink;
@@ -3138,6 +3199,9 @@ internal sealed class DockWindow : Form
                         }
                     }
                 }
+                foreach (Network network in networks.Items)
+                    if (network.Address == preferredBind)
+                        networks.SelectedItem = network;
                 if (networks.Items.Count == 0 && controllers.Items.Count >= 2)
                     mode.SelectedIndex = 1;
                 status.Text = "Scegli il controller o il gruppo che userà il nuovo nodo.";
@@ -3397,7 +3461,7 @@ internal sealed class DockWindow : Form
                 owner.StartCatalog(new Dictionary<string, object> { { "action", "list" } });
         }
 
-        private async void AcceptProfessional()
+        internal async void AcceptProfessional()
         {
             if (saving)
                 return;

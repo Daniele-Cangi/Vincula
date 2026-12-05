@@ -34,9 +34,70 @@ la copia preparata prima della pubblicazione, usando solo i file elencati.
 
 ## Aggiungi un nodo da desktop
 
+Nella scheda **Nodi**, **Aggiungi dispositivo** avvia la ricerca dei servizi
+Vincula sulle reti IPv4 locali. **Associabili** mostra gli annunci e l’esito
+della verifica del protocollo prima dell’associazione. Puoi proseguire
+con il ticket di un PC compatibile o con il QR D9 del telefono.
+**Altre opzioni** contiene la configurazione manuale e l’associazione
+di questo PC come ricevente.
+
+**In rete** legge le cache ARP e NDP e i lease DHCP configurati. La colonna
+**Fonte** mostra l’origine di ciascun riscontro. La colonna **Riscontro**
+riporta anche se un lease è attivo, scaduto o senza termine. Il nome proviene
+dall’export DHCP o, per un vicino IPv4, dal DNS configurato sulla stessa rete.
+Un lease descrive un’assegnazione IP. L’associazione continua a richiedere
+il flusso autenticato Discovery.
+
+Per attivare DHCP, collocare `inventory-leases.json` nel profilo locale
+Discovery (`%LOCALAPPDATA%\VinculaDiscovery` su Windows e
+`~/.local/state/vincula-discovery` su Ubuntu, salvo profilo esplicito).
+Il profilo punta all’export autorizzato mantenuto dal router o dal server DHCP
+e associa ogni file al CIDR esatto della rete. L’export viene riletto ogni
+30 secondi mentre **In rete** è aperta, o subito con **Aggiorna inventario**.
+La UI segnala profilo mancante, rete senza fonte corrispondente,
+errori di lettura e runtime che richiedono un aggiornamento.
+[Formato del profilo e dei lease](https://github.com/NOEMETRA/Vincula-Discovery/blob/main/docs/inventory-d11.md)
+
+Il criterio di collaudo multinodo per questa funzione è vedere un dispositivo
+non associato nella scheda **In rete** su Windows e Ubuntu con fonte **DHCP**.
+Il comando `professional_desktop.py devices-inventory --dhcp-only` permette
+di ripetere la verifica con il solo export, senza interrogare il dispositivo
+o usare cache dei vicini. Il collaudo con un export sintetico su entrambi i
+sistemi ha verificato la rilettura dopo aggiornamento e gli stati attivo e
+scaduto senza cache o DNS. Il Samsung è comparso sul percorso ARP in entrambi
+i sistemi. Per confermarlo via DHCP serve ancora un export reale. Il
+WebCube di prova ha mostrato il conteggio dei dispositivi collegati senza
+rendere disponibili i singoli lease nella schermata verificata.
+
+Per associare il telefono, premi **QR per Vincula Mobile** sul PC.
+Sul telefono apri **Vincula Mobile → Nodo → Collegamento → Scansiona QR
+di associazione**. Il QR contiene un codice temporaneo VD9 che legge lo
+scanner interno di Vincula Mobile. La fotocamera Android non lo apre
+come collegamento.
+Al completamento il dispositivo compare in **Associati** con la presenza
+attestata dal controller. L’indirizzo mostrato è quello osservato da Discovery.
+**Associati** riguarda il registro Discovery del PC che ha generato il QR.
+Per consultare i computer configurati per l’esecuzione, usa **Nodi** nell’app principale.
+
+Il pannello richiede il runtime Discovery nello stato utente standard oppure un
+interprete indicato da `VINCULA_DISCOVERY_PYTHON`. Installa Tk e il supporto
+QR nell’interprete selezionato. Su Ubuntu Tk è fornito da `python3-tk`. La
+configurazione di un controller su una scheda locale usa il launcher del
+provider e resta indipendente dall’apertura dell’app:
+
+```text
+python -m vincula_discovery service install --role controller --interface "NOME SCHEDA"
+```
+
+Il comando si esegue con l’interprete Discovery. Su Windows usa
+`pythonw.exe` per installare un launcher senza console. La pagina
+[Mobile](professional-mobile-package.md) descrive il runtime dei lavori
+Android. Per i PC usa **Associa PC selezionato** o il ticket in **Altre opzioni**.
+
 Dal pacchetto Core verificato, con il runtime Python preparato e un
-controller Discovery attivo, apri **Aggiungi nodo → Associa un nodo
-Professional** nell’app Windows o Ubuntu. Su Ubuntu la finestra usa il
+controller Discovery attivo, apri **Nodi → Aggiungi dispositivo →
+Altre opzioni → Associa un PC con ticket** nell’app Windows o Ubuntu.
+Su Ubuntu la finestra usa il
 lanciatore del pacchetto Debian di Vincula Core. Seleziona la rete del nuovo computer
 e scegli un nuovo file di ticket su un volume che supporta permessi privati.
 Il file è riservato al proprietario e la sessione dura al massimo tre minuti.
@@ -46,12 +107,12 @@ Su Ubuntu, per un nuovo ricevente, il pacchetto Debian prepara il
 worker e collega OpenSSH con `vincula-core provision --profile full`
 e una sola elevazione locale. Il pacchetto ricarica il servizio OpenSSH
 standard quando è già attivo. Il proprietario usa poi
-**Aggiungi nodo → Associa questo PC**.
+**Nodi → Aggiungi dispositivo → Altre opzioni → Associa questo PC**.
 Verifica l’identità del controller prima di premere **Associa con accesso
 Full**. Su un ricevente Linux senza interfaccia grafica usa l’equivalente
 [`vincula-core join`](core-debian-package.md#associa-il-ricevente-professional).
 
-Su Windows, **Aggiungi nodo → Associa questo PC** apre la stessa conferma
+Su Windows, lo stesso percorso **Associa questo PC** apre la conferma
 Full. Su un ricevente nuovo, il [comando di predisposizione Windows](local-core-setup.md#registrare-lavvio-su-un-nuovo-nodo-windows)
 prepara il catalogo privato, il worker e il collegamento al file
 di chiavi gestito. OpenSSH deve includere

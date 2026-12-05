@@ -167,10 +167,10 @@ def uptime(seconds):
 
 
 class ProfessionalPairEditor(Gtk.Window):
-    def __init__(self, parent):
+    def __init__(self, parent, preferred_bind=None):
         super().__init__(title="Associa un nodo Professional", transient_for=parent,
                          modal=True, destroy_with_parent=True)
-        self.owner = parent.owner
+        self.preferred_bind = preferred_bind
         self.get_style_context().add_class("dock")
         self.set_default_size(540, 300)
         self.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
@@ -414,7 +414,9 @@ class ProfessionalPairEditor(Gtk.Window):
             self.origin = origin
             self.group_supported = "controllers" in reply and "delegation" in reply
             delegation = reply.get("delegation", {})
-            if delegation.get("bind") in {address for address, _ in networks}:
+            if self.preferred_bind in {address for address, _ in networks}:
+                self.networks.set_active_id(self.preferred_bind)
+            elif delegation.get("bind") in {address for address, _ in networks}:
                 self.networks.set_active_id(delegation["bind"])
             elif len(networks) == 1:
                 self.networks.set_active(0)
@@ -1458,11 +1460,11 @@ class DockWindow(Gtk.ApplicationWindow):
         scroll.add(self.node_list)
         add(page, scroll, True)
         actions = Gtk.Box(spacing=8)
-        self.node_add = action_button("Aggiungi", lambda *_args: self.edit_node(), True)
+        self.add_device = action_button("Aggiungi dispositivo", self.open_device_window, True)
         self.node_edit = action_button("Modifica", lambda *_args: self.edit_node(self.selected_node()))
         self.node_remove = action_button("Rimuovi", self.remove_node)
         self.node_refresh = action_button("Aggiorna", lambda *_args: self.catalog_request({"action": "list"}))
-        for button in (self.node_add, self.node_edit, self.node_remove, self.node_refresh):
+        for button in (self.add_device, self.node_edit, self.node_remove, self.node_refresh):
             add(actions, button)
         add(page, actions)
         invitations = Gtk.Box(spacing=8)
@@ -1492,7 +1494,6 @@ class DockWindow(Gtk.ApplicationWindow):
     def catalog_buttons(self):
         selected = self.selected_node()
         available = self.nodes_snapshot is not None and not self.nodes_busy
-        self.node_add.set_sensitive(available)
         self.node_edit.set_sensitive(available and selected is not None)
         registry = self.nodes_snapshot["registry"] if self.nodes_snapshot else None
         self.node_remove.set_sensitive(available and selected is not None and registry is not None
@@ -1505,7 +1506,6 @@ class DockWindow(Gtk.ApplicationWindow):
         self.node_import.set_sensitive(available and registry is not None)
         self.node_export.set_sensitive(available and registry is not None)
         self.node_check.set_sensitive(available and registry is not None and selected is not None)
-        self.node_add.set_label("Registra questo PC" if available and registry is None else "Aggiungi")
         self.input_group_button.set_sensitive(not self.nodes_busy and self.group_session is None
                                               and not self.group_uncertain)
 
@@ -1564,7 +1564,7 @@ class DockWindow(Gtk.ApplicationWindow):
         self.finish_close()
         return False
 
-    def edit_node(self, node=None):
+    def edit_node(self, node=None, join=False):
         if self.nodes_snapshot is None or self.nodes_busy:
             return
         if self.node_editor is not None:
@@ -1572,6 +1572,44 @@ class DockWindow(Gtk.ApplicationWindow):
             return
         self.node_editor = NodeEditor(self, node)
         self.node_editor.show_all()
+        if join:
+            self.node_editor.join_professional()
+
+    def open_device_window(self, *_):
+        self.add_device.set_sensitive(False)
+
+        def finish(reply, error):
+            self.add_device.set_sensitive(True)
+            if error:
+                self.nodes_status.set_text(error)
+            elif reply["selection"] == "manual":
+                self.edit_node()
+            elif reply["selection"] in {"pc", "join"} and not node_catalog.CORE_LAUNCHER.is_file():
+                self.nodes_status.set_text("Installa il pacchetto Core locale per associare un PC con un ticket.")
+            elif reply["selection"] == "join":
+                self.edit_node(join=True)
+            elif reply["selection"] == "pc":
+                editor = ProfessionalPairEditor(self, reply.get("bind"))
+
+                def paired(*_args):
+                    if editor.active_node and editor.layout_requested:
+                        self.configure_desktop_group(node_id=editor.active_node)
+                    elif editor.active_node:
+                        self.catalog_request({"action": "list"})
+
+                editor.connect("destroy", paired)
+                editor.show_all()
+            return False
+
+        def run():
+            try:
+                reply = node_catalog.device_window()
+            except (OSError, node_catalog.CatalogError) as problem:
+                GLib.idle_add(finish, None, str(problem))
+            else:
+                GLib.idle_add(finish, reply, None)
+
+        Thread(target=run, daemon=True).start()
 
     def import_invitation(self, *_):
         if self.nodes_busy or not self.nodes_snapshot or not self.nodes_snapshot["registry"]:

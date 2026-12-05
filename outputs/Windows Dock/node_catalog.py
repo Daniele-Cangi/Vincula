@@ -73,6 +73,25 @@ def request(payload):
     return _runtime_reply(result, action)
 
 
+def device_window():
+    state = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local/state")) / "vincula-discovery"
+    python = os.environ.get("VINCULA_DISCOVERY_PYTHON") or str(state / "runtime/bin/python")
+    helper = runtime_script().with_name("professional_desktop.py")
+    if not Path(python).is_file() or not helper.is_file():
+        raise CatalogError("Installa il runtime Discovery con il supporto QR prima di aggiungere un dispositivo.")
+    result = subprocess.run([python, "-IB", str(helper), "devices-window"], capture_output=True,
+                            text=True, encoding="utf-8", errors="replace")
+    if result.returncode:
+        raise CatalogError("Impossibile aprire Aggiungi dispositivo. Verifica Discovery, Tk e il supporto QR.")
+    try:
+        reply = json.loads(result.stdout)
+        if reply["state"] == "device_window" and reply["selection"] in {"closed", "pc", "join", "manual"}:
+            return reply
+    except (ValueError, KeyError, TypeError):
+        pass
+    raise CatalogError("Risposta di Aggiungi dispositivo non valida.")
+
+
 def _runtime_reply(result, action):
     """Validate the action's response without changing its public error contract."""
     try:
