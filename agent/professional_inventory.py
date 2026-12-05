@@ -86,12 +86,18 @@ def _configured_ipv4_dns():
     if not program:
         return {}
     result = subprocess.run([program, "dns"], capture_output=True, timeout=4, encoding="utf-8", errors="replace")
+    return _resolvectl_dns(result.stdout) if result.returncode == 0 else {}
+
+
+def _resolvectl_dns(output):
     values = {}
-    if result.returncode == 0:
-        for line in result.stdout.splitlines():
-            match = re.fullmatch(r"Link \d+ \(([^)]+)\):\s*(.*)", line)
-            if match:
-                values[match.group(1)] = match.group(2).split()
+    for line in output.splitlines():
+        if not line.startswith("Link "):
+            continue
+        index, opening, rest = line[5:].partition(" (")
+        name, closing, servers = rest.partition("):")
+        if opening and closing and index.isascii() and index.isdecimal() and name:
+            values[name] = servers.split()
     return values
 
 

@@ -73,6 +73,17 @@ class AppPipeTests(unittest.TestCase):
 
 
 class AppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_desktop_reply_spool_bounds_the_legacy_subprocess_output(self):
+        requests = app.NodeRequests(None)
+        with await asyncio.to_thread(app.TemporaryFile) as response:
+            answer = await requests.exchange(
+                [sys.executable, "-c", 'print(\'{"ok":true,"result":{"accepted":true}}\')'], None, response)
+        self.assertEqual(answer, {"accepted": True})
+        with await asyncio.to_thread(app.TemporaryFile) as response, \
+                self.assertRaisesRegex(ValueError, "response too large"):
+            await requests.exchange([sys.executable, "-c", 'print("x" * 65537)'], None, response)
+        self.assertFalse(requests.children)
+
     def setUp(self):
         self.ids = [str(uuid4()) for _ in range(3)]
         family = "windows" if sys.platform == "win32" else "linux"

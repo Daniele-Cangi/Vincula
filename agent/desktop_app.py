@@ -37,6 +37,8 @@ class _StopRequested(Exception):
     """The owner's Stop event, distinct from cancellation by an async caller."""
 
 GROUP_UNAVAILABLE = "Gruppo non disponibile. Verifica layout, runtime desktop e collegamenti dei nodi."
+RESPONSE_LIMIT = 65536
+RESPONSE_TOO_LARGE = "Desktop node response too large."
 
 
 def group_failure_message(catalog, report):
@@ -129,7 +131,7 @@ class NodeRequests:
                 raise ValueError("Desktop request exceeds the supported Windows SSH command size.")
         if raw is None:
             # Windows OpenSSH can also leave a pipe handle open after its reply.
-            with TemporaryFile() as response:
+            with await asyncio.to_thread(TemporaryFile) as response:
                 return await self.exchange(argv, raw, response)
         return await self.exchange(argv, raw)
 
@@ -150,27 +152,27 @@ class NodeRequests:
             async def bounded_output():
                 output = bytearray()
                 while True:
-                    block = await process.stdout.read(min(8192, 65537 - len(output)))
+                    block = await process.stdout.read(min(8192, RESPONSE_LIMIT + 1 - len(output)))
                     if not block:
                         return bytes(output)
                     output.extend(block)
-                    if len(output) > 65536:
-                        raise ValueError("Desktop node response too large.")
+                    if len(output) > RESPONSE_LIMIT:
+                        raise ValueError(RESPONSE_TOO_LARGE)
             if response is None:
                 output = await asyncio.wait_for(bounded_output(), timeout=30)
                 await asyncio.wait_for(process.wait(), timeout=3)
             else:
                 deadline = monotonic() + 30
                 while process.returncode is None:
-                    if os.fstat(response.fileno()).st_size > 65536:
-                        raise ValueError("Desktop node response too large.")
+                    if os.fstat(response.fileno()).st_size > RESPONSE_LIMIT:
+                        raise ValueError(RESPONSE_TOO_LARGE)
                     if monotonic() >= deadline:
                         raise asyncio.TimeoutError()
                     await asyncio.sleep(0.05)
                 response.seek(0)
-                output = response.read(65537)
-                if len(output) > 65536:
-                    raise ValueError("Desktop node response too large.")
+                output = response.read(RESPONSE_LIMIT + 1)
+                if len(output) > RESPONSE_LIMIT:
+                    raise ValueError(RESPONSE_TOO_LARGE)
             reply = desktop_ssh.decode(output)
             if process.returncode or not isinstance(reply, dict) or reply.get("ok") is not True:
                 raise ValueError("A desktop node is unavailable, occupied or needs installation.")

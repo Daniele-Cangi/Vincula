@@ -17,7 +17,7 @@ import transfer_storage
 
 
 DEFAULT_KEYS = (".ssh/authorized_keys", ".ssh/authorized_keys2")
-DIRECTIVE = re.compile(r"^debug3: .+ setting AuthorizedKeysFile\s+(.+)$", re.IGNORECASE | re.MULTILINE)
+KEYS_TRACE = re.compile(r":[0-9]+ setting[ \t]+AuthorizedKeysFile(?=[ \t])", re.IGNORECASE | re.ASCII)
 KEYS_PREFIX = "authorizedkeysfile "
 MAX_CONFIG = 1024 * 1024
 SSH_SERVICE = "ssh.service"
@@ -62,8 +62,13 @@ def _key_paths(lines, trace):
     # trace retains quoting. Reuse the exact tokens rather than guessing
     # where a path containing spaces begins or ends.
     candidates = set()
-    for raw in DIRECTIVE.findall(trace):
-        parsed = tuple(shlex.split(raw, comments=True, posix=True))
+    for line in trace.splitlines():
+        if line[:8].lower() != "debug3: ":
+            continue
+        setting = KEYS_TRACE.search(line, 8)
+        if not setting:
+            continue
+        parsed = tuple(shlex.split(line[setting.end():], comments=True, posix=True))
         if " ".join(parsed) == value:
             candidates.add(parsed)
     if not candidates and value == " ".join(DEFAULT_KEYS):

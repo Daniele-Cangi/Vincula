@@ -23,6 +23,11 @@ class KeyPathTests(unittest.TestCase):
             openssh_install._key_paths(lines, first + "\n" + other)
         self.assertEqual(openssh_install._key_paths(["authorizedkeysfile none"], ""), ())
 
+    def test_parser_keeps_a_quoted_path_containing_trace_keywords(self):
+        path = ".ssh/archive:12 setting AuthorizedKeysFile backup"
+        trace = f'debug3: /etc/ssh/sshd_config.d/file with spaces.conf:9 setting AuthorizedKeysFile "{path}"'
+        self.assertEqual(openssh_install._key_paths(["authorizedkeysfile " + path], trace), (path,))
+
     @unittest.skipUnless(sys.platform == "linux", "Linux OpenSSH systemd actions")
     def test_reload_is_limited_to_the_standard_listener_and_never_uses_restart(self):
         state = """Id=ssh.service

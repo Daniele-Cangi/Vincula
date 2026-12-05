@@ -23,11 +23,16 @@ import resource_policy
 import wire_framing
 from professional import CORE, Discovery, _read_setup_plan, update_mirror, verify_runtime_artifact
 from professional_desktop import nearby_devices
-from professional_inventory import inventory_rows, inventory_segments, on_link_resolvers, ptr_name
+from professional_inventory import _resolvectl_dns, inventory_rows, inventory_segments, on_link_resolvers, ptr_name
 from professional_pair_window import device_rows, inventory_values
 
 
 class ProfessionalTests(TestCase):
+    def test_resolvectl_dns_only_uses_link_specific_servers(self):
+        output = ("Global: 203.0.113.1\nLink 2 (eth0):\nLink 3 (wifi): 192.0.2.1 2001:db8::1\n"
+                  "Link invalid (unused): 198.51.100.1\n")
+        self.assertEqual(_resolvectl_dns(output), {"eth0": [], "wifi": ["192.0.2.1", "2001:db8::1"]})
+
     def test_inventory_scopes_shared_ipv4_and_keeps_ipv6_zones_separate(self):
         links = [("ethernet", ip_interface("192.168.1.3/24")),
                  ("wifi", ip_interface("192.168.1.70/25")),
