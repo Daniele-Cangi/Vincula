@@ -115,10 +115,13 @@ class NodeRequests:
             if node.route is None or not node.route.configured():
                 raise ValueError("A group member has no usable SSH route.")
             flags = "-T"
-            if node.route.core_state_id is not None:
+            # The GUI can use a pinned desktop support bundle from before
+            # routes carried Core worker identities.
+            core_state_id = getattr(node.route, "core_state_id", None)
+            if core_state_id is not None:
                 command = node_ssh.CORE_DESKTOP_COMMAND
                 await asyncio.to_thread(node_ssh.require_route, node.route, "ssh", (command,))
-                raw = desktop_ssh.encode({"expected_core_state_id": node.route.core_state_id, "request": payload},
+                raw = desktop_ssh.encode({"expected_core_state_id": core_state_id, "request": payload},
                                          desktop_ssh.MAX_MESSAGE)
             elif sys.platform == "win32" and node.family == "linux":
                 command = legacy_linux_node_command(raw)

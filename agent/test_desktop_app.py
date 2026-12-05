@@ -14,6 +14,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -73,6 +74,21 @@ class AppPipeTests(unittest.TestCase):
 
 
 class AppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pinned_desktop_bundle_accepts_the_old_ssh_route_shape(self):
+        route = SimpleNamespace(configured=lambda: True, options=(), destination="linux-dock")
+        catalog = SimpleNamespace(local_id="windows",
+                                  get=lambda _node: SimpleNamespace(route=route, family="linux"))
+        requests = app.NodeRequests(catalog)
+        with patch.object(app.sys, "platform", "win32"), \
+                patch.object(app.node_ssh, "executable", return_value="ssh.exe"), \
+                patch.object(requests, "exchange", return_value={"ready": True}) as exchange:
+            self.assertEqual(await requests("ubuntu", {"action": "inspect"}), {"ready": True})
+        argv, payload, response = exchange.call_args.args
+        self.assertEqual(argv[:2], ["ssh.exe", "-nT"])
+        self.assertEqual(argv[-2], "linux-dock")
+        self.assertIsNone(payload)
+        self.assertTrue(response.closed)
+
     async def test_desktop_reply_spool_bounds_the_legacy_subprocess_output(self):
         requests = app.NodeRequests(None)
         with await asyncio.to_thread(app.TemporaryFile) as response:
