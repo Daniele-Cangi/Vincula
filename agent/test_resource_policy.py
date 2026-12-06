@@ -9,6 +9,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import resource_policy as resources
@@ -53,6 +54,24 @@ class ResourcePolicyTests(unittest.TestCase):
         identity = str(uuid4())
         self.assertTrue(resources.try_claim(self.db, identity, self.generation, requirements, now=100))
         return identity
+
+    def test_worker_clock_is_read_after_retrieving_newly_committed_heartbeat(self):
+        instant = 99
+        database = self.db
+
+        class Reader:
+            def execute(self, query, parameters=()):
+                nonlocal instant
+                result = database.execute(query, parameters)
+                instant = 101
+                return result
+
+        with patch.object(resources.time, "time", side_effect=lambda: instant):
+            worker = resources.worker_status(Reader())
+        self.assertTrue(worker["fresh"])
+        self.assertTrue(worker["observation_fresh"])
+        earlier = resources.worker_status(self.db, now=99)
+        self.assertFalse(earlier["fresh"])
 
     def test_default_is_serial_with_a_durable_exclusive_legacy_claim(self):
         first = self.claim()

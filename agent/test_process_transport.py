@@ -17,10 +17,62 @@ from uuid import uuid4
 import jobs
 import node_registry
 import node_ssh
+from professional import CORE, Discovery
 import server
 
 
 class ProcessTransportTests(unittest.TestCase):
+    def test_core_route_sends_a_fixed_command_and_fences_the_destination_state(self):
+        state = str(uuid4())
+        route = node_registry.Route("peer", (), core_state_id=state)
+        node = node_registry.Node(str(uuid4()), "peer", "linux", route=route)
+        request = {"action": "process", "operation": "info", "protocol_version": 1}
+        with patch.object(node_ssh, "json_command", return_value={"result": {}}) as execute:
+            server.remote_request(node, request)
+        args, options = execute.call_args
+        self.assertEqual(args, (route, node_ssh.CORE_RPC_COMMAND))
+        self.assertEqual(json.loads(options["input_data"][9:]), {**request, "expected_core_state_id": state})
+        with patch.object(subprocess, "run") as process:
+            with self.assertRaisesRegex(ValueError, "fixed Core route"):
+                node_ssh.run(route, "sftp", ("-q",), (), subprocess.DEVNULL, timeout=1)
+            process.assert_not_called()
+
+    def test_open_controller_rechecks_the_paired_identity_before_each_ssh_request(self):
+        state, node_id, controller, discovery_node = (str(uuid4()) for _ in range(4))
+        link = node_registry.DiscoveryLink(controller, discovery_node, Path(sys.executable), Path.cwd())
+        route = node_registry.Route("peer", (), core_state_id=state, discovery=link)
+        node = node_registry.Node(node_id, "Professional peer", "linux", route=route)
+        request = {"action": "process", "operation": "info", "protocol_version": 1}
+        record = {"node_id": discovery_node, "authorization": "associated",
+                  "presence": {"state": "offline"}, "endpoint": None}
+        provider = {"contract": CORE, "schema_version": 1, "controller_id": controller, "nodes": [record]}
+
+        def ssh(*_args, stdout, **_options):
+            stdout.write(b'{"result":{"protocol_version":1}}')
+
+        with patch.object(server, "registered_node", return_value=node), \
+                patch.object(server, "local_node", return_value="local"), \
+                patch.object(Discovery, "call", return_value=provider) as check, \
+                patch.object(subprocess, "run", side_effect=ssh) as execute:
+            self.assertEqual(server.destination_request(node_id, request), {"protocol_version": 1})
+            record["authorization"] = "revoked"
+            with self.assertRaisesRegex(server.ToolError, "revoked in Discovery"):
+                server.destination_request(node_id, request)
+            record["authorization"] = "associated"
+            provider["controller_id"] = str(uuid4())
+            with self.assertRaisesRegex(server.ToolError, "controller no longer matches"):
+                server.destination_request(node_id, request)
+            provider["controller_id"] = controller
+            provider["nodes"] = [{**record, "node_id": str(uuid4())}]
+            with self.assertRaisesRegex(server.ToolError, "could not be verified"):
+                server.destination_request(node_id, request)
+            check.side_effect = ValueError("provider unavailable")
+            with self.assertRaisesRegex(server.ToolError, "could not be verified"):
+                server.destination_request(node_id, request)
+            self.assertEqual(check.call_count, 5)
+            check.assert_called_with("core-nodes", node=discovery_node)
+            execute.assert_called_once()
+
     def test_one_mib_response_bound_accepts_complete_json_and_rejects_oversize(self):
         route = node_registry.Route("peer", ())
         limit = 1024 * 1024
@@ -132,8 +184,20 @@ class ProcessStdinTests(unittest.TestCase):
 
     def test_wrong_protocol_nonprocess_action_and_oversize_are_rejected_without_jobs(self):
         for raw in (b"{", b" " * (jobs.direct_execution.MAX_TRANSPORT_BYTES + 1), b'{"action":"list"}',
-                    b'{"action":"process","operation":"info","protocol_version":3}'):
+                    b'{"action":"process","operation":"info","protocol_version":4}'):
             self.assertIn("error", json.loads(self.invoke(raw)))
+        with closing(sqlite3.connect(self.root / "jobs.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
+
+    def test_terminal_frame_advertises_limits_and_requires_a_live_terminal_worker(self):
+        info = {"action": "process", "operation": "info", "protocol_version": 3}
+        support = json.loads(self.invoke(json.dumps(info).encode()))["result"]
+        self.assertFalse(support["interactive"])
+        self.assertEqual(support["max_stdin_bytes"], 16 * 1024)
+        self.assertEqual(support["max_output_page_bytes"], 32 * 1024)
+        request = dict(info, operation="execute", job_id=str(uuid4()), argv=[sys.executable],
+                       terminal={"rows": 24, "columns": 80})
+        self.assertIn("no live native terminal worker", json.loads(self.invoke(json.dumps(request).encode()))["error"])
         with closing(sqlite3.connect(self.root / "jobs.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
 

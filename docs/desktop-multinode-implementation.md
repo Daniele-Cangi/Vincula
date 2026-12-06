@@ -28,6 +28,11 @@ con peer autenticati e consensi reali, possono produrre lo stato pronto.
 Lo stop attende i terminali dei supervisor originali; la sola risposta
 `stopping` non viene presentata come cleanup completato.
 
+Quando un nodo interrompe il gruppo, la GUI mostra il suo nome e la
+causa osservata dal coordinatore. Un timeout del canale di controllo
+e la perdita della disponibilità del motore producono messaggi distinti.
+L’esito dell’arresto dei processi viene confermato separatamente.
+
 `desktop_node.py` espone soltanto inspect/provision/configure all'account
 autenticato via SSH. Gli eseguibili e i percorsi arrivano dall'installazione
 locale approvata. I certificati privati sono generati sul nodo e non viaggiano

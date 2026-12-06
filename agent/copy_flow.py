@@ -5,7 +5,7 @@
 Every endpoint call has a committed complete intent before transport. Unknown
 effects stop local data admission and preserve the original exception/custody.
 Only the external original guardian may prove local cleanup or release a slot.
-This first increment does not replay calls after a controller/worker crash.
+After a worker crash a verified checkpoint may continue with new call handles.
 """
 from hashlib import sha256
 import json
@@ -25,9 +25,9 @@ class Flow:
     def __init__(self, runtime, ticket, client, pause):
         self.runtime, self.ticket, self.client, self.pause = runtime, ticket, client, pause
         with runtime.transaction() as db:
-            row = state.guard_run(db, ticket)
-            if db.execute("SELECT 1 FROM copy_io_calls WHERE run_id=?", (row["run_id"],)).fetchone():
-                raise ValueError("A prior I/O run cannot be replayed by a new flow.")
+            row = state.guard_launch(db, ticket)
+            self.checkpoint = state.resumed_copy(db, row)
+            self.bindings = {side: state._current_binding(db, row, side) for side in self.checkpoint.cleaned}
             controller = metadata._row(db, row["controller_id"])
             if controller["definition"]["relay_budget_bytes"] < plans.BLOCK_SIZE:
                 raise ValueError("The approved logical copy window must admit one full 4 MiB block.")
@@ -35,11 +35,12 @@ class Flow:
         self.row, self.definition = row, row["definition"]
         self.context = self.definition["runtime_context"]
         self.proposals = {side: metadata._proposal(controller, side) for side in SIDES}
-        self.sequence = 0
-        self.statuses, self.bindings = {}, {}
+        self.sequence = self.checkpoint.sequence
+        self.statuses = {}
         self.header, self.receipt = None, None
         self.cleaned = set()
-        self.progress = {"blocks_checked": 0, "blocks_copied": 0, "bytes_copied": 0}
+        self.progress = {"blocks_checked": len(self.checkpoint.checked), "blocks_copied": len(self.checkpoint.written),
+                         "bytes_copied": sum(block["size"] for block in self.checkpoint.written.values())}
 
     def fence(self, error):
         # No new network I/O while an original Attempt might still be alive.
@@ -252,6 +253,9 @@ class Flow:
     def queue_commit(self):
         value = self.status("destination")  # Durable authenticated baseline immediately before queue.
         previous = value["job"]
+        expected_job = self.checkpoint.commit_job_id
+        if expected_job is not None and (previous is None or previous["id"] != expected_job):
+            raise ValueError("The destination no longer reports the checkpoint's original commit job.")
         if previous is None and value["receipt"] is not None:
             raise ValueError("Publication has no original supervised commit cleanup identity.")
         if previous is not None:
@@ -260,9 +264,22 @@ class Flow:
             if value["receipt"] is None:
                 raise ValueError("A completed commit needs its actual publication receipt.")
             return previous["id"]
-        self.data("destination", "queue", queue={"kind": "commit", "previous_job_id": None})
+        correlation = {"commit_run_id": self.row["run_id"]} if value.get("correlated_commit") is True else {}
+        acknowledgment, _ = self.data("destination", "queue", queue={"kind": "commit", "previous_job_id": None},
+                                      **correlation)
+        self.endpoint("destination", acknowledgment)
+        acknowledged_job = acknowledgment.get("job_id")
+        if acknowledged_job is not None:
+            plans.identity(acknowledged_job)
+        if correlation:
+            binding = self.bindings["destination"]
+            derived = plans.commit_job_id(correlation["commit_run_id"], value["id"],
+                                          self.context["endpoints"]["destination"]["state_id"],
+                                          binding["endpoint_epoch"], binding["token"], binding["revision"])
+            if acknowledged_job != derived:
+                raise ValueError("The receiver did not confirm the derived commit identity.")
         value = self.status("destination")
-        if value["job"] is None:
+        if value["job"] is None or acknowledged_job not in {None, value["job"]["id"]}:
             raise ValueError("The acknowledged commit has no original job identity.")
         return value["job"]["id"]
 
@@ -272,10 +289,11 @@ class Flow:
         if destination["spec"]["source_sha256"] != self.statuses["source"]["request_sha256"]:
             raise ValueError("The endpoint source request bindings disagree.")
         for side in SIDES:
-            self.binding(side, intent=self.context["endpoints"][side]["binding"]["intent_sha256"])
-            if self.bindings[side]["phase"] != "active":
-                raise ValueError("Copy needs both originally confirmed active bindings.")
-        if self.receipt is None and not destination["publication_committed"]:
+            if side not in self.checkpoint.cleaned:
+                self.binding(side, intent=self.context["endpoints"][side]["binding"]["intent_sha256"])
+                if self.bindings[side]["phase"] != "active":
+                    raise ValueError("Copy needs both originally confirmed active bindings.")
+        if self.checkpoint.commit_job_id is None and self.receipt is None and not destination["publication_committed"]:
             for side in SIDES:
                 while True:
                     reserved, _ = self.data(side, "reserve")
@@ -298,11 +316,17 @@ class Flow:
                     raise ValueError("The source block order changed.")
                 block_hasher.update(storage.block_line(block))
                 body = {"export_id": self.header["export_id"], "export_request_sha256": self.header["request_sha256"], "header": self.header, "block": block}
-                valid, _ = self.data("destination", "verify-block", index=index, expected=block, body=body)
-                if set(valid) != {"valid"} or type(valid["valid"]) is not bool:
-                    raise ValueError("Invalid original destination block observation.")
-                self.progress["blocks_checked"] += 1
-                if valid["valid"]:
+                if index in self.checkpoint.checked:
+                    saved, valid = self.checkpoint.checked[index]
+                    if saved != block:
+                        raise ValueError("The original checkpoint block differs from the current source.")
+                else:
+                    observed, _ = self.data("destination", "verify-block", index=index, expected=block, body=body)
+                    if set(observed) != {"valid"} or type(observed["valid"]) is not bool:
+                        raise ValueError("Invalid original destination block observation.")
+                    valid = observed["valid"]
+                    self.progress["blocks_checked"] += 1
+                if valid or index in self.checkpoint.written:
                     continue
                 def read_result(value, data):
                     if value != {"block": block} or len(data) != block["size"] or sha256(data).hexdigest() != block["sha256"]:
@@ -323,13 +347,17 @@ class Flow:
                 break
             self.wait()
         for side in SIDES:
-            self.status(side)
-            self.binding(side, intent=self.bindings[side]["intent_sha256"], control=True)
-            binding = self.bindings[side]
-            cleaned, _ = self.call(side, "large-files", "cleanup", cls="cleanup", epoch=binding["endpoint_epoch"],
-                binding_token=binding["token"], binding_revision=binding["revision"])
-            self.endpoint(side, cleaned)
             value = self.status(side)
+            prior = self.checkpoint.cleaned.get(side)
+            if prior is None:
+                self.binding(side, intent=self.bindings[side]["intent_sha256"], control=True)
+                binding = self.bindings[side]
+                cleaned, _ = self.call(side, "large-files", "cleanup", cls="cleanup", epoch=binding["endpoint_epoch"],
+                    binding_token=binding["token"], binding_revision=binding["revision"])
+                self.endpoint(side, cleaned)
+                value = self.status(side)
+            elif any(prior.get(key) != value.get(key) for key in ("id", "version", "spec", "epoch", "header", "receipt")):
+                raise ValueError("The destination or source no longer matches the original cleanup receipt.")
             if value["state"] != "cleaned" or value["reserved_bytes"] != 0 or not self.original_job_done(side, value):
                 raise ValueError("The original endpoint cleanup is not confirmed.")
             self.cleaned.add(side)
@@ -349,10 +377,46 @@ class Flow:
             "endpoints": {side: {"status": self.statuses[side], "binding": self.bindings[side]} for side in SIDES},
             "endpoint_proofs": proofs}
 
+    def observe_pending_commit(self):
+        handle = self.checkpoint.pending_commit
+        if handle is None:
+            return
+        with self.runtime.transaction() as db:
+            descriptor = state.guard_pending_commit(db, self.ticket, handle)
+        endpoint = self.context["endpoints"]["destination"]
+        request = {"action": "large-files", "protocol_version": 2, "operation": "status",
+                   "request_id": endpoint["endpoint_id"], "expected_state_id": endpoint["state_id"]}
+        value, body = self.client.rpc(descriptor["peer_node_id"], request)
+        if body:
+            raise ValueError("A commit observation must be metadata only.")
+        self.endpoint("destination", value)
+        with self.runtime.transaction() as db:
+            state.record_commit_observation(db, self.ticket, handle, value)
+
+    def observe_pending_block(self):
+        handle = self.checkpoint.pending_block
+        if handle is None:
+            return
+        with self.runtime.transaction() as db:
+            descriptor = state.guard_pending_block(db, self.ticket, handle)
+        request = dict(descriptor["request"], operation="verify-block")
+        observed, body = self.client.rpc(descriptor["peer_node_id"], request)
+        if body or not isinstance(observed, dict) or set(observed) != {"valid"} or type(observed["valid"]) is not bool:
+            raise ValueError("The receiver did not confirm the original block verification.")
+        block = descriptor["body"]["block"]
+        with self.runtime.transaction() as db:
+            state.record_block_observation(db, self.ticket, handle, {"block": block, "valid": observed["valid"]})
+        if observed["valid"]:
+            self.checkpoint.written[block["index"]] = block
+            self.progress["blocks_copied"] += 1
+            self.progress["bytes_copied"] += block["size"]
+
 
 def execute(runtime, ticket, client, *, pause=time.sleep):
     flow = Flow(runtime, ticket, client, pause)
     try:
+        flow.observe_pending_commit()
+        flow.observe_pending_block()
         return flow.enroll() if flow.definition["purpose"] == "enrollment" else flow.copy()
     except BaseException as error:
         flow.fence(error)

@@ -21,14 +21,19 @@ WRAPPER = r'''#!/usr/bin/python3 -I
 import sys
 sys.dont_write_bytecode = True
 import argparse
+from contextlib import redirect_stdout
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import pwd
 import stat
+import subprocess
 
 SOURCE = Path('/usr/lib/vincula-core/source')
 PIN = __MANIFEST_PIN__
+SUDO = Path('/usr/bin/sudo')
+ENTRYPOINT = Path('/usr/bin/vincula-core')
 
 
 def _protected(path):
@@ -65,24 +70,73 @@ def _verified_source():
     return SOURCE
 
 
+def _professional(arguments):
+    parser = argparse.ArgumentParser(prog='vincula-core professional')
+    if os.geteuid() == 0:
+        parser.error('Run Professional association as the selected owner, without sudo.')
+    if not arguments or arguments[0] not in ('options', 'pair', 'revoke', 'join-preview', 'pack-tickets',
+                                            'configure-ticket-provider', 'collect-tickets'):
+        parser.error('Select an owner-local Professional command.')
+    try:
+        source = _verified_source()
+    except (OSError, ValueError):
+        print(json.dumps({'state': 'failed', 'message': 'Verifica l’installazione locale del pacchetto Core.'}))
+        return 1
+    sys.path.insert(0, str(source / 'agent'))
+    import professional_desktop
+    return professional_desktop.main(arguments)
+
+
+def _provision(prepare, profile):
+    _protected(SUDO)
+    _protected(ENTRYPOINT)
+    owner = pwd.getpwuid(os.getuid()).pw_name
+    with redirect_stdout(sys.stderr):
+        prepared = prepare()
+    if prepared != 0:
+        return prepared
+    installed = subprocess.run([str(SUDO), '-u', 'root', '--', str(ENTRYPOINT), 'install',
+                                '--owner=' + owner, '--profile=' + profile, '--link-openssh', '--reload-openssh'])
+    return installed.returncode if installed.returncode >= 0 else 128 - installed.returncode
+
+
 def main(argv=None):
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments[:1] == ['professional']:
+        return _professional(arguments[1:])
     parser = argparse.ArgumentParser(description='Prepare a Linux Core receiver or optional owner-local MCP controller.')
-    parser.add_argument('action', choices=('prepare', 'install', 'prepare-sdk', 'mcp-serve'))
+    parser.add_argument('action', choices=('provision', 'prepare', 'install', 'join', 'prepare-sdk', 'mcp-serve'))
     parser.add_argument('--catalog', type=Path)
     parser.add_argument('--profile', choices=('ask', 'full'))
     parser.add_argument('--owner')
     parser.add_argument('--python', type=Path)
     parser.add_argument('--worker-path')
     parser.add_argument('--discovery-node-id')
+    parser.add_argument('--link-openssh', action='store_true')
+    parser.add_argument('--reload-openssh', action='store_true')
+    parser.add_argument('--discovery-python', type=Path)
+    parser.add_argument('--discovery-state', type=Path)
+    parser.add_argument('--host-key', type=Path)
+    parser.add_argument('--ssh-port', type=int)
     args = parser.parse_args(argv)
-    if args.action in ('prepare', 'prepare-sdk') and os.geteuid() == 0:
-        parser.error('Run preparation as the selected owner, without sudo.')
+    join_options = ('discovery_python', 'discovery_state', 'host_key', 'ssh_port')
+    if args.action in ('provision', 'prepare', 'prepare-sdk', 'join') and os.geteuid() == 0:
+        parser.error('Run this action as the selected owner, without sudo.')
+    if args.action != 'join' and any(getattr(args, name) is not None for name in join_options):
+        parser.error('Discovery and SSH listener options are for join only.')
+    if args.action == 'join' and any(value is not None for value in (args.owner, args.profile,
+            args.catalog, args.python, args.worker_path, args.discovery_node_id)):
+        parser.error('Join uses the original owner installation and reads the Full association ticket from stdin.')
     if args.action == 'install' and (not args.owner or args.python is not None
             or args.worker_path is not None or args.discovery_node_id is not None):
         parser.error('Install requires --owner and --profile; prepare options cannot change the original intent.')
-    if args.action == 'prepare' and args.owner is not None:
-        parser.error('Prepare uses the current worker owner; omit --owner.')
-    if args.action in ('prepare', 'install') and (args.profile is None or args.catalog is not None):
+    if args.link_openssh and args.action != 'install':
+        parser.error('OpenSSH configuration is part of the administrative installation.')
+    if args.reload_openssh and (args.action != 'install' or not args.link_openssh):
+        parser.error('OpenSSH reload requires install with --link-openssh.')
+    if args.action in ('prepare', 'provision') and args.owner is not None:
+        parser.error('Prepare and provision use the current worker owner; omit --owner.')
+    if args.action in ('provision', 'prepare', 'install') and (args.profile is None or args.catalog is not None):
         parser.error('Receiver preparation/install requires --profile and does not accept --catalog.')
     if args.action in ('prepare-sdk', 'mcp-serve') and any(value is not None for value in (
             args.profile, args.owner, args.worker_path, args.discovery_node_id)):
@@ -92,6 +146,14 @@ def main(argv=None):
     try:
         source = _verified_source()
         sys.path.insert(0, str(source / 'agent'))
+        if args.action == 'join':
+            import receiver_bootstrap
+            forwarded = ['join', '--installed']
+            for name in join_options:
+                value = getattr(args, name)
+                if value is not None:
+                    forwarded += ['--' + name.replace('_', '-') + '=' + str(value)]
+            return receiver_bootstrap.main(forwarded)
         if args.action in ('prepare-sdk', 'mcp-serve'):
             import controller_sdk
             forwarded = [args.action, '--release-dir', str(source), '--manifest-sha256', PIN]
@@ -101,8 +163,9 @@ def main(argv=None):
                     forwarded += ['--' + name, str(value)]
             return controller_sdk.main(forwarded)
         import linux_install
-        forwarded = [args.action, '--profile', args.profile, '--manifest-sha256', PIN]
-        if args.action == 'prepare':
+        owner_phase = args.action in ('prepare', 'provision')
+        forwarded = ['prepare' if owner_phase else 'install', '--profile', args.profile, '--manifest-sha256', PIN]
+        if owner_phase:
             forwarded += ['--release-dir', str(source)]
             for name in ('python', 'worker_path', 'discovery_node_id'):
                 value = getattr(args, name)
@@ -110,6 +173,12 @@ def main(argv=None):
                     forwarded += ['--' + name.replace('_', '-'), str(value)]
         else:
             forwarded += ['--owner', args.owner]
+            if args.link_openssh:
+                forwarded.append('--link-openssh')
+            if args.reload_openssh:
+                forwarded.append('--reload-openssh')
+        if args.action == 'provision':
+            return _provision(lambda: linux_install.main(forwarded), args.profile)
         return linux_install.main(forwarded)
     except (OSError, ValueError, KeyError, TypeError, ImportError):
         print(json.dumps({'ok': False, 'ready': False, 'error': 'package-validation-or-runtime-unavailable'}),
@@ -205,7 +274,8 @@ def build(repository, revision, destination, *, version, name='vincula-core'):
         control.parent.mkdir()
         control.write_text(f'Package: {name}\nVersion: {version}\nArchitecture: all\n'
                            'Maintainer: Vincula contributors <noreply@github.com>\n'
-                           'Depends: python3 (>= 3.10), systemd\nRecommends: python3-venv\nSection: admin\nPriority: optional\n'
+                           'Depends: python3 (>= 3.10), systemd\nRecommends: python3-venv, python3-cryptography\n'
+                           'Section: admin\nPriority: optional\n'
                            'Description: Vincula Core receiver preparation and local service installer\n', encoding='utf-8')
         stage.chmod(0o755)
         for path in stage.rglob('*'):

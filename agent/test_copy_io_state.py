@@ -9,6 +9,7 @@ import unittest
 from uuid import uuid4
 
 import copy_io_state as io
+import core_service
 import large_copy_state as metadata
 import resource_policy
 import transfer_state as files
@@ -111,6 +112,121 @@ class CopyIOStateTests(unittest.TestCase):
         changed=deepcopy(context);changed['provider_sha256']='f'*64
         with self.assertRaises(ValueError):self.enqueue(value,changed,key=key)
         with self.assertRaises(ValueError):self.enqueue(value,context,'recovery')
+
+    def replacement_worker(self):
+        generation = str(uuid4())
+        resource_policy.worker_start(self.db, generation, "linux", now=self.now)
+        io.worker_seen(self.db, generation, self.capability, expected_state_id=self.state, now=self.now)
+        return generation
+
+    def test_unlaunched_copy_can_requeue_across_restarts_without_reusing_the_old_ticket(self):
+        value, context = self.controller(ready=True)
+        key = self.enqueue(value, context, "copy")
+        original = io.launch_ticket(io.claim_io(self.db, key, self.generation, io.digest(context), self.now))
+        with self.assertRaises(ValueError):
+            io.recover_reservation(self.db, original, self.generation, self.now)
+        self.assertTrue(io.recover_reservation(self.db, original, self.replacement_worker(), self.now))
+        self.assertEqual(io.status(self.db, key)["phase"], "queued")
+        self.assertFalse(io.status(self.db, key)["local_slot_held"])
+        self.assertEqual(self.enqueue(value, context, "copy", key), key)
+        successor = self.replacement_worker()
+        io.set_policy(self.db, io.DEFAULT_POLICY)
+        with self.assertRaises(ValueError):
+            io.claim_io(self.db, key, successor, io.digest(context), self.now)
+        io.set_policy(self.db, dict(io.DEFAULT_POLICY, enabled=True))
+        self.db.execute("UPDATE policy SET mode='ask'")
+        with self.assertRaises(ValueError):
+            io.claim_io(self.db, key, successor, io.digest(context), self.now)
+        self.db.execute("UPDATE policy SET mode='full'")
+        replacement = io.launch_ticket(io.claim_io(self.db, key, successor, io.digest(context), self.now))
+        self.assertNotEqual(replacement, original)
+        with self.assertRaises(ValueError):
+            io.authorize_launch(self.db, original, self.now)
+        self.assertEqual(io.authorize_launch(self.db, replacement, self.now), replacement)
+        self.assertFalse(io.recover_reservation(self.db, replacement, self.replacement_worker(), self.now))
+
+    def test_stop_of_abandoned_reservation_reconciles_without_launching(self):
+        value, context = self.controller()
+        key = self.enqueue(value, context)
+        ticket = io.launch_ticket(io.claim_io(self.db, key, self.generation, io.digest(context), self.now))
+        self.stop(key)
+        self.assertTrue(io.recover_reservation(self.db, ticket, self.replacement_worker(), self.now))
+        result = io.status(self.db, key)
+        self.assertEqual(result["outcome"], "cancelled")
+        self.assertTrue(result["reconciled"])
+        self.assertFalse(result["local_slot_held"])
+        self.assertFalse(io.calls(self.db, key))
+        controller_id = value["controller_id"]
+        row = metadata._row(self.db, controller_id)
+        metadata.confirm_cleanup(self.db, controller_id, {
+            "controller_id": controller_id, "controller_epoch": row["epoch"],
+            "previous_controller_epoch": row["stopped_from_epoch"], "worker_generation": row["worker_generation"],
+            "runtime_run_id": None}, expected_controller_epoch=row["epoch"], expected_authority_state_id=self.state)
+        self.assertEqual(core_service.copy_io_busy(self.db), 0)
+
+    def test_checkpoint_recovery_rejects_an_unresolved_endpoint_write(self):
+        key, _, context, ticket = self.start(copy=True)
+        endpoint = context["endpoints"]["destination"]
+        descriptor = self.descriptor(key, context, side="destination", operation="reserve", cls="data", extra={
+            "epoch": endpoint["epoch"], "binding_token": endpoint["binding"]["token"],
+            "binding_revision": endpoint["binding"]["revision"]})
+        io.begin_call(self.db, ticket, 1, descriptor, self.now)
+        successor = self.replacement_worker()
+        with self.assertRaisesRegex(ValueError, "requires acknowledged calls"):
+            io.recover_reservation(self.db, ticket, successor, self.now, cleanup=self.receipt(ticket))
+        status = io.status(self.db, key)
+        self.assertTrue(status["local_slot_held"])
+        self.assertEqual(status["unresolved_calls"], 1)
+
+    def test_checkpoint_recovery_rejects_an_observed_destination_commit(self):
+        key, _, context, ticket = self.start(copy=True)
+        handle = io.begin_call(self.db, ticket, 1, self.descriptor(key, context, side="destination"), self.now)
+        io.record_call_result(self.db, handle, result_kind="ack", result={
+            "id": context["endpoints"]["destination"]["endpoint_id"], "job": {"id": str(uuid4())}}, now=self.now)
+        successor = self.replacement_worker()
+        with self.assertRaisesRegex(ValueError, "destination with a commit attempt"):
+            io.recover_reservation(self.db, ticket, successor, self.now, cleanup=self.receipt(ticket))
+        self.assertTrue(io.status(self.db, key)["local_slot_held"])
+
+    def test_correlated_commit_observation_cannot_substitute_another_file_job(self):
+        key, _, context, _ = self.start(copy=True)
+        endpoint = context["endpoints"]["destination"]
+        descriptor = self.descriptor(key, context, side="destination", operation="queue", cls="data", extra={
+            "epoch": endpoint["epoch"], "binding_token": endpoint["binding"]["token"],
+            "binding_revision": endpoint["binding"]["revision"], "commit_run_id": key})
+        request = descriptor["request"]
+        expected = io.commit_request_job(key, request)
+        confirmed = {"id": endpoint["endpoint_id"], "epoch": endpoint["epoch"],
+                     "job": {"id": expected, "kind": "commit"}}
+        self.assertEqual(io.observed_commit_job(key, descriptor, confirmed), expected)
+        other = dict(confirmed, job={"id": str(uuid4()), "kind": "commit"})
+        with self.assertRaisesRegex(ValueError, "does not confirm the derived original commit"):
+            io.observed_commit_job(key, descriptor, other)
+
+    def test_legacy_queue_reply_needs_the_first_original_job_observation(self):
+        key, _, context, ticket = self.start(copy=True)
+        endpoint = context["endpoints"]["destination"]
+        initial = self.descriptor(key, context, side="destination")
+        status = {"id": endpoint["endpoint_id"], "epoch": endpoint["epoch"]}
+        baseline = io.begin_call(self.db, ticket, 1, initial, self.now)
+        io.record_call_result(self.db, baseline, result_kind="ack", result=dict(status, job=None), now=self.now)
+        queue = self.descriptor(key, context, sequence=2, side="destination", operation="queue", cls="data",
+                                queue={"kind": "commit", "previous_job_id": None}, extra={
+                                    "epoch": endpoint["epoch"], "binding_token": endpoint["binding"]["token"],
+                                    "binding_revision": endpoint["binding"]["revision"]})
+        acknowledged = io.begin_call(self.db, ticket, 2, queue, self.now)
+        io.record_call_result(self.db, acknowledged, result_kind="ack", result=status, now=self.now)
+        row = io.details(self.db, key)
+        with self.assertRaisesRegex(ValueError, "cannot identify the original commit job"):
+            io._copy_checkpoint(self.db, row)
+        observation = self.descriptor(key, context, sequence=3, side="destination")
+        confirmed = io.begin_call(self.db, ticket, 3, observation, self.now)
+        job_id = str(uuid4())
+        io.record_call_result(self.db, confirmed, result_kind="ack",
+                              result=dict(status, job={"id": job_id, "kind": "commit"}), now=self.now)
+        self.assertTrue(io.recover_reservation(self.db, ticket, self.replacement_worker(), self.now,
+                                               cleanup=self.receipt(ticket)))
+        self.assertEqual(io.resumed_copy(self.db, io.details(self.db, key)).commit_job_id, job_id)
 
     def test_cpu_claim_and_remote_quota_never_released_by_io(self):
         cpu=str(uuid4());requirements=dict(cpu_millis=1,memory_bytes=0,gpus=[])

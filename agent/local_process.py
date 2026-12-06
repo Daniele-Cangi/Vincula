@@ -335,7 +335,8 @@ def _guardian(parent):
 def main():
     if len(sys.argv) == 2 and sys.argv[1] == '--launch' and sys.platform == 'win32':
         # Runs inside its already assigned JobObject; stdout is the provider pipe.
-        program = subprocess.Popen(json.load(sys.stdin), stdin=subprocess.DEVNULL, close_fds=True)
+        program = subprocess.Popen(json.load(sys.stdin), stdin=subprocess.DEVNULL, close_fds=True,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
         return program.wait()
     if len(sys.argv) == 3 and sys.argv[1] == '--guardian':
         value = _guardian(int(sys.argv[2]))

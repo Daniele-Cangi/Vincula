@@ -30,6 +30,7 @@ else:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core_service
+import openssh_install
 import professional
 import transfer_storage as STORE
 
@@ -173,10 +174,12 @@ def preparation_lock(directory):
 
 def copy_release(source, target, manifest, pin, directory):
     if os.path.lexists(target):
+        STORE._directory(target, private=True)
         release_manifest(target, pin)
         return
-    with TemporaryDirectory(prefix='.release-stage-', dir=directory) as temp:
-        stage = Path(temp)
+    stage = directory / ('.release-stage-' + uuid4().hex)
+    STORE._make_directory(stage)
+    try:
         for name in (*manifest['files'], MANIFEST):
             destination = stage / name
             STORE._directory(destination.parent, create=True, private=True)
@@ -185,7 +188,14 @@ def copy_release(source, target, manifest, pin, directory):
                 outgoing.flush()
                 os.fsync(outgoing.fileno())
         release_manifest(stage, pin)
-        STORE.publish_new(stage, target)
+        try:
+            STORE.publish_new(stage, target)
+        except FileExistsError:
+            STORE._directory(target, private=True)
+            release_manifest(target, pin)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
     STORE._sync_directory(directory)
 
 
@@ -219,7 +229,7 @@ def identity(path, account, directory=False):
     return {'dev': str(info.st_dev), 'ino': str(info.st_ino)}
 
 
-def observe_prepared(record, root, catalog, release, request, account):
+def observe_prepared_identity(record, root, catalog, profile, account):
     require(type(record) is dict and set(record) == {'core', 'root', 'database'}, 'Invalid original preparation receipt.')
     core = record['core']
     require(type(core) is dict and set(core) == {'node_id', 'state_id', 'operation_id'}, 'Invalid original Core identities.')
@@ -232,14 +242,22 @@ def observe_prepared(record, root, catalog, release, request, account):
         database.execute('PRAGMA query_only=ON')
         database.execute('BEGIN')
         require(database.execute('SELECT state_id FROM resource_identity WHERE id=1').fetchone()[0] == core['state_id']
-                and database.execute('SELECT mode FROM policy').fetchone()[0] == request['profile']
+                and database.execute('SELECT mode FROM policy').fetchone()[0] == profile
                 and database.execute('SELECT enabled FROM direct_execution_policy WHERE id=1').fetchone()[0] == 1,
                 'The original Core identity or owner choices changed.')
-    manifest = release_manifest(release, request['artifact_sha256'])
+    return core
+
+
+def verify_prepared_helpers(root, manifest):
     for name in core_service.HELPERS:
         with STORE._open(root / name) as stream:
             require(sha256(stream.read(1024 * 1024 + 1)).hexdigest() == manifest['files'][AGENT_PREFIX + name]['sha256'],
-                    'An original prepared helper differs.')
+                    'An installed Core helper differs from the verified release.')
+
+
+def observe_prepared(record, root, catalog, release, request, account):
+    core = observe_prepared_identity(record, root, catalog, request['profile'], account)
+    verify_prepared_helpers(root, release_manifest(release, request['artifact_sha256']))
     return core
 
 
@@ -348,15 +366,18 @@ def prepare(release_directory, approved_sha256, profile, *, python=None, worker_
 def trusted_operator():
     # This check is an additional precondition, not a way to make running an
     # untrusted Python entrypoint as root safe. Packaging must protect it first.
-    for module in (sys.modules[__name__], core_service, professional, STORE, professional.local_process):
+    for module in (sys.modules[__name__], core_service, openssh_install, professional, STORE,
+                   professional.local_process):
         core_service.root_owned(Path(module.__file__).absolute())
     core_service.root_caches(Path(__file__).parent)
 
 
-def install(owner, approved_sha256, profile, *, _account=None, _service_factory=core_service.Installer):
+def install(owner, approved_sha256, profile, *, link_openssh=False, reload_openssh=False, _account=None,
+            _service_factory=core_service.Installer, _openssh_factory=openssh_install.Installer):
     """Elevated phase for a trusted OS launcher; never imports owner release code."""
     core_service.linux_only()
     require(os.geteuid() == 0, 'Install requires one explicit local root authorization; no elevation is attempted.')
+    require(not reload_openssh or link_openssh, 'OpenSSH reload requires the managed key file setup.')
     trusted_operator()
     account = _account or pwd.getpwnam(owner)
     require(account.pw_name == owner, 'Owner account mismatch.')
@@ -376,8 +397,20 @@ def install(owner, approved_sha256, profile, *, _account=None, _service_factory=
     prepared = observe_prepared(private_read(directory / PREPARED_NAME, account), root, catalog, release, request, account)
     settings = core_service.Settings(owner, release, service_pin, profile, 'enable', Path(request['python']),
                                      worker_path=core_service.valid_worker_path(request['worker_path']))
+    ssh = None
+    if link_openssh:
+        require(account.pw_uid != 0, 'OpenSSH enrollment requires a non-root worker owner.')
+        ssh = _openssh_factory(owner, root / 'core-authorized-keys')
+        ssh.plan()
     service = _service_factory(settings).install()
-    return result({**intent, 'service_manifest_sha256': service_pin}, prepared, release, service)
+    response = result({**intent, 'service_manifest_sha256': service_pin}, prepared, release, service)
+    if ssh is not None and response['ok'] and response['worker_ready']:
+        try:
+            response['ssh_configuration'] = ssh.install(reload_listener=reload_openssh)
+        except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+            response.update(ok=False, state='ssh_configuration_incomplete',
+                            ssh_configuration={'configured': False, 'error': type(error).__name__})
+    return response
 
 
 def main(argv=None):
@@ -390,17 +423,24 @@ def main(argv=None):
     parser.add_argument('--python', type=Path)
     parser.add_argument('--worker-path')
     parser.add_argument('--discovery-node-id')
+    parser.add_argument('--link-openssh', action='store_true',
+                        help='Install the Core key file reference for the worker account.')
+    parser.add_argument('--reload-openssh', action='store_true',
+                        help='Reload the standard system OpenSSH listener after configuration.')
     args = parser.parse_args(argv)
     try:
         if args.action == 'prepare':
-            require(args.release_dir is not None and args.owner is None, 'Prepare requires a release and runs as the current owner.')
+            require(args.release_dir is not None and args.owner is None
+                    and not (args.link_openssh or args.reload_openssh),
+                    'Prepare requires a release and runs as the current owner.')
             response = prepare(args.release_dir, args.manifest_sha256, args.profile,
                                python=args.python, worker_path=args.worker_path, discovery_node_id=args.discovery_node_id)
         else:
             require(args.owner is not None and args.release_dir is None and args.python is None
                     and args.worker_path is None and args.discovery_node_id is None,
                     'Install selects only the prepared owner, profile and approved pin.')
-            response = install(args.owner, args.manifest_sha256, args.profile)
+            response = install(args.owner, args.manifest_sha256, args.profile, link_openssh=args.link_openssh,
+                               reload_openssh=args.reload_openssh)
     except (ValueError, KeyError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
         response = {'ok': False, 'ready': False, 'error': type(error).__name__,
                     'message': 'Local installation not confirmed; inspect the original owner intent and OS state.'}

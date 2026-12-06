@@ -42,24 +42,29 @@ async def check(topology, include_remotes: bool, env: dict[str, str]) -> None:
     )
     async with Client(params, read_timeout_seconds=20) as client:
         tools = (await client.list_tools()).tools
-        assert {tool.name for tool in tools} == {
+        expected = {
             "list_nodes", "get_discovery_info", "get_node_status", "list_jobs", "start_job", "read_job", "stop_job",
             "submit_batch", "get_batch",
             "discover_tools", "open_shell", "send_shell_command", "read_shell", "close_shell",
             "list_file_roots", "request_file", "get_file_request", "transfer_file",
             "discover_capabilities", "submit_capability", "get_capability_run",
             "get_process_execution_info", "execute_process", "read_process",
-            "get_node_resources", "submit_execution_plan", "get_execution_plan", "stop_execution_plan",
+            "get_terminal_support", "open_terminal", "read_terminal", "send_terminal_input", "resize_terminal",
+            "get_node_resources", "preview_execution_plan", "submit_execution_plan", "get_execution_plan",
+            "stop_execution_plan", "prepare_execution_inputs",
             "get_large_file_info", "start_large_transfer", "advance_large_transfer", "get_large_transfer",
             "stop_large_transfer", "resume_large_transfer", "cleanup_large_transfer",
             "get_copy_runtime_info", "prepare_large_copy", "start_large_copy_run", "get_large_copy_run", "stop_large_copy_run",
         }
+        actual = {tool.name for tool in tools}
+        assert actual == expected, {"missing": sorted(expected - actual), "unexpected": sorted(actual - expected)}
         assert {tool.name for tool in tools if tool.annotations and tool.annotations.read_only_hint} == {
             "list_nodes", "get_discovery_info", "get_node_status", "list_jobs", "read_job",
             "get_batch", "discover_tools", "read_shell", "list_file_roots",
             "discover_capabilities", "get_capability_run",
             "get_process_execution_info", "read_process",
-            "get_node_resources", "get_execution_plan",
+            "get_terminal_support", "read_terminal",
+            "get_node_resources", "preview_execution_plan", "get_execution_plan",
             "get_large_file_info", "get_large_transfer",
             "get_copy_runtime_info", "get_large_copy_run",
         }

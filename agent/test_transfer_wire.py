@@ -14,8 +14,10 @@ import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 import unittest
 from unittest.mock import call, patch
+from uuid import uuid4
 
 import jobs
+import node_registry
 import node_ssh
 import transfer_wire as wire
 import wire_framing
@@ -148,6 +150,8 @@ class TransferFramingTests(unittest.TestCase):
 
 
 class TransferRemoteTests(unittest.TestCase):
+    route = node_registry.Route("test.invalid", ())
+
     def test_operator_spool_directory_is_used_for_both_files_and_files_close_on_failure(self):
         streams = []
 
@@ -159,13 +163,13 @@ class TransferRemoteTests(unittest.TestCase):
                 patch.object(wire, "TemporaryFile", wraps=TemporaryFile) as create, \
                 patch.object(node_ssh, "run", side_effect=failed):
             with self.assertRaises(subprocess.TimeoutExpired):
-                wire.remote_exchange(object(), "linux", {}, spool_dir=spool)
+                wire.remote_exchange(self.route, "linux", {}, spool_dir=spool)
             self.assertEqual(create.call_args_list, [call(dir=spool), call(dir=spool)])
         self.assertEqual(len(streams), 2)
         self.assertTrue(all(stream.closed for stream in streams))
 
     def test_both_platforms_use_fixed_commands_and_regular_binary_stdin_stdout(self):
-        route = object()
+        route = self.route
         for family in ("linux", "windows"):
             commands = []
             for index, payload in enumerate((b"", bytes(range(256)) * 3)):
@@ -199,12 +203,32 @@ class TransferRemoteTests(unittest.TestCase):
             else:
                 self.assertEqual(commands[0], 'python3 -IB "$HOME/.local/share/vincula-jobs/jobs.py" large-files-stdin')
 
+    def test_paired_routes_bind_the_state_and_use_only_the_core_binary_command(self):
+        state_id = str(uuid4())
+        route = node_registry.Route("test.invalid", (), core_state_id=state_id)
+        request = {"action": "large-files", "protocol_version": 2, "operation": "block-write"}
+        payload = b"\x00\xff"
+        reply = {"result": {"index": 0}}
+        for family in ("linux", "windows"):
+            with self.subTest(family=family):
+                def exchange(actual_route, program, flags, args, output, **options):
+                    self.assertIs(actual_route, route)
+                    self.assertEqual((program, flags, args), ("ssh", ("-T",), (node_ssh.CORE_TRANSFER_COMMAND,)))
+                    source = options["stdin"]
+                    if family == "windows":
+                        source = BytesIO(wire_framing.read(source, wire.MAX_FRAME_BYTES))
+                    self.assertEqual(wire.read(source), ({**request, "expected_core_state_id": state_id}, payload))
+                    output.write(wire.pack(reply))
+                with patch.object(node_ssh, "run", side_effect=exchange):
+                    self.assertEqual(wire.remote_exchange(route, family, request, payload), (reply, b""))
+        self.assertNotIn("expected_core_state_id", request)
+
     def test_unknown_platform_and_oversize_request_never_invoke_ssh(self):
         with patch.object(node_ssh, "run") as execute:
             with self.assertRaises(ValueError):
-                wire.remote_exchange(object(), "unknown", {})
+                wire.remote_exchange(self.route, "unknown", {})
             with self.assertRaises(ValueError):
-                wire.remote_exchange(object(), "linux", {}, b"x" * (wire.BLOCK_BYTES + 1))
+                wire.remote_exchange(self.route, "linux", {}, b"x" * (wire.BLOCK_BYTES + 1))
             execute.assert_not_called()
 
     def test_response_acceptance_cap_is_checked_before_parsing(self):
@@ -214,7 +238,7 @@ class TransferRemoteTests(unittest.TestCase):
         with patch.object(node_ssh, "run", side_effect=oversized), \
                 patch.object(wire, "read", side_effect=AssertionError("Oversize response was parsed")):
             with self.assertRaisesRegex(ValueError, "response exceeds"):
-                wire.remote_exchange(object(), "linux", {})
+                wire.remote_exchange(self.route, "linux", {})
 
     def test_trailing_truncated_or_tampered_response_is_never_accepted(self):
         valid = wire.pack({"result": {"index": 2}}, b"\x00\xff")
@@ -223,7 +247,7 @@ class TransferRemoteTests(unittest.TestCase):
                 output.write(response)
 
             with self.subTest(response=response), patch.object(node_ssh, "run", side_effect=emit), self.assertRaises(ValueError):
-                wire.remote_exchange(object(), "windows", {"index": 2})
+                wire.remote_exchange(self.route, "windows", {"index": 2})
 
     def test_cancel_before_and_after_exchange_does_not_parse_or_start_another_request(self):
         class Cancelled(Exception):
@@ -231,7 +255,7 @@ class TransferRemoteTests(unittest.TestCase):
 
         with patch.object(node_ssh, "run") as execute:
             with self.assertRaises(Cancelled):
-                wire.remote_exchange(object(), "linux", {}, check_cancelled=lambda: (_ for _ in ()).throw(Cancelled()))
+                wire.remote_exchange(self.route, "linux", {}, check_cancelled=lambda: (_ for _ in ()).throw(Cancelled()))
             execute.assert_not_called()
         calls = []
 
@@ -246,14 +270,14 @@ class TransferRemoteTests(unittest.TestCase):
 
         with patch.object(node_ssh, "run", side_effect=emit), \
                 patch.object(wire, "read", side_effect=AssertionError("Cancelled response was parsed")), self.assertRaises(Cancelled):
-            wire.remote_exchange(object(), "windows", {}, check_cancelled=after)
+            wire.remote_exchange(self.route, "windows", {}, check_cancelled=after)
         self.assertEqual(calls, ["before", "ssh"])
 
     def test_network_failure_remains_scoped_and_runs_post_exchange_cancel_check(self):
         checks = []
         failure = subprocess.TimeoutExpired("fixed ssh", 30)
         with patch.object(node_ssh, "run", side_effect=failure), self.assertRaises(subprocess.TimeoutExpired):
-            wire.remote_exchange(object(), "linux", {}, check_cancelled=lambda: checks.append(True))
+            wire.remote_exchange(self.route, "linux", {}, check_cancelled=lambda: checks.append(True))
         self.assertEqual(checks, [True, True])
 
 

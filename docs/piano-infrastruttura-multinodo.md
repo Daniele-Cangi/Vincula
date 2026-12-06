@@ -4,12 +4,13 @@ L’evoluzione di Vincula usa su ciascun host lo stesso catalogo locale per agen
 
 Il piano parte da `main` dopo la PR #8, commit `b470517`. I collaudi su ASUS Ubuntu, Lenovo Windows e Kali X260 hanno verificato inventario, lavori, trasferimenti e perdita della rete di Kali. La verifica del crash del worker richiede una prova distinta. Le valutazioni del testo allegato vengono confrontate con riproduzioni e misure prima di scegliere la soluzione.
 
-## Priorità prodotto: ambiente operativo multinodo a zero attrito
+## Obiettivo Professional
 
 L'aggiornamento del mandato del 29 novembre mette al primo posto professionisti,
-piccoli team e software house. Il criterio finale è aggiungere un computer,
-associarlo, autorizzarlo e permettere a un agente di usarlo senza ulteriori
-istruzioni manuali per IP, SSH, credenziali, runtime o registrazione dei programmi.
+piccoli team e software house. Il percorso di Vincula Professional è **Installa
+→ Rileva → Associa → Utilizza**. Durante l’associazione il proprietario conferma
+l’identità del controller e concede l’accesso Full in un unico passaggio. Full
+permette l’esecuzione nativa con i permessi OS dell’account del worker.
 
 L'ordine di lavoro è:
 
@@ -25,21 +26,296 @@ L'ordine di lavoro è:
 7. Consolidare aggiornamenti, trasferimenti e calcolo distribuito sulla base
    delle misure e dei collaudi reali.
 
-Ask e Full restano le scelte del proprietario. Non si aggiungono sandbox,
-orchestratori obbligatori o registrazioni preventive dei programmi. Le API
-rimangono generiche; una skill dedicata guiderà soprattutto il comportamento
-degli agenti. Si riutilizzano registro, SSH, identità gestite, worker e gestori
-OS esistenti. Discovery e Mobile non vengono modificati, e le prove non devono
-interrompere gli altri agenti.
+I flussi di configurazione generici conservano Ask e Full. Professional usa
+le API generiche per eseguire programmi nativi già disponibili sul nodo.
+Una skill dedicata guiderà il comportamento degli agenti. Il provisioning riusa
+registro, SSH, identità gestite, worker e gestori di servizi OS.
 
-La prima base del [bridge Discovery](discovery-core-bridge.md) osserva il
-contratto corrente senza renderlo una dipendenza obbligatoria. L'associazione
-Discovery e il collegamento D8 non installano ancora un nuovo Core: il passo
-successivo deve legare automaticamente identità associata, endpoint e chiavi
-pubbliche SSH, profilo Ask/Full e worker verificato. La sola presenza in rete
-non equivale all'autorizzazione a eseguire lavori.
+Il [contratto Professional v1 di Discovery](https://github.com/NOEMETRA/Vincula-Discovery/blob/077db32c900fe751f9d9858b726808a6c3f8bc0c/docs/professional-core-contract-v1.md)
+pubblica l’identità associata e la presenza. L’endpoint di presenza ha
+`usable_for_execution: false`. Il [bridge Discovery](discovery-core-bridge.md)
+e l’[ingresso Core su SSH](core-json-ingress.md) legano l’identità associata
+alla rotta SSH verificata e all’identità persistente del worker. Dopo
+«Associa con accesso Full», Vincula deve gestire internamente il grant di provisioning, configurare
+SSH, attivare il worker e verificarne l’identità, il profilo e la disponibilità.
+Gli agenti già configurati vedono il nodo come utilizzabile dopo queste
+verifiche. Se una fase fallisce, l’operatore vede quale fase riprovare e
+l’operazione riprende dalla stessa associazione finché il consenso è valido.
 
-## Stato corrente: 29 novembre 2026
+## Lavoro ancora aperto
+
+Il criterio di accettazione parte da un quarto computer appena installato.
+Il proprietario conferma una volta l’identità e l’accesso Full. Da una
+sessione MCP già aperta, un agente trova il nodo e completa un lavoro nativo
+con log e codice di uscita. Il collaudo ripete la prova dopo una
+disconnessione, un cambio d’indirizzo e un avvio senza login grafico.
+La qualifica inizia con un nodo isolato e si ripete su un nuovo PC quando
+disponibile. Discovery e Mobile sono consultati in sola lettura. I collaudi
+sui servizi attivi rispettano i lavori in corso e gli eventuali riavvii
+si concordano con l’operatore.
+
+L’ultima base collaudata su Ubuntu, Windows e Kali espone 40 strumenti MCP.
+Le nove combinazioni origine–destinazione hanno eseguito programmi nativi.
+La PR #52 aggiunge l’ingresso JSON dedicato e la PR #53 il pacchetto con
+Discovery e Mobile. [Collaudo sui tre PC](collaudo-core27-mcp40-20261202.md),
+[pacchetto Mobile](professional-mobile-package.md).
+
+| Priorità | Lavoro e criterio di completamento |
+| --- | --- |
+| 1. Associazione Professional | Gli installer Linux e [Windows](professional-discovery.md#predisposizione-openssh-su-windows) collegano il file di chiavi gestito preservando le configurazioni esistenti compatibili. Un ticket collega D9 allo scambio autenticato di chiave e invito Core. Un ricevente già installato conserva UUID, registro, database e worker. Nel collaudo Linux una sessione MCP già aperta vede il quarto nodo ed esegue un lavoro Full. **Aggiungi nodo** [genera e importa il ticket su Windows e Ubuntu](professional-discovery.md#aggiungi-un-nodo-da-desktop). La [revoca Professional](professional-discovery.md#revoca-dallorigine-core) blocca le nuove richieste, ritira la chiave dal ricevente e ritenta la consegna dal server MCP. Restano il rollout, l’attivazione dei listener già avviati e il recupero dopo riavvio o cambio IP. |
+| 2. Operatività senza login | Completare il servizio di sistema Ubuntu, il worker e l’identità di servizio Windows. Qualificare ricezione e partenze delle connessioni dopo boot e sblocco del disco, senza login grafico. Kali è già stato collaudato come destinatario. |
+| 3. Terminali nativi | Il PTY è attivo su Ubuntu e ConPTY è attivo sul Lenovo. Il candidato ha completato le sei rotte fisiche e ripreso lo stesso lavoro sul Lenovo da due origini. Le prove locali coprono Ask, Full e stop. Restano l’attivazione del worker su Kali e la qualifica da tutte le sessioni installate. [API e collaudo](native-process-mcp.md#native-terminals). |
+| 4. Trasferimenti e aggiornamenti | I trasferimenti ordinari e quelli dei dataset grandi usano il canale Core sulle rotte associate. Su Wi-Fi sono verificati i trasferimenti ordinari in entrambe le direzioni fra Ubuntu e Kali, la ripresa oltre 64 MiB e la pubblicazione autonoma dopo la chiusura del client MCP. Il collaudo Windows in sessione 0 verifica l’aggiornamento dei comandi SSH gestiti e il rollback. Con worker Linux isolati è verificato il recupero prima dell’avvio e la verifica di un blocco assente. Su Ubuntu e Kali è verificata la ripresa dopo la scrittura di un blocco e dopo l’accodamento del commit, anche con la risposta mancante nel registro del controller. Restano il collaudo fisico del nuovo ingresso sul Lenovo, la riconciliazione delle altre chiamate incerte e il rollout. [Trasferimenti ordinari](core-json-ingress.md#binary-file-transfers) · [Ripresa dei blocchi](core-copy-runtime.md#ripresa-di-un-blocco-senza-risposta-su-wi-fi) · [Ripresa della pubblicazione](core-copy-runtime.md#ripresa-della-pubblicazione-su-wi-fi). |
+| 5. Calcolo distribuito | L’anteprima usa risorse correnti e campioni di copia e fissa lo stato dei destinatari per l’invio. Sulla triade ha scelto Ubuntu con i dati da copiare e il Lenovo con i dati già presenti. Tre prove con due worker isolati hanno verificato il flusso di scelta, copia e verifica del risultato via MCP. Resta il confronto con il parallelo locale su carichi rappresentativi e sui tre PC. [Anteprima e collaudo](resource-scheduling.md#collaudo-end-to-end-della-scelta). |
+| 6. Desktop e rilascio | Verificare la stabilità prolungata del gruppo Windows–Ubuntu–Kali e i consensi Wayland. Collaudare su un quarto PC reale appena disponibile e completare la distribuzione firmata prevista dal pacchetto Mobile. |
+
+### Aggiornamento del Core al 4 dicembre 2026
+
+#### Verifica dei client MCP e dell’assegnazione
+
+Il candidato `a551124` ha esposto 46 strumenti da due server MCP
+temporanei su Ubuntu e Kali. Entrambi hanno letto risorse recenti di
+Ubuntu e Kali. La sessione di prova su Kali ha raggiunto anche il Lenovo
+tramite il suo indirizzo Wi-Fi registrato. Nello stesso collaudo la
+rotta Ethernet del Lenovo dal catalogo Ubuntu era irraggiungibile.
+Le prove hanno usato copie dei cataloghi e i worker operativi, senza
+aggiornare le installazioni o riavviare servizi.
+
+L’anteprima ha scelto il nodo che disponeva già dei dati: prima Kali,
+poi Ubuntu, invertendo su quale nodo simulare la copia di 64 MiB a
+1 MiB/s. Da Kali l’anteprima ha incluso tutti e tre i nodi e ha scelto
+il Lenovo quando entrambi i candidati Linux richiedevano la copia.
+I tempi di copia erano campioni sintetici.
+
+Da Ubuntu lo stesso candidato ha inviato un piano di due processi
+Python brevi, uno su Ubuntu e uno su Kali. Entrambi hanno restituito
+il proprio output e il codice 0. Un altro client su Kali ha recuperato
+il piano originale con gli stessi UUID dei due lavori, output, codici
+di uscita e SHA-256 del manifest `1d3a422880c87ecac77ca3c891f592da57fb262cddfda8e6ad6d3b3ee1fa92e0`.
+È un collaudo di esecuzione e ripresa fra due origini. Il confronto
+prestazionale resta quello del benchmark a tre nodi.
+
+Una suite di 91 test per nodo ha esercitato lo stesso artefatto
+su Ubuntu e Kali, con worker e database temporanei. Copre i frame Core,
+le policy Ask e Full, il recupero dei piani e il trasferimento a blocchi.
+[Collaudo nativo Windows](core-json-ingress.md#binary-file-transfers).
+
+#### Precontrollo degli aggiornamenti sui tre PC
+
+Il candidato `747ba28` è stato preparato sui tre profili operativi.
+La prova su copia privata del database di Ubuntu non ha richiesto aggiunte
+allo schema. Su Kali ha aggiunto le due tabelle e l’indice delle sessioni
+terminale. Dal Wi-Fi di Kali è stato possibile preparare anche il Lenovo
+tramite OpenSSH in sessione Windows 0, con SHA-256 verificato e senza
+aggiunte allo schema. Il precontrollo consente l’attivazione sull’unità
+utente di Ubuntu e sul task interattivo esistente del Lenovo. Su Kali, il
+servizio di sistema usa ancora il riferimento al rilascio precedente e
+serve l’autorizzazione locale al cambio del selettore e all’avvio. I tre
+worker operativi hanno continuato a servire le generazioni originali.
+[Procedura di attivazione](local-core-setup.md#collaudo-del-passaggio-fra-worker).
+[Matrice funzionale Windows e Linux](https://github.com/Daniele-Cangi/Vincula/actions/runs/47391611247).
+
+Anche il candidato `03b5224`, che riusa il catalogo locale del ricevente
+associato per il binding della copia autonoma, è pronto sui tre PC. La
+prova dello schema ha confermato le aggiunte su Kali e l’assenza di
+aggiunte su Ubuntu e Lenovo. Il Lenovo ha completato la preparazione in
+sessione 0 attraverso il collegamento Wi-Fi da Kali.
+
+#### Attivazione su Ubuntu e verifica dei profili MCP
+
+Su Ubuntu, la revisione `03b5224` ha superato il controllo dei permessi
+degli helper ed è stata attivata dall’unità utente. Il nuovo worker
+ha mantenuto lo stato del database e ha riaperto l’ammissione. Una nuova
+sessione MCP ha avviato un programma nativo, osservato il suo output
+una sola volta e letto il codice di uscita di prova `7`.
+Una sessione su Kali ha recuperato lo stesso UUID e lo stesso esito
+dal worker aggiornato, senza duplicare l’esecuzione.
+
+I profili MCP salvati sui tre PC puntano al candidato e le nuove
+sessioni espongono 46 strumenti. La modifica ha riguardato il solo
+argomento che seleziona l’entrypoint di Vincula, con ricevuta e copia
+di ripristino. Le sessioni già aperte possono ricaricare il proprio
+server a parte. Da Kali sono raggiungibili tutti e tre i nodi.
+Da Ubuntu e dal Lenovo, il collegamento diretto fra i due PC resta
+irraggiungibile. Sul Lenovo Windows conserva `192.168.77.2/24` per
+`Ethernet 4`, che al momento non compare fra gli adattatori rilevati.
+L’accesso al Lenovo via SSH da Kali ha consentito il cambio del profilo
+e il collaudo senza avviare finestre sul desktop.
+
+Il rilascio candidato è stato preparato sui tre PC. Il collaudo ha letto lo
+stato MCP nelle nove combinazioni origine–destinazione. La prova
+[di attivazione](local-core-setup.md#collaudo-del-passaggio-fra-worker)
+ha verificato passaggio al candidato e ripristino su unità systemd isolate
+in Ubuntu e su task isolati nel Lenovo. In entrambi i casi il database
+mantiene la propria identità e il nuovo worker riapre l’ammissione.
+
+Il precontrollo del Lenovo ha rilevato cinque helper di proprietà del
+gruppo Administrators. Il token corrente può leggerli, ma Windows gli
+nega la ricreazione dei descrittori esistenti (errore 1307) e l’avvio
+su richiesta del task di produzione.
+Il task Windows verificato richiede ancora una sessione interattiva.
+
+Su Kali, il rilascio `437f828` ha superato sei casi nativi in unità utente
+isolate. La suite ha verificato il passaggio a un rilascio versionato,
+il ripristino sia del riferimento iniziale sia di un rilascio già
+selezionato, e la validazione della sintassi dell’override systemd.
+Il precontrollo del servizio di sistema ha preparato il candidato e
+l’anteprima del suo `ExecStart`, senza intervenire sul worker attivo.
+Sul servizio reale restano da collegare il selettore e autorizzare l’avvio
+su richiesta. [Procedura e collaudo riproducibile](local-core-setup.md#collaudo-del-passaggio-fra-worker).
+
+Il commit `69f80bd` ha superato 15 casi nativi in unità isolate su
+Ubuntu e altrettanti su Kali. Le prove con arresto del processo hanno
+coperto la sostituzione a metà degli helper, il cambio del riferimento
+al rilascio, l’interruzione del rollback e il rollback di un candidato
+il cui avvio è fallito. Il recupero conserva identità del database,
+permessi degli helper e rilascio precedente prima di riaprire
+l’ammissione. [Comando di recupero](local-core-setup.md#riprendere-unattivazione-interrotta).
+
+Il rilascio `ced9943` ha provato la migrazione del PTY su copie dei
+database live di Ubuntu e Kali, preservando 55 tabelle già presenti.
+La suite nativa su Kali ha superato 18 casi, compresi attivazione,
+rollback e recupero dopo il commit con lo schema additivo. Ubuntu ha
+applicato la migrazione al proprio worker, mantenendo lo UUID di stato
+e la policy Full. Il client MCP aggiornato ha aperto il terminale su
+Ubuntu. Kali ha ripreso lo stesso lavoro tramite l’ingresso SSH
+a frame, ha impostato 43 righe e 107 colonne, ha inviato input e
+ha letto il codice di uscita 31. Un nuovo client Ubuntu ha riletto
+lo stesso risultato. Il server configurato per le nuove sessioni
+Codex su Ubuntu ha risposto a `get_terminal_support` e
+`read_terminal` in una sessione Codex indipendente. Su Kali
+l’applicazione al servizio di sistema
+richiede ancora la configurazione e i permessi indicati dal precontrollo.
+
+ConPTY usa il supervisore Windows esistente per il ciclo di vita del lavoro.
+Il [collaudo Windows](https://github.com/Daniele-Cangi/Vincula/actions/runs/47354130158)
+ha verificato su Python 3.10 e 3.14 la vera console, l’assenza di
+una finestra visibile, lo stderr nello stesso flusso del terminale,
+la ripresa via MCP, il ridimensionamento, l’input e il codice di uscita 23.
+In Full, lo stop ha terminato anche il processo figlio. I test sono stati
+eseguiti su runner Windows temporanei. Il candidato ha poi superato
+il collaudo fisico da due origini sul Lenovo e l’attivazione del worker
+operativo.
+
+Per le rotte Professional già associate, Core recupera l’indirizzo
+dopo la verifica SSH dello stesso nodo e dello stesso database. Una
+sessione MCP già aperta ha recuperato il lavoro originale dopo lo
+spostamento di un ricevente isolato. Il ricevente installato ora usa il
+launcher Discovery dell’utente dopo l’associazione. Restano la verifica
+su reti fisiche e la qualifica dell’avvio senza login.
+[Collaudo del cambio di indirizzo](professional-discovery.md#ripristino-della-connessione-dopo-un-cambio-di-indirizzo)
+
+### Qualifica fisica del candidato `a151a70`
+
+Il commit `71f0605` tiene il campionamento delle risorse fuori dal ciclo
+del worker. La prova blocca deliberatamente il campionamento e verifica
+che un lavoro termini e che il segnale di disponibilità avanzi. Sul
+predecessore il lavoro della prova non terminava prima del rilascio del
+campionamento. Le richieste di risorse continuano a usare misure valide.
+La [CI mirata ConPTY](https://github.com/Daniele-Cangi/Vincula/actions/runs/47361487615)
+ha superato i test con Python 3.10 e 3.14.
+
+Lo stesso rilascio `71f0605` ha superato i test fisici in profili isolati.
+Su Ubuntu e Kali il runtime è stato estratto dal pacchetto Debian. Sul
+Lenovo è stato estratto dal pacchetto Core. Ogni prova ha verificato
+tutti gli 88 file del manifest, i 45 strumenti MCP, il terminale
+della piattaforma e la continuità del worker a campionamento sospeso.
+
+Con `a151a70` tutti e tre i precontrolli hanno riletto i database
+operativi e provato la migrazione su copie private. Ogni copia ha
+superato il controllo SQLite e conservato l’identità, i dati e la
+policy del worker.
+
+| Nodo | Terminale nella prova isolata | Tabelle esistenti conservate | Precontrollo del gestore |
+| --- | --- | ---: | --- |
+| Ubuntu, Python 3.14.4 | PTY | 57 | Avvio autorizzato per l’unità utente. Schema terminale già presente. |
+| Lenovo, Python 3.14.7 | ConPTY | 55 | Avvio autorizzato per il task. Protezione identica nei sei helper da sostituire. |
+| Kali, Python 3.14.10 | PTY | 55 | Unità di sistema. Restano il selettore del rilascio e l’autorizzazione per avviarla. |
+
+Su Windows la creazione del file perdeva il flag NTFS di auto-ereditarietà
+anche a parità di proprietario, gruppo, voci DACL ed etichetta. Lo staging
+ora riapplica la DACL tramite l’handle originale e richiede ancora la
+corrispondenza esatta del descrittore. La prova nativa e il controllo sui
+sei file del worker Lenovo sono passati. [Ereditarietà degli ACL di Windows](https://learn.microsoft.com/en-us/windows/win32/secauthz/automatic-propagation-of-inheritable-aces)
+
+Su Windows e Kali la migrazione aggiunge due tabelle e un indice per le
+sessioni terminale. Le prove hanno usato copie e runtime isolati. Al
+termine le tre installazioni operative rispondevano con la generazione
+osservata all’inizio.
+
+Il 4 dicembre 2026 Ubuntu e Kali hanno inoltre usato due server MCP
+stdio con il candidato `a151a70` per raggiungere lo stesso worker ConPTY
+isolato sul Lenovo. Le connessioni hanno usato gli host e le identità SSH
+già verificate, via Ethernet da Ubuntu e via Wi-Fi da Kali. Il comando
+Core dell’SSH esistente è stato indirizzato all’ingresso a frame della
+fixture con uno UUID di stato dedicato. Il collaudo ha usato il profilo Full.
+
+1. Ubuntu ha aperto il terminale a 22 righe e 88 colonne, ha letto 130 byte
+   e ha chiuso il client MCP.
+2. Kali ha ritrovato lo stesso UUID e la stessa richiesta. Ha portato
+   la console a 41 righe e 103 colonne, ha inviato input e ha ritentato
+   lo stesso evento. Il worker ha applicato l’input una sola volta e ha
+   restituito stdout, stderr e il codice di uscita 23.
+3. Un nuovo client Ubuntu ha riletto gli stessi byte dalla posizione 130
+   alla posizione 469 e ha confermato il medesimo esito. Lo SHA-256 del
+   tratto riletto era `56a8e9fdd6182b8a180a9cc6546fda9b59a9afb62b140b4c602b57de94fd08d5`.
+
+Il processo ha verificato che la console fosse invisibile. Il worker di
+prova è terminato con codice 0. I tre worker operativi hanno continuato
+a rispondere con le generazioni iniziali.
+
+- SHA-256 del manifest Core `a151a70` `431496dcfd57bf487c9b507a9df084f4d189d4da820b0c293c978614450cbdc0`
+- SHA-256 del pacchetto Debian `0.1.0~qaa151a70` `554674681d3370afbea578e7fae2a8e6318166744b29d39ee7c91b859ecc50b1`
+
+#### Terminali tra le tre origini fisiche
+
+I client MCP del candidato sono stati eseguiti sui rispettivi PC. Sul
+Lenovo il client è stato avviato tramite SSH senza finestra visibile.
+Le rotte hanno usato le credenziali e le impronte host già configurate.
+Ubuntu ha servito le prove con il worker operativo. Per i destinatari
+Lenovo e Kali il comando Core è stato indirizzato all’ingresso della
+fixture con database e UUID di stato dedicati.
+
+| Origine | Destinazione | Esito |
+| --- | --- | --- |
+| Ubuntu | Lenovo | Apertura ConPTY, lettura iniziale e rilettura dell’esito dopo il rientro. |
+| Kali | Lenovo | Ripresa dello stesso lavoro avviato da Ubuntu, input, ridimensionamento e uscita 23. |
+| Lenovo | Ubuntu | PTY sul worker operativo via Ethernet, ripresa e uscita 37. |
+| Lenovo | Kali | PTY sul candidato via Wi-Fi, ripresa e uscita 37. |
+| Ubuntu | Kali | PTY sul candidato via Wi-Fi, ripresa e uscita 37. |
+| Kali | Ubuntu | PTY sul worker operativo via Wi-Fi, ripresa e uscita 37. |
+
+Per ciascun PTY il primo client ha letto la console a 23 righe e 91
+colonne e si è disconnesso. Un nuovo client ha ritrovato lo stesso UUID
+e la stessa richiesta, portato la console a 37 per 105, ritentato lo
+stesso evento di input e verificato che venisse applicato una sola volta.
+Sono stati verificati stdout, stderr e il codice di uscita. Durante
+queste prove i tre worker operativi hanno mantenuto le proprie generazioni.
+
+#### Attivazione operativa sul Lenovo
+
+Il passaggio al candidato `a151a70` ha ritirato ordinatamente il
+worker precedente, conservato il database con le 55 tabelle esistenti,
+aggiunto due tabelle e un indice e riaperto l’ammissione. Il precontrollo
+ha riprodotto i descrittori dei sei helper e lo snapshot mostrava soltanto
+lavori conclusi. La configurazione conserva il task interattivo esistente.
+
+Da Ubuntu, una sessione MCP ha usato il normale collegamento SSH per
+avviare un terminale ConPTY sulla nuova generazione. Il programma ha
+verificato che la finestra fosse invisibile, scritto il proprio esito e
+restituito il codice 41. Il file di configurazione di Codex su Windows
+ora seleziona il nuovo rilascio, con copia della configurazione precedente.
+Un nuovo client ha esposto 45 strumenti e ha raggiunto tutti e tre i nodi.
+Ubuntu e Lenovo hanno risposto con il protocollo terminale 3. Il worker
+operativo di Kali usa ancora il protocollo precedente.
+
+Su Kali il candidato è pronto e la prova di migrazione ha conservato le
+55 tabelle esistenti. Il precontrollo del worker di sistema ha confermato
+che i permessi dei sei helper sono riproducibili. L’attivazione attende il
+selettore systemd e l’autorizzazione locale ad avviare la singola unità.
+- [Procedura di prova e attivazione](local-core-setup.md#collaudo-del-passaggio-fra-worker)
+
+## Stato al 29 novembre 2026
 
 Le sezioni cronologiche successive conservano gli esiti delle singole revisioni;
 questa tabella distingue ciò che è disponibile dai requisiti ancora aperti.
@@ -106,6 +382,27 @@ Vincula Desktop aggiunge facoltativamente sessione grafica, condivisione di inpu
 Le fasi 2 e 3 condividono schema e interfacce. Il recupero del runtime e la CI possono procedere in parallelo alla progettazione del desktop. Le misure della fase 7 guidano i valori iniziali dello scheduler e le priorità dei trasferimenti.
 
 ## Aggiungere un nodo
+
+### Collaudo Professional
+
+1. Preparare un quarto nodo virtuale con identità e stato nuovi. Aprire una
+   sessione MCP su un catalogo di prova con tre nodi e mantenerla aperta.
+2. Far rilevare il quarto nodo via Discovery e verificare che una macchina
+   soltanto rilevata non possa ricevere lavori.
+3. Associare con accesso Full una volta e osservare il provisioning fino alla
+   disponibilità del worker. Ripetere dopo un’interruzione intermedia e
+   verificare che l’UUID del nodo e l’associazione vengano riutilizzati.
+4. Dalla stessa sessione MCP e da un’altra origine autorizzata, trovare il
+   nodo ed eseguire un programma nativo senza registrarlo. Verificare log,
+   codice di uscita e continuità dopo un cambio di indirizzo verificato.
+5. Ripetere il flusso su un computer appena installato. Verificare dopo
+   l’avvio del sistema che il worker sia disponibile prima del login grafico.
+
+Il collaudo virtuale usa registri, identità e stato indipendenti dalle
+installazioni in uso. Per il collaudo integrato va fissata la revisione del
+contratto Discovery effettivamente usata.
+
+### Configurazione generica
 
 Il flusso operativo parte da «Aggiungi nodo» nelle app oppure dal comando locale di configurazione per installazioni headless. L’operatore inserisce o importa UUID, nome, famiglia del sistema e coordinate di rete. Il runtime locale verifica i campi e mostra l’identità SSH da confermare mediante un dato ottenuto sul nuovo computer. Le chiavi private rimangono sulla loro origine.
 

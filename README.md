@@ -50,17 +50,17 @@ agent asks MCP to operate rather than managing SSH keys itself.
 use any compatible installed CLI or programmatic interface within the worker account's permissions. New command variants do not require a
 Vincula source change, program preregistration or an adapter.
 
-Adapters remain useful for reusable, versioned capabilities. They are optional. Native jobs are currently noninteractive; PTY/ConPTY and
-general interactive application control remain separate work. Installed software, OS permissions and client approval policies still
-determine what an agent can actually use.
+Adapters remain useful for reusable, versioned capabilities. They are optional. An updated worker can also open a native terminal using
+Linux PTY or Windows ConPTY. Applications run with the worker account's OS permissions and the destination's access policy.
 
 | Capability | Interface and guide |
 | --- | --- |
 | Discover nodes, OS, CPU, memory, availability and installed commands | `list_nodes`, `get_node_status`, `discover_tools` — [MCP](docs/agent-mcp.md), [sessions](docs/sessioni-mcp.md) |
 | Execute new native commands; retain output, status and exit codes; stop work | `execute_process`, `read_process`, `stop_job` — [Native execution](docs/native-process-mcp.md), [jobs](docs/lavori-mcp.md) |
+| Run an interactive program, send keyboard input, resize, and resume reading after disconnect | `get_terminal_support`, `open_terminal`, `read_terminal`, `send_terminal_input`, `resize_terminal` — [Native terminals](docs/native-process-mcp.md#native-terminals) |
 | Browse, read and transfer files through configured roots | `list_file_roots`, `request_file`, `transfer_file` — [Files](docs/file-mcp.md) |
 | Run independent parts and recover existing jobs or plans | `submit_batch`, `get_batch` — [Batches](docs/calcolo-distribuito.md), [recovery](docs/recupero-runtime.md) |
-| Place prepared native commands using fresh resources and local admission | `get_node_resources`, `submit_execution_plan`, `get_execution_plan`, `stop_execution_plan` — [Resource plans](docs/resource-scheduling.md) |
+| Compare data and compute costs, then run prepared native commands | `preview_execution_plan`, `get_node_resources`, `submit_execution_plan`, `get_execution_plan`, `stop_execution_plan` — [Resource plans](docs/resource-scheduling.md) |
 | Transfer large files with bounded blocks, checkpoints and explicit resume | `start_large_transfer`, `advance_large_transfer`, `stop_large_transfer`, `resume_large_transfer` — [Protocol](docs/large-file-protocol.md) |
 | Own an autonomous copy on a Linux worker after the client disconnects | `prepare_large_copy`, `start_large_copy_run`, `get_large_copy_run`, `stop_large_copy_run` — [Copy runtime](docs/core-copy-runtime.md) |
 | Discover and invoke optional versioned software adapters | `discover_capabilities`, `submit_capability` — [Capabilities](docs/capacita-mcp.md) |
@@ -227,21 +227,23 @@ packaging](docs/catalogo-gui.md). Remote-display support and the managed input g
 
 ## Roadmap
 
-The target experience is **install → associate → authorize → use**, for professionals, individuals and small teams. The [multi-node
-plan](docs/piano-infrastruttura-multinodo.md) orders the remaining work:
+The target Vincula Professional experience is **install → discover → associate → use**. The owner confirms the controller identity and
+grants Full access together when associating the computer. Full allows native execution with the worker account's OS permissions.
+Core then provisions and verifies the connection and worker and makes the ready node available to already configured MCP agents.
+The [multi-node plan](docs/piano-infrastruttura-multinodo.md) orders the remaining work:
 
 1. Complete fresh-node setup with minimal operator intervention.
 2. Evolve the Discovery bridge into verified pairing and Core provisioning, keeping its
    public contract adaptable and Discovery/Mobile repositories independent.
 3. Make newly associated, ready nodes available without reconfiguring every MCP client.
 4. Remove repetitive credential, runtime and capability setup for authorized agents.
-5. Add PTY/ConPTY to native execution.
+5. Qualify interactive PTY/ConPTY on the installed workers.
 6. Qualify operation independently of graphical login.
 7. Consolidate updates, transfers, recovery and data-aware heterogeneous computing.
 
-The decisive **future** test is to add an unprepared fourth computer, authorize it once, then execute a real task from a new agent project
-and another authorized origin, including a later endpoint change. A coordination skill may guide agents; no mandatory orchestrator, program
-catalog or additional OS sandbox is part of this product requirement.
+The acceptance test starts with a fresh fourth node and an already configured MCP session. After the owner associates the node once, the
+agent should see it and run a native task. The test should also cover a second authorized origin and a later endpoint change. An isolated
+virtual node can exercise the software flow before qualification on a new computer. An optional coordination skill can guide agents.
 
 ## Development and documentation
 

@@ -306,8 +306,8 @@ from mcp import Client,StdioServerParameters
 async def test():
  p=StdioServerParameters(command=sys.argv[1],args=['-I','-B',sys.argv[2]],env={'HOME':sys.argv[3],'PATH':'/usr/bin:/bin','VINCULA_NODE_REGISTRY':sys.argv[4]})
  async with Client(p) as c:
-  tools=(await c.list_tools()).tools
-  assert len(tools)==40,len(tools)
+  tools={tool.name for tool in (await c.list_tools()).tools}
+  assert {'list_nodes','get_discovery_info','preview_execution_plan'} <= tools,tools
   r=await c.call_tool('list_nodes',{})
   assert not r.is_error,r
   assert sys.argv[5] in str(r.structured_content),r

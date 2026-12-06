@@ -50,13 +50,20 @@ def main():
     support = Path(config['desktop_root'])
     installed = json.loads((support / 'support.json').read_bytes())
     need(installed['bundle_sha256'] == manifest['support_sha256'], 'desktop-support-version-changed')
+    windows = _is_windows()
     for name, pin in manifest['support_manifest']['files'].items():
-        need(sha(support / name) == pin and sha(root / 'agent' / name) == pin, 'desktop-support-integrity-failed')
+        # The foreground Windows controller can be released independently of the
+        # installed supervisor. Both copies still require their own pinned hash.
+        gui_pin = manifest['files'].get('agent/desktop_app.py', pin) if windows and name == 'desktop_app.py' else pin
+        need(sha(support / name) == pin and sha(root / 'agent' / name) == gui_pin,
+             'desktop-support-integrity-failed')
     need(json.loads((support / 'catalog.json').read_bytes())['registry'] == config['registry'],
          'desktop-catalog-selection-changed')
     env = dict(os.environ, VINCULA_RUNTIME=str(root), VINCULA_PYTHON=config['python'],
                VINCULA_NODE_REGISTRY=config['registry'], PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
-    if _is_windows():
+    if config.get('discovery_python'):
+        env.setdefault('VINCULA_DISCOVERY_PYTHON', config['discovery_python'])
+    if windows:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Vincula\Linux Dock') as key:
             value, kind = winreg.QueryValueEx(key, 'AutoConnectInput')

@@ -5,9 +5,10 @@
 No process, filesystem, network, job or remote quota operations occur here.
 Binding observations/cleanup/reconciliation are trusted LOCAL wrapper inputs,
 never assertions accepted from wire clients. Same-account full agents are not
-isolated by these cooperative fences. No lease, PID adoption or automatic
-worker-crash relaunch exists. A released local slot does not reconcile a run.
+isolated by these cooperative fences. Recovery can requeue an unlaunched
+reservation. A released local slot does not reconcile a launched run.
 """
+from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 import math
@@ -25,6 +26,11 @@ SIDES = ("source", "destination")
 MAX_JSON = 128 * 1024
 CLAIM_FIELDS = {"kind", "run_id", "controller_id", "controller_epoch", "authority_state_id",
                 "generation", "cleanup_nonce", "context_sha256"}
+RESERVATION_HISTORY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS copy_io_abandoned_reservations(
+ run_id TEXT NOT NULL,generation TEXT NOT NULL,document TEXT NOT NULL,document_sha256 TEXT NOT NULL,
+ PRIMARY KEY(run_id,generation));
+"""
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS copy_io_policy(id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS copy_io_workers(generation TEXT PRIMARY KEY,state_id TEXT NOT NULL,capability TEXT NOT NULL,seen REAL NOT NULL);
@@ -43,7 +49,29 @@ CREATE TABLE IF NOT EXISTS copy_io_bindings(run_id TEXT NOT NULL,side TEXT NOT N
 CREATE TABLE IF NOT EXISTS copy_io_content(run_id TEXT PRIMARY KEY,header TEXT NOT NULL,header_sha256 TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS copy_io_cleanup(run_id TEXT PRIMARY KEY,document TEXT NOT NULL,document_sha256 TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS copy_io_reconciliations(run_id TEXT PRIMARY KEY,document TEXT NOT NULL,document_sha256 TEXT NOT NULL);
-"""
+""" + RESERVATION_HISTORY_SCHEMA
+
+
+@dataclass
+class CopyCheckpoint:
+    sequence: int = 0
+    calls_sha256: str = ""
+    checked: dict = field(default_factory=dict)
+    written: dict = field(default_factory=dict)
+    commit_job_id: str | None = None
+    cleaned: dict = field(default_factory=dict)
+    pending_commit: dict | None = None
+    pending_block: dict | None = None
+
+    def seal(self):
+        data = {"sequence": self.sequence, "calls_sha256": self.calls_sha256}
+        if self.commit_job_id is not None:
+            data["commit_job_id"] = self.commit_job_id
+        if self.pending_commit is not None:
+            data["pending_commit"] = True
+        if self.pending_block is not None:
+            data["pending_block"] = True
+        return data
 
 
 def canonical(value):
@@ -248,7 +276,7 @@ def _scope(db, row):
     return controller
 
 
-def _data(db, row, now, generation=None, *, endpoint_permission=True):
+def _data(db, row, now, generation=None, *, endpoint_permission=True, claiming=False):
     if type(endpoint_permission) is not bool:
         raise ValueError("Use an explicit trusted local endpoint-permission mode.")
     controller = _scope(db, row)
@@ -260,11 +288,16 @@ def _data(db, row, now, generation=None, *, endpoint_permission=True):
         raise ValueError("Copy I/O data policy, consent, epoch or lifetime is unavailable.")
     worker = worker_info(db, now)
     if (not worker["fresh"] or worker["capability"]["helpers_sha256"] != context["helpers_sha256"]
-            or generation is not None and worker["generation"] != generation
-            or controller["worker_generation"] not in {None, worker["generation"]}):
+            or generation is not None and worker["generation"] != generation):
+        raise ValueError("The original feature-aware worker is unavailable.")
+    owner = controller["worker_generation"]
+    enrollment_generation = worker["generation"]
+    if claiming and owner not in {None, enrollment_generation} and _recovered_reservation(db, row, owner):
+        enrollment_generation = owner
+    if owner not in {None, enrollment_generation}:
         raise ValueError("The original feature-aware worker is unavailable.")
     if definition["purpose"] == "copy":
-        if controller["worker_generation"] != worker["generation"]:
+        if owner != enrollment_generation:
             raise ValueError("Copy cannot replace the sticky enrollment generation.")
         if controller["runtime_run_id"] not in {None, row["run_id"]}:
             raise ValueError("Another runtime owns the metadata controller.")
@@ -344,11 +377,55 @@ def launch_ticket(claim):
     return {"claim": claim, "intent_sha256": digest({"version": 1, "kind": "copy-io-launch", "claim": claim})}
 
 
+def _retired_reservation(row, generation, raw, pin):
+    document = json.loads(raw)
+    fields = {"version", "ticket", "acquired", "recovered_by_generation", "recovered_at"}
+    version = document.get("version") if isinstance(document, dict) else None
+    if type(version) is not int or version not in {1, 2}:
+        raise ValueError("Unsupported retired reservation version.")
+    _fields(document, fields | ({"checkpoint", "cleanup"} if version == 2 else set()))
+    ticket, definition = document["ticket"], row["definition"]
+    _fields(ticket, {"claim", "intent_sha256"})
+    claim = ticket["claim"]
+    if (digest(document) != pin or canonical(launch_ticket(claim)) != canonical(ticket)
+            or claim["run_id"] != row["run_id"] or claim["controller_id"] != row["controller_id"]
+            or claim["generation"] != generation or claim["controller_epoch"] != definition["controller_epoch"]
+            or claim["authority_state_id"] != definition["authority_state_id"]
+            or claim["context_sha256"] != digest(definition["runtime_context"])):
+        raise ValueError("The retired reservation no longer matches the original run.")
+    if version == 2:
+        snapshot = document["checkpoint"]
+        keys = {"sequence", "calls_sha256"}
+        if isinstance(snapshot, dict):
+            keys.update(set(snapshot) & {"commit_job_id", "pending_commit", "pending_block"})
+        _fields(snapshot, keys)
+        _integer(snapshot["sequence"])
+        _sha(snapshot["calls_sha256"])
+        if "commit_job_id" in snapshot:
+            _uuid(snapshot["commit_job_id"])
+        if "pending_commit" in snapshot and (snapshot["pending_commit"] is not True or "commit_job_id" not in snapshot):
+            raise ValueError("An uncertain commit checkpoint requires its derived identity.")
+        if "pending_block" in snapshot and (snapshot["pending_block"] is not True or "commit_job_id" in snapshot):
+            raise ValueError("An uncertain block checkpoint must precede the commit.")
+        expected = dict(claim, kind="copy-io-cleanup", protocol_version=1,
+                        intent_sha256=ticket["intent_sha256"], proof="guardian-tree-quiescent")
+        if canonical(document["cleanup"]) != canonical(expected):
+            raise ValueError("The checkpoint lacks the original guardian proof.")
+    return document
+
+
+def _recovered_reservation(db, row, generation):
+    saved = db.execute("SELECT document,document_sha256 FROM copy_io_abandoned_reservations "
+                       "WHERE run_id=? AND generation=?", (row["run_id"], generation)).fetchone()
+    return _retired_reservation(row, generation, *saved) if saved is not None else None
+
+
 def claim_io(db, run_id, generation, expected_context_sha256, now=None):
     row, now = _row(db, run_id), _clock(now)
     if row["phase"] != "queued" or row["finished"] is not None or row["reconciled"]:
         raise ValueError("Only a queued original run can claim I/O.")
-    controller, worker = _data(db, row, now, _uuid(generation))
+    controller, worker = _data(db, row, now, _uuid(generation), claiming=True,
+                               endpoint_permission=not _commit_recovery(db, row))
     context_sha = digest(row["definition"]["runtime_context"])
     if _sha(expected_context_sha256) != context_sha:
         raise ValueError("The private runtime context differs.")
@@ -362,8 +439,8 @@ def claim_io(db, run_id, generation, expected_context_sha256, now=None):
     db.execute("INSERT INTO copy_io_claims VALUES(?,?,?,NULL)", (run_id, canonical(claim), now))
     db.execute("INSERT INTO copy_io_launches VALUES(?,?,0)", (run_id, ticket["intent_sha256"]))
     db.execute("UPDATE copy_io_runs SET phase='claimed' WHERE run_id=?", (run_id,))
-    if controller["worker_generation"] is None:
-        db.execute("UPDATE large_copy_controllers SET worker_generation=? WHERE id=? AND worker_generation IS NULL", (generation, row["controller_id"]))
+    if controller["worker_generation"] != generation:
+        db.execute("UPDATE large_copy_controllers SET worker_generation=? WHERE id=?", (generation, row["controller_id"]))
     return claim
 
 
@@ -387,6 +464,67 @@ def _ticket(db, ticket, *, held=True):
     return row, bool(launch[1])
 
 
+def recover_reservation(db, ticket, generation, now=None, *, cleanup=None):
+    """Local only. The caller holds the successor's worker lock and the exact controller lock."""
+    row, launched = _ticket(db, ticket, held=False)
+    if launched != (cleanup is not None) or row["finished"] is not None:
+        return False
+    now, generation = _clock(now), _uuid(generation)
+    claim, key = ticket["claim"], row["run_id"]
+    stopping = row["phase"] == "stopping"
+    if launched and (row["phase"] != "running" or row["definition"]["purpose"] != "copy"):
+        return False
+    worker = worker_info(db, now)
+    controller = _scope(db, row)
+    acquired = db.execute("SELECT acquired FROM copy_io_claims WHERE run_id=? AND released IS NULL", (key,)).fetchone()
+    phase = "running" if launched else "claimed"
+    if (generation == claim["generation"] or not worker["fresh"] or worker["generation"] != generation
+            or acquired is None or controller["worker_generation"] != claim["generation"]
+            or row["phase"] not in {phase, "stopping"} or row["reconciled"]):
+        raise ValueError("Recovery requires the previous reservation and the current worker.")
+    if any(db.execute(f"SELECT 1 FROM {table} WHERE run_id=? LIMIT 1", (key,)).fetchone()
+           for table in ("copy_io_cleanup", "copy_io_reconciliations")):
+        raise ValueError("A settled reservation cannot be requeued.")
+    checkpoint = None
+    if launched:
+        expected = dict(claim, kind="copy-io-cleanup", protocol_version=1,
+                        intent_sha256=ticket["intent_sha256"], proof="guardian-tree-quiescent")
+        if canonical(cleanup) != canonical(expected):
+            raise ValueError("Checkpoint recovery requires the original guardian cleanup.")
+        checkpoint = _copy_checkpoint(db, row).seal()
+    elif db.execute("SELECT 1 FROM copy_io_calls WHERE run_id=? LIMIT 1", (key,)).fetchone():
+        if stopping:
+            return False  # Earlier endpoint effects still require their own reconciliation.
+        resumed_copy(db, row)
+    elif any(db.execute(f"SELECT 1 FROM {table} WHERE run_id=? LIMIT 1", (key,)).fetchone()
+             for table in ("copy_io_results", "copy_io_bindings", "copy_io_content")):
+        raise ValueError("Unexplained run evidence prevents recovery.")
+    expected_run = key if row["definition"]["purpose"] == "copy" else None
+    if stopping != (row["stop_reason"] is not None) or (
+            not stopping and (controller["phase"] != "enrolling" or controller["runtime_run_id"] != expected_run)):
+        raise ValueError("The original controller or stop state changed.")
+    evidence = {"version": 1, "ticket": ticket, "acquired": acquired[0],
+                "recovered_by_generation": generation, "recovered_at": now}
+    if launched:
+        evidence.update(version=2, checkpoint=checkpoint, cleanup=cleanup)
+    db.execute("INSERT INTO copy_io_abandoned_reservations VALUES(?,?,?,?)",
+               (key, claim["generation"], canonical(evidence), digest(evidence)))
+    if stopping:
+        # The successor's lock proves the old executor can no longer launch.
+        receipt = dict(claim, kind="copy-io-cleanup", protocol_version=1,
+                       intent_sha256=ticket["intent_sha256"], proof="executor-drained-never-launched")
+        finish_local(db, receipt, "cancelled", now)
+        reconcile_run(db, key, {"version": 1, "kind": "copy-io-reconciliation", **ticket,
+            "calls_sha256": calls_sha256(db, key), "endpoints": None, "relay": None}, now)
+        return True
+    db.execute("DELETE FROM copy_io_launches WHERE run_id=?", (key,))
+    db.execute("DELETE FROM copy_io_claims WHERE run_id=?", (key,))
+    # Keep generation custody attached to the archived reservation until the
+    # next claim. Another worker can then recover even if this one exits first.
+    db.execute("UPDATE copy_io_runs SET phase='queued' WHERE run_id=?", (key,))
+    return True
+
+
 def guard_run(db, ticket, now=None, *, control=False):
     row, _ = _ticket(db, ticket)
     if type(control) is not bool:
@@ -396,6 +534,14 @@ def guard_run(db, ticket, now=None, *, control=False):
     else:
         _data(db, row, _clock(now), ticket["claim"]["generation"])
     return details(db, row["run_id"])
+
+
+def guard_launch(db, ticket, now=None):
+    row, _ = _ticket(db, ticket)
+    # After commit, the successor only observes the existing job and performs
+    # receipt-backed cleanup. Data calls still use the full endpoint guard.
+    _data(db, row, _clock(now), ticket["claim"]["generation"], endpoint_permission=not _commit_recovery(db, row))
+    return row
 
 
 def guard_poll(db, ticket, now=None):
@@ -412,7 +558,7 @@ def guard_poll(db, ticket, now=None):
 
 
 def authorize_launch(db, ticket, now=None):
-    guard_run(db, ticket, now)
+    guard_launch(db, ticket, now)
     changed = db.execute("UPDATE copy_io_launches SET launch_possible=1 WHERE run_id=? AND launch_possible=0", (ticket["claim"]["run_id"],)).rowcount
     if changed != 1:
         raise ValueError("This original private launch can be authorized only once.")
@@ -581,7 +727,12 @@ def _descriptor(db, row, sequence, value):
             extras = {"bind": {"header"}, "block-read": {"index"}, "block-write": {"index", "expected"}, "verify-block": {"index", "expected"}}
             if operation not in {"reserve", "queue", "bind", "block-read", "block-write", "verify-block", "stop", "resume", "cleanup"}:
                 raise ValueError("Unsupported endpoint operation.")
+            correlated = operation == "queue" and "commit_run_id" in request
+            if correlated:
+                fields.add("commit_run_id")
             _fields(request, fields | extras.get(operation, set()))
+            if correlated and (side != "destination" or request["commit_run_id"] != row["run_id"]):
+                raise ValueError("Correlate only the exact original destination commit.")
             required = "fence" if operation == "stop" else "cleanup" if operation == "cleanup" else "data"
             if cls != required or required == "data" and definition["purpose"] != "copy":
                 raise ValueError("Wrong call operation class or immutable purpose.")
@@ -651,6 +802,13 @@ def begin_call(db, ticket, sequence, descriptor, now=None):
     return handle
 
 
+def commit_request_job(run_id, request):
+    if (request["action"], request["operation"], request.get("commit_run_id")) != ("large-files", "queue", run_id):
+        return None
+    return plans.commit_job_id(run_id, request["request_id"], request["expected_state_id"], request["epoch"],
+                              request["binding_token"], request["binding_revision"])
+
+
 def _call(db, handle):
     _tx(db);_fields(handle, {"run_id", "sequence", "descriptor_sha256"})
     _uuid(handle["run_id"]);_integer(handle["sequence"], 1);_sha(handle["descriptor_sha256"])
@@ -668,6 +826,69 @@ def guard_call(db, ticket, handle, now=None):
     # An authenticated observation may have fenced/revised the binding while
     # this exact request waited in the WAL. Validate it again, never rewrite it.
     return _descriptor(db, row, handle["sequence"], descriptor)
+
+
+def guard_pending_commit(db, ticket, handle):
+    row = guard_poll(db, ticket)
+    descriptor, phase = _call(db, handle)
+    if (handle["run_id"] != row["run_id"] or phase != "possibly_sent"
+            or commit_request_job(row["run_id"], descriptor["request"]) is None):
+        raise ValueError("Observe only the original unsettled correlated commit.")
+    return descriptor
+
+
+def guard_pending_block(db, ticket, handle):
+    row = guard_run(db, ticket)
+    descriptor, phase = _call(db, handle)
+    request = descriptor["request"]
+    if (handle["run_id"] != row["run_id"] or phase != "possibly_sent"
+            or (request["action"], request["operation"]) != ("large-files", "block-write")):
+        raise ValueError("Verify only the original unsettled block write.")
+    return _descriptor(db, row, handle["sequence"], descriptor)
+
+
+def observed_block_present(descriptor, observation):
+    request = descriptor["request"]
+    _fields(observation, {"block", "valid"})
+    if ((request["action"], request["operation"]) != ("large-files", "block-write")
+            or type(observation["valid"]) is not bool
+            or canonical(observation["block"]) != canonical(descriptor["body"]["block"])):
+        raise ValueError("Block verification must describe the exact unsettled write.")
+    return observation["valid"]
+
+
+def observed_commit_job(run_id, descriptor, observation):
+    request = descriptor["request"]
+    expected = commit_request_job(run_id, request)
+    job = observation.get("job") if isinstance(observation, dict) else None
+    if (expected is None or not isinstance(job, dict) or job.get("kind") != "commit" or job.get("id") != expected
+            or observation.get("id") != request["request_id"] or observation.get("epoch") != request["epoch"]):
+        raise ValueError("The destination does not confirm the derived original commit.")
+    return expected
+
+
+def record_commit_observation(db, ticket, handle, observation):
+    descriptor = guard_pending_commit(db, ticket, handle)
+    observed_commit_job(handle["run_id"], descriptor, observation)
+    learned = db.execute("SELECT header,header_sha256 FROM copy_io_content WHERE run_id=?", (handle["run_id"],)).fetchone()
+    header = files._header(observation.get("header"))
+    if not learned or tuple(learned) != (canonical(header), digest(header)):
+        raise ValueError("The observed commit does not match the originally prepared content.")
+    _record_recovery_observation(db, handle, "commit_observed", observation)
+
+
+def record_block_observation(db, ticket, handle, observation):
+    descriptor = guard_pending_block(db, ticket, handle)
+    observed_block_present(descriptor, observation)
+    _record_recovery_observation(db, handle, "block_observed", observation)
+
+
+def _record_recovery_observation(db, handle, kind, observation):
+    value = _json({"kind": kind, "result": observation})
+    db.execute("INSERT INTO copy_io_results VALUES(?,?,?,?,?,?)",
+               (handle["run_id"], handle["sequence"], 1, canonical(value), digest(value), _clock(None)))
+    db.execute("UPDATE copy_io_calls SET phase='recorded' WHERE run_id=? AND sequence=?",
+               (handle["run_id"], handle["sequence"]))
 
 
 def record_call_result(db, handle, *, result_kind, result, now=None):
@@ -729,6 +950,140 @@ def calls_sha256(db, run_id):
         for item in page:
             hasher.update((canonical(item) + "\n").encode("ascii"));offset = item["handle"]["sequence"]
     return hasher.hexdigest()
+
+
+def _copy_checkpoint(db, row):
+    """Validate a prefix of acknowledged operations and the original commit identity."""
+    checkpoint = CopyCheckpoint()
+    hasher = sha256()
+    allowed = {"status", "reserve", "bind", "blocks", "block-read", "block-write", "verify-block", "queue", "cleanup"}
+    endpoints = row["definition"]["runtime_context"]["endpoints"]
+    sides = {endpoint["node_id"]: side for side, endpoint in endpoints.items()}
+    queued, publication, destination_status = False, None, None
+    while page := calls(db, row["run_id"], checkpoint.sequence):
+        for item in page:
+            descriptor, results = item["descriptor"], item["results"]
+            request = descriptor["request"]
+            action, operation = request["action"], request["operation"]
+            side = sides.get(descriptor["peer_node_id"])
+            correlated = commit_request_job(row["run_id"], request)
+            unsettled = item["phase"] == "possibly_sent" and not results
+            pending_commit = unsettled and correlated is not None
+            pending_block = (unsettled and (action, operation) == ("large-files", "block-write")
+                             and destination_status is not None and destination_status.get("block_checkpoint_probe") is True)
+            result = results[0]["result"] if len(results) == 1 else {}
+            kind = result.get("kind")
+            acknowledged = item["phase"] == "recorded" and (kind == "ack"
+                or kind == "commit_observed" and correlated is not None
+                or kind == "block_observed" and (action, operation) == ("large-files", "block-write"))
+            if (item["handle"]["sequence"] != checkpoint.sequence + 1
+                    or not (acknowledged or pending_commit or pending_block)
+                    or checkpoint.pending_commit is not None or checkpoint.pending_block is not None
+                    or side is None or descriptor["peer_state_id"] != endpoints[side]["state_id"]
+                    or not (action == "copy-binding" and operation == "status"
+                            or action == "large-files" and operation in allowed)):
+                raise ValueError("A copy checkpoint requires acknowledged calls in the original endpoint scope.")
+            actual = result.get("result")
+            if action == "large-files" and operation == "status" and side == "destination":
+                if not isinstance(actual, dict) or actual.get("id") != endpoints[side]["endpoint_id"]:
+                    raise ValueError("The destination observation belongs to another request.")
+                destination_status = actual
+                job = actual.get("job")
+                if queued:
+                    if not isinstance(job, dict) or job.get("kind") != "commit":
+                        raise ValueError("The acknowledged commit needs an original job observation.")
+                    job_id = _uuid(job.get("id"))
+                    if checkpoint.commit_job_id not in {None, job_id}:
+                        raise ValueError("The checkpoint cannot adopt a different commit job.")
+                    checkpoint.commit_job_id = job_id
+                    if (actual.get("receipt") is not None and job.get("state") == "completed"
+                            and job.get("cleanup_confirmed") is True and type(job.get("exit_code")) is int
+                            and job["exit_code"] == 0):
+                        publication = actual["receipt"]
+                elif job is not None or actual.get("publication_committed") is True or actual.get("receipt") is not None:
+                    raise ValueError("A destination with a commit attempt needs its own queue acknowledgment.")
+            elif operation == "queue":
+                if (queued or side != "destination" or destination_status is None or "job" not in destination_status
+                        or destination_status["job"] is not None
+                        or descriptor["queue"] != {"kind": "commit", "previous_job_id": None}
+                        or not pending_commit and (not isinstance(actual, dict)
+                            or actual.get("id") != endpoints[side]["endpoint_id"] or actual.get("epoch") != request["epoch"])):
+                    raise ValueError("Recovery requires one original, acknowledged destination commit.")
+                queued = True
+                if pending_commit:
+                    checkpoint.commit_job_id = correlated
+                    checkpoint.pending_commit = item["handle"]
+                elif kind == "commit_observed":
+                    checkpoint.commit_job_id = observed_commit_job(row["run_id"], descriptor, actual)
+                elif actual.get("job_id") is not None:
+                    checkpoint.commit_job_id = _uuid(actual["job_id"])
+                    if correlated not in {None, checkpoint.commit_job_id}:
+                        raise ValueError("The acknowledged identity differs from the original correlated commit.")
+            elif operation == "cleanup":
+                if (publication is None or side in checkpoint.cleaned or not isinstance(actual, dict)
+                        or actual.get("id") != endpoints[side]["endpoint_id"] or actual.get("state") != "cleaned"
+                        or type(actual.get("reserved_bytes")) is not int or actual["reserved_bytes"] != 0
+                        or actual.get("epoch") != request["epoch"] + 1
+                        or side == "destination" and actual.get("receipt") != publication):
+                    raise ValueError("The checkpoint lacks the original post-publication cleanup acknowledgment.")
+                checkpoint.cleaned[side] = actual
+            elif operation != "status" and queued:
+                raise ValueError("The checkpoint cannot contain new data effects after commit.")
+            elif operation in {"verify-block", "block-write"}:
+                block = descriptor["body"]["block"]
+                index = block["index"]
+                if side != "destination":
+                    raise ValueError("The checkpoint block belongs to another destination.")
+                if operation == "verify-block":
+                    if (index in checkpoint.checked or not isinstance(actual, dict) or set(actual) != {"valid"}
+                            or type(actual["valid"]) is not bool):
+                        raise ValueError("The checkpoint has an invalid or repeated block verification.")
+                    checkpoint.checked[index] = (block, actual["valid"])
+                else:
+                    if index in checkpoint.written or checkpoint.checked.get(index) != (block, False):
+                        raise ValueError("The checkpoint cannot write a different or already confirmed block.")
+                    if pending_block:
+                        checkpoint.pending_block = item["handle"]
+                    elif kind == "block_observed":
+                        if observed_block_present(descriptor, actual):
+                            checkpoint.written[index] = block
+                    elif actual == {"block": block}:
+                        checkpoint.written[index] = block
+                    else:
+                        raise ValueError("The checkpoint lacks the original block acknowledgment.")
+            checkpoint.sequence += 1
+            hasher.update((canonical(item) + "\n").encode("ascii"))
+    if queued and checkpoint.commit_job_id is None:
+        raise ValueError("The queue acknowledgment cannot identify the original commit job.")
+    checkpoint.calls_sha256 = hasher.hexdigest()
+    return checkpoint
+
+
+def _copy_reservations(db, row):
+    for record in db.execute("SELECT generation,document,document_sha256 FROM copy_io_abandoned_reservations "
+                             "WHERE run_id=?", (row["run_id"],)):
+        evidence = _retired_reservation(row, *record)
+        if evidence["version"] == 2:
+            yield evidence["checkpoint"]
+
+
+def _commit_recovery(db, row):
+    if row["definition"]["purpose"] != "copy":
+        return False
+    last = db.execute("SELECT MAX(sequence) FROM copy_io_calls WHERE run_id=?", (row["run_id"],)).fetchone()[0]
+    return last is not None and any(snapshot["sequence"] == last and snapshot.get("commit_job_id") is not None
+                                    for snapshot in _copy_reservations(db, row))
+
+
+def resumed_copy(db, row):
+    """Restore progress only from a checkpoint confirmed under successor custody."""
+    if not db.execute("SELECT 1 FROM copy_io_calls WHERE run_id=? LIMIT 1", (row["run_id"],)).fetchone():
+        return CopyCheckpoint()
+    if row["definition"]["purpose"] == "copy":
+        checkpoint = _copy_checkpoint(db, row)
+        if checkpoint.seal() in _copy_reservations(db, row):
+            return checkpoint
+    raise ValueError("Only a durably confirmed copy checkpoint can continue an original run.")
 
 
 def _stop_io(db, row, now, reason, *, history=True):

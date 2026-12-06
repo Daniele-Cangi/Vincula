@@ -5,13 +5,14 @@
 """GTK desktop console for the Windows Dock Ethernet link."""
 
 from datetime import datetime
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
 from threading import Event, Lock, Thread
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import gi
 
@@ -27,6 +28,7 @@ from remote_desktop import share_input, show_windows
 
 
 NODE_CHECK_LABEL = "Verifica nodo"
+GROUP_LAYOUT_BUSY = "Ferma il gruppo prima di modificarne la disposizione."
 
 
 STYLE = b"""
@@ -164,6 +166,285 @@ def uptime(seconds):
     return (f"{days} g " if days else "") + f"{hours} h {minutes} min"
 
 
+class ProfessionalPairEditor(Gtk.Window):
+    def __init__(self, parent, preferred_bind=None):
+        super().__init__(title="Associa un nodo Professional", transient_for=parent,
+                         modal=True, destroy_with_parent=True)
+        self.preferred_bind = preferred_bind
+        self.get_style_context().add_class("dock")
+        self.set_default_size(540, 300)
+        self.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+        self.alive = True
+        self.child = None
+        self.origin = None
+        self.active_node = None
+        self.layout_requested = False
+        self.ticket = None
+        self.phase = None
+        self.cancelled = False
+        self.group_supported = False
+        self.connect("delete-event", self.closing)
+        self.connect("destroy", self.destroyed)
+        body = vertical(12)
+        body.set_border_width(18)
+        self.add(body)
+        self.mode = Gtk.ComboBoxText()
+        self.mode.set_no_show_all(True)
+        for key, text in (("single", "Questo controller"), ("group", "Gruppo di controller"),
+                          ("delegate", "Autorizza raccolta dei ticket")):
+            self.mode.append(key, text)
+        self.mode.set_active_id("single")
+        add(body, self.mode)
+        self.network_label = label("Rete del nuovo computer")
+        self.network_label.set_no_show_all(True)
+        add(body, self.network_label)
+        self.networks = Gtk.ComboBoxText()
+        self.networks.set_no_show_all(True)
+        self.networks.connect("changed", lambda *_: self.controls())
+        add(body, self.networks)
+        self.peer_lists, self.peers = {}, {}
+        for key, text in (("group", "Controller che emettono i ticket"), ("delegate", "Origini abilitate alla raccolta")):
+            section = vertical(4)
+            add(section, label(text))
+            choices = vertical(2)
+            pane = Gtk.ScrolledWindow()
+            pane.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            pane.set_min_content_height(85)
+            pane.add(choices)
+            add(section, pane)
+            section.show_all()
+            section.set_no_show_all(True)
+            add(body, section)
+            self.peer_lists[key] = (section, choices)
+            self.peers[key] = {}
+        self.status = label("Caricamento delle reti disponibili…", "muted")
+        self.status.set_line_wrap(True)
+        self.status.set_selectable(True)
+        add(body, self.status, True)
+        actions = Gtk.Box(spacing=9)
+        self.close_button = action_button("Chiudi", lambda *_: self.close())
+        self.start_button = action_button("Crea ticket", self.start, True)
+        self.layout_button = action_button("Aggiungi al gruppo di schermi", self.open_layout, True)
+        self.layout_button.set_no_show_all(True)
+        add(actions, self.close_button)
+        add(actions, self.start_button)
+        add(actions, self.layout_button)
+        add(body, actions)
+        self.mode.connect("changed", lambda *_: self.controls())
+        self.run_core("options")
+
+    def selected_peers(self, mode):
+        return [node for node, button in self.peers[mode].items() if button.get_active()]
+
+    def add_peer(self, mode, row, enabled=False):
+        identity = str(UUID(row["id"]))
+        if identity in self.peers[mode]:
+            return
+        choices = self.peer_lists[mode][1]
+        button = Gtk.CheckButton.new_with_label(row["label"])
+        button.set_tooltip_text(identity)
+        button.set_active(enabled)
+        button.connect("toggled", lambda *_: self.controls())
+        self.peers[mode][identity] = button
+        add(choices, button)
+        button.show()
+
+    def controls(self):
+        mode = self.mode.get_active_id()
+        ready = self.child is None and self.active_node is None and self.origin is not None
+        self.mode.set_visible(self.group_supported)
+        self.mode.set_sensitive(ready)
+        self.network_label.set_visible(mode != "group")
+        self.networks.set_visible(mode != "group")
+        self.networks.set_sensitive(ready)
+        for key, (section, _) in self.peer_lists.items():
+            section.set_visible(key == mode)
+            section.set_sensitive(ready)
+        ready_input = (2 <= len(self.selected_peers("group")) <= 16 if mode == "group"
+                       else self.networks.get_active_id() is not None)
+        self.start_button.set_label("Salva delega" if mode == "delegate" else "Crea ticket")
+        self.start_button.set_visible(self.active_node is None)
+        self.start_button.set_sensitive(ready and ready_input)
+        self.layout_button.set_visible(self.active_node is not None and self.child is None)
+        waiting = self.child is not None and self.ticket is not None and self.phase != "verifying"
+        self.close_button.set_label("Annulla" if waiting else "Chiudi")
+        self.close_button.set_sensitive(self.child is None or (waiting and not self.cancelled))
+
+    def open_layout(self, *_args):
+        self.layout_requested = True
+        self.close()
+
+    def end_input(self):
+        if self.child is not None:
+            try:
+                self.child.get_stdin_pipe().close(None)
+            except GLib.Error:
+                pass  # The child has already closed its end.
+
+    def closing(self, *_):
+        if self.child is None:
+            return False
+        if self.ticket is not None and self.phase != "verifying" and not self.cancelled:
+            self.cancelled = True
+            self.status.set_text("Annullamento dell’attesa in corso…")
+            self.end_input()
+            self.controls()
+        return True
+
+    def destroyed(self, *_):
+        self.alive = False
+        self.end_input()
+
+    def start(self, *_):
+        mode = self.mode.get_active_id()
+        address = self.networks.get_active_id()
+        if self.child is not None or (mode != "group" and not address):
+            return
+        if mode == "delegate":
+            args = [value for peer in self.selected_peers(mode) for value in ("--initiator", peer)]
+            self.ticket = None
+            self.run_core("configure-ticket-provider", "--bind", address, *args)
+            return
+        peers = self.selected_peers(mode) if mode == "group" else []
+        if mode == "group" and not 2 <= len(peers) <= 16:
+            return
+        chooser = Gtk.FileChooserDialog(title="Salva il ticket di associazione", transient_for=self,
+                                        modal=True, action=Gtk.FileChooserAction.SAVE)
+        chooser.add_button("Annulla", Gtk.ResponseType.CANCEL)
+        chooser.add_button("Crea ticket", Gtk.ResponseType.ACCEPT)
+        chooser.set_current_name("vincula-gruppo.json" if mode == "group" else "vincula-ticket.json")
+        path = chooser.get_filename() if chooser.run() == Gtk.ResponseType.ACCEPT else None
+        chooser.destroy()
+        if not path:
+            return
+        if os.path.lexists(path):
+            self.status.set_text("Il file esiste già. Scegli un nome nuovo per il ticket.")
+            return
+        self.status.set_text("Preparazione del ticket…")
+        self.ticket = path
+        if peers:
+            args = [value for peer in peers for value in ("--controller", peer)]
+            self.run_core("collect-tickets", "--cancel-stdin", "--ticket-output", path, *args)
+        else:
+            self.run_core("pair", "--origin", self.origin, "--bind", address, "--ticket-output", path)
+
+    def run_core(self, *arguments):
+        self.phase = arguments[0]
+        self.cancelled = False
+        self.reply = None
+        self.error = None
+        try:
+            flags = Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
+            self.child = Gio.Subprocess.new([str(node_catalog.CORE_LAUNCHER), "professional", *arguments], flags)
+        except GLib.Error:
+            self.status.set_text("Impossibile avviare Vincula Core. Verifica l’installazione locale.")
+        else:
+            output = Gio.DataInputStream.new(self.child.get_stdout_pipe())
+            output.read_line_async(GLib.PRIORITY_DEFAULT, None, self.read_reply)
+        self.controls()
+
+    def read_reply(self, output, result):
+        if not self.alive:
+            return
+        try:
+            line, _ = output.read_line_finish_utf8(result)
+        except GLib.Error:
+            self.error = "Impossibile leggere l’esito dell’associazione."
+            self.end_input()
+            self.child.wait_async(None, self.finished)
+            return
+        if line is None:
+            self.child.wait_async(None, self.finished)
+            return
+        if self.error is None:
+            try:
+                self.update_pairing(json.loads(line))
+            except (ValueError, KeyError, TypeError, RecursionError):
+                self.error = "Risposta di associazione non valida. Verifica il pacchetto Core."
+                self.end_input()
+        output.read_line_async(GLib.PRIORITY_DEFAULT, None, self.read_reply)
+
+    def update_pairing(self, reply):
+        state = reply["state"]
+        if self.reply is not None:
+            raise ValueError("Multiple terminal responses")
+        if state == "failed":
+            message = reply.get("message")
+            self.error = message if isinstance(message, str) and message else "Associazione non completata."
+            self.end_input()
+        elif state == "ticket" and self.phase in ("pair", "collect-tickets"):
+            self.phase = state
+            if not self.cancelled:
+                self.status.set_text(f"Consegna il ticket temporaneo al proprietario e lascia aperta questa finestra.\n{self.ticket}")
+        elif state == "verifying" and self.phase == "ticket":
+            self.phase = state
+            self.status.set_text("Associazione ricevuta. Verifica del nodo via SSH…")
+        elif (state == "options" and self.phase == "options"
+              or state in ("active", "activation_pending") and self.phase == "verifying"
+              or state == "group-results" and self.phase == "ticket"
+              or state == "configured" and self.phase == "configure-ticket-provider"
+              or state == "cancelled" and self.phase in ("pair", "collect-tickets", "ticket")):
+            self.reply = reply
+        else:
+            raise ValueError("Unexpected association state")
+        self.controls()
+
+    def finished(self, child, result):
+        if not self.alive:
+            return
+        self.end_input()
+        self.child = None
+        try:
+            child.wait_finish(result)
+            if self.error is not None or self.reply is None:
+                raise ValueError("Missing association result")
+            if not child.get_successful() and self.reply["state"] != "group-results":
+                raise ValueError("Association failed")
+            self.show_result(self.reply)
+        except (GLib.Error, ValueError, KeyError, TypeError, AttributeError):
+            self.status.set_text(self.error or "Il Core si è chiuso senza confermare l’associazione. Verifica l’installazione.")
+        self.controls()
+
+    def show_result(self, reply):
+        if reply["state"] == "options":
+            origin = str(UUID(reply["origin"]))
+            networks = [(str(IPv4Address(item["address"])), item["name"]) for item in reply["networks"]]
+            for address, name in networks:
+                self.networks.append(address, f"{name} · {address}")
+            self.origin = origin
+            self.group_supported = "controllers" in reply and "delegation" in reply
+            delegation = reply.get("delegation", {})
+            if self.preferred_bind in {address for address, _ in networks}:
+                self.networks.set_active_id(self.preferred_bind)
+            elif delegation.get("bind") in {address for address, _ in networks}:
+                self.networks.set_active_id(delegation["bind"])
+            elif len(networks) == 1:
+                self.networks.set_active(0)
+            for mode, field in (("group", "controllers"), ("delegate", "initiators")):
+                for row in reply.get(field, []):
+                    self.add_peer(mode, row, mode == "delegate" and row["id"] in delegation.get("initiators", []))
+            if not networks and len(self.peers["group"]) >= 2:
+                self.mode.set_active_id("group")
+            self.status.set_text("Scegli il controller o il gruppo che userà il nuovo nodo.")
+        elif reply["state"] == "active":
+            self.active_node = str(UUID(reply["node"]))
+            self.status.set_text(f"Nodo associato e disponibile agli agenti MCP.\n{self.active_node}")
+        elif reply["state"] == "activation_pending":
+            self.status.set_text("Associazione salvata. MCP riproverà la verifica automaticamente.")
+        elif reply["state"] == "configured":
+            self.add_peer("group", reply["controller"])
+            self.status.set_text("Delega salvata per le origini selezionate.")
+        elif reply["state"] == "group-results":
+            controllers = reply["controllers"]
+            active = [row for row in controllers if row["status"] == "active"]
+            self.status.set_text(f"Nodo disponibile via MCP su {len(active)} di {len(controllers)} controller.")
+            local = next((row for row in active if row["controller_id"] == self.origin), None)
+            if local is not None:
+                self.active_node = str(UUID(local["node_id"]))
+        else:
+            self.status.set_text("Attesa dell’associazione terminata.")
+
+
 class NodeEditor(Gtk.Window):
     def __init__(self, owner, node=None):
         super().__init__(title="Modifica nodo" if node else "Aggiungi nodo")
@@ -184,6 +465,16 @@ class NodeEditor(Gtk.Window):
         body = vertical(12)
         body.set_border_width(18)
         self.add(body)
+        self.pair_button = None
+        self.join_button = None
+        if node is None and node_catalog.CORE_LAUNCHER.is_file():
+            pairing = Gtk.Box(spacing=9)
+            if registry is not None:
+                self.pair_button = action_button("Associa un nodo Professional", self.pair_professional, True)
+                add(pairing, self.pair_button)
+            self.join_button = action_button("Associa questo PC", self.join_professional)
+            add(pairing, self.join_button)
+            add(body, pairing)
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.form = Gtk.Grid(column_spacing=14, row_spacing=9)
@@ -303,20 +594,93 @@ class NodeEditor(Gtk.Window):
             self.status.set_text("La porta SSH deve essere un numero intero.")
             return
         self.saving = True
-        self.form.set_sensitive(False)
-        self.save_button.set_sensitive(False)
+        self.input_controls(False)
         self.status.set_text("Salvataggio del catalogo…")
-        self.owner.catalog_request(payload, self.saved, self.failed)
+        self.owner.catalog_request(payload, self.saved, self.show_result)
 
     def saved(self, _reply):
         self.saving = False
         self.close()
 
-    def failed(self, message):
+    def show_result(self, message):
         self.saving = False
-        self.form.set_sensitive(True)
-        self.save_button.set_sensitive(True)
+        self.input_controls(True)
         self.status.set_text(message)
+
+    def input_controls(self, available):
+        for control in (self.form, self.save_button, self.pair_button, self.join_button):
+            if control is not None:
+                control.set_sensitive(available)
+
+    def pair_professional(self, *_args):
+        editor = ProfessionalPairEditor(self)
+
+        def finish(*_args):
+            if editor.active_node is None:
+                return
+            self.close()
+            if editor.layout_requested:
+                self.owner.configure_desktop_group(node_id=editor.active_node)
+            else:
+                self.owner.catalog_request({"action": "list"})
+
+        editor.connect("destroy", finish)
+        editor.show_all()
+
+    def join_professional(self, *_args):
+        chooser = Gtk.FileChooserDialog(title="Seleziona il ticket del controller", transient_for=self,
+                                        modal=True, action=Gtk.FileChooserAction.OPEN)
+        chooser.add_button("Annulla", Gtk.ResponseType.CANCEL)
+        chooser.add_button("Associa con accesso Full", Gtk.ResponseType.ACCEPT)
+        chooser.set_response_sensitive(Gtk.ResponseType.ACCEPT, False)
+        file_filter = Gtk.FileFilter()
+        file_filter.set_name("Ticket Vincula (*.json)")
+        file_filter.add_pattern("*.json")
+        chooser.add_filter(file_filter)
+        details = label("Seleziona il ticket consegnato dal controller.")
+        details.set_line_wrap(True)
+        details.show()
+        chooser.set_extra_widget(details)
+        previews = {}
+
+        def preview(*_args):
+            selected = chooser.get_filename()
+            previews.clear()
+            message = "Seleziona il ticket consegnato dal controller."
+            if selected:
+                try:
+                    ticket, controllers = node_catalog.professional_ticket(selected)
+                    previews[selected] = ticket
+                    message = ("\n".join(controllers) + "\n\n"
+                               "Con accesso Full, i controller elencati possono eseguire programmi "
+                               "con i permessi di questo account.")
+                except node_catalog.CatalogError as error:
+                    message = str(error)
+            details.set_text(message)
+            chooser.set_response_sensitive(Gtk.ResponseType.ACCEPT, bool(previews))
+
+        chooser.connect("selection-changed", preview)
+        response = chooser.run()
+        approved = previews.get(chooser.get_filename()) if response == Gtk.ResponseType.ACCEPT else None
+        chooser.destroy()
+        if approved is None:
+            return
+        self.saving = True
+        self.input_controls(False)
+        self.status.set_text("Associazione Professional in corso…")
+
+        def finish(message):
+            if self.owner.node_editor is self:
+                self.show_result(message)
+
+        def work():
+            try:
+                message = node_catalog.join_professional(approved)
+            except node_catalog.CatalogError as error:
+                message = str(error)
+            GLib.idle_add(finish, message)
+
+        Thread(target=work, daemon=True).start()
 
 
 class NodeCheckEditor(Gtk.Window):
@@ -391,6 +755,10 @@ class NodeCheckEditor(Gtk.Window):
             ("helper", "unverified"): "Compatibilità dell’helper non verificata",
             ("worker", "unverified"): "Servizio autonomo non verificato",
             ("desktop", "unchecked"): "Consensi e sessione desktop non verificati",
+            ("desktop", "verified"): "Runtime desktop e supervisore verificati. Il consenso grafico si controlla all’avvio del gruppo.",
+            ("desktop", "not_installed"): "Componente desktop da installare sul nodo.",
+            ("desktop", "requires_update"): "Aggiorna Vincula Core sul nodo per la verifica desktop.",
+            ("desktop", "unavailable"): "Verifica la sessione grafica, il componente desktop e l’eventuale gruppo già attivo.",
         }
         if name == "ssh" and check.get("reason") == "local_node":
             return "Nodo locale: SSH non necessario"
@@ -695,7 +1063,7 @@ class InvitationEditor(Gtk.Window):
 
 
 class DesktopEditor(Gtk.Window):
-    def __init__(self, owner):
+    def __init__(self, owner, node_id=None):
         super().__init__(title="Configura gruppo di schermi")
         self.owner = owner
         registry = owner.nodes_snapshot["registry"]
@@ -723,8 +1091,14 @@ class DesktopEditor(Gtk.Window):
                       "Ogni PC rappresenta il suo desktop logico. Il salvataggio non avvia la condivisione.", "muted")
         guide.set_line_wrap(True)
         add(body, guide)
-        profile = registry.get("desktop") or {"primary": registry["local"], "clipboard": True,
-                                             "members": [{"node_id": registry["local"], "x": 0, "y": 0}]}
+        profile = registry.get("desktop")
+        if profile is None:
+            local = registry["local"]
+            profile = {"primary": local, "clipboard": True, "members": [{"node_id": local, "x": 0, "y": 0}]}
+            target = next((node for node in registry["nodes"] if node["id"] == node_id), None)
+            if target is not None and node_id != local and target["family"] == "windows":
+                profile["primary"] = node_id
+                profile["members"].append({"node_id": node_id, "x": 1, "y": 0})
         positions = {member["node_id"]: member for member in profile["members"]}
         self.primary = Gtk.ComboBoxText()
         for node in registry["nodes"]:
@@ -818,13 +1192,27 @@ class DesktopEditor(Gtk.Window):
         for button in self.buttons:
             actions.add(button)
         add(outer, actions)
-        for node_id, selected, x, y in self.members:
-            selected.connect("toggled", lambda widget, identity=node_id: self.select_member(identity))
+        for identity, selected, x, y in self.members:
+            selected.connect("toggled", lambda widget, node=identity: self.select_member(node))
             x.connect("changed", lambda *_: self.update_map())
             y.connect("changed", lambda *_: self.update_map())
         self.primary.connect("changed", self.change_primary)
         self.screen_choice.connect("changed", lambda *_: self.update_map())
         self.update_map()
+        if node_id is not None:
+            self.include_node(node_id)
+
+    def include_node(self, node_id):
+        if self.saving:
+            return
+        member = next((row for row in self.members if row[0] == node_id), None)
+        if member is None:
+            self.message.set_text("Salva o chiudi questo layout prima di aggiungere il nuovo nodo.")
+            return
+        if not member[1].get_active():
+            member[1].set_active(True)
+        if member[1].get_active():
+            self.screen_choice.set_active_id(node_id)
 
     def free_position(self, excluded):
         occupied = set()
@@ -1072,11 +1460,11 @@ class DockWindow(Gtk.ApplicationWindow):
         scroll.add(self.node_list)
         add(page, scroll, True)
         actions = Gtk.Box(spacing=8)
-        self.node_add = action_button("Aggiungi", lambda *_args: self.edit_node(), True)
+        self.add_device = action_button("Aggiungi dispositivo", self.open_device_window, True)
         self.node_edit = action_button("Modifica", lambda *_args: self.edit_node(self.selected_node()))
         self.node_remove = action_button("Rimuovi", self.remove_node)
         self.node_refresh = action_button("Aggiorna", lambda *_args: self.catalog_request({"action": "list"}))
-        for button in (self.node_add, self.node_edit, self.node_remove, self.node_refresh):
+        for button in (self.add_device, self.node_edit, self.node_remove, self.node_refresh):
             add(actions, button)
         add(page, actions)
         invitations = Gtk.Box(spacing=8)
@@ -1087,7 +1475,7 @@ class DockWindow(Gtk.ApplicationWindow):
         add(invitations, self.node_export)
         add(invitations, self.node_check)
         add(page, invitations)
-        self.node_desktop = action_button("Layout desktop e prerequisiti", lambda *_: self.edit_desktop())
+        self.node_desktop = action_button("Layout desktop e prerequisiti", self.edit_selected_desktop)
         add(page, self.node_desktop)
         guide = label("Per condividere mouse, tastiera e appunti usa «Avvia gruppo».", "muted")
         guide.set_line_wrap(True)
@@ -1106,7 +1494,6 @@ class DockWindow(Gtk.ApplicationWindow):
     def catalog_buttons(self):
         selected = self.selected_node()
         available = self.nodes_snapshot is not None and not self.nodes_busy
-        self.node_add.set_sensitive(available)
         self.node_edit.set_sensitive(available and selected is not None)
         registry = self.nodes_snapshot["registry"] if self.nodes_snapshot else None
         self.node_remove.set_sensitive(available and selected is not None and registry is not None
@@ -1115,10 +1502,10 @@ class DockWindow(Gtk.ApplicationWindow):
         self.node_list.set_sensitive(not self.nodes_busy)
         self.node_desktop.set_sensitive(available and registry is not None and self.group_session is None
                                         and not self.group_uncertain)
+        self.node_desktop.set_label("Configura gruppo con questo nodo" if selected else "Layout desktop e prerequisiti")
         self.node_import.set_sensitive(available and registry is not None)
         self.node_export.set_sensitive(available and registry is not None)
         self.node_check.set_sensitive(available and registry is not None and selected is not None)
-        self.node_add.set_label("Registra questo PC" if available and registry is None else "Aggiungi")
         self.input_group_button.set_sensitive(not self.nodes_busy and self.group_session is None
                                               and not self.group_uncertain)
 
@@ -1177,7 +1564,7 @@ class DockWindow(Gtk.ApplicationWindow):
         self.finish_close()
         return False
 
-    def edit_node(self, node=None):
+    def edit_node(self, node=None, join=False):
         if self.nodes_snapshot is None or self.nodes_busy:
             return
         if self.node_editor is not None:
@@ -1185,6 +1572,44 @@ class DockWindow(Gtk.ApplicationWindow):
             return
         self.node_editor = NodeEditor(self, node)
         self.node_editor.show_all()
+        if join:
+            self.node_editor.join_professional()
+
+    def open_device_window(self, *_):
+        self.add_device.set_sensitive(False)
+
+        def finish(reply, error):
+            self.add_device.set_sensitive(True)
+            if error:
+                self.nodes_status.set_text(error)
+            elif reply["selection"] == "manual":
+                self.edit_node()
+            elif reply["selection"] in {"pc", "join"} and not node_catalog.CORE_LAUNCHER.is_file():
+                self.nodes_status.set_text("Installa il pacchetto Core locale per associare un PC con un ticket.")
+            elif reply["selection"] == "join":
+                self.edit_node(join=True)
+            elif reply["selection"] == "pc":
+                editor = ProfessionalPairEditor(self, reply.get("bind"))
+
+                def paired(*_args):
+                    if editor.active_node and editor.layout_requested:
+                        self.configure_desktop_group(node_id=editor.active_node)
+                    elif editor.active_node:
+                        self.catalog_request({"action": "list"})
+
+                editor.connect("destroy", paired)
+                editor.show_all()
+            return False
+
+        def run():
+            try:
+                reply = node_catalog.device_window()
+            except (OSError, node_catalog.CatalogError) as problem:
+                GLib.idle_add(finish, None, str(problem))
+            else:
+                GLib.idle_add(finish, reply, None)
+
+        Thread(target=run, daemon=True).start()
 
     def import_invitation(self, *_):
         if self.nodes_busy or not self.nodes_snapshot or not self.nodes_snapshot["registry"]:
@@ -1235,26 +1660,39 @@ class DockWindow(Gtk.ApplicationWindow):
         self.node_check_editor.show_all()
         self.node_check_editor.submit()
 
-    def edit_desktop(self):
+    def edit_selected_desktop(self, *_args):
+        selected = self.selected_node()
+        self.edit_desktop(selected["id"] if selected is not None else None)
+
+    def edit_desktop(self, node_id=None):
+        if self.close_pending:
+            return
         if self.group_session is not None or self.group_uncertain:
-            self.set_group_message("Ferma il gruppo prima di modificarne la disposizione.", "stopping")
+            self.set_group_message(GROUP_LAYOUT_BUSY, "stopping")
+            self.nodes_status.set_text(GROUP_LAYOUT_BUSY)
             return
         if self.nodes_busy or self.nodes_snapshot is None or self.nodes_snapshot["registry"] is None:
             return
+        if node_id is not None and not any(node["id"] == node_id for node in self.nodes_snapshot["registry"]["nodes"]):
+            self.nodes_status.set_text("Il nodo non è più nel catalogo.")
+            return
         if self.desktop_editor is not None:
             self.desktop_editor.present()
+            if node_id is not None:
+                self.desktop_editor.include_node(node_id)
             return
-        self.desktop_editor = DesktopEditor(self)
+        self.desktop_editor = DesktopEditor(self, node_id)
         self.desktop_editor.show_all()
 
-    def configure_desktop_group(self, *_args):
+    def configure_desktop_group(self, *_args, node_id=None):
         if self.group_session is not None or self.group_uncertain:
-            self.set_group_message("Ferma il gruppo prima di modificarne la disposizione.", "stopping")
+            self.set_group_message(GROUP_LAYOUT_BUSY, "stopping")
+            self.nodes_status.set_text(GROUP_LAYOUT_BUSY)
             return
         if self.nodes_busy:
             return
         if self.desktop_editor is not None:
-            self.desktop_editor.present()
+            self.edit_desktop(node_id)
             return
 
         def loaded(reply):
@@ -1264,7 +1702,7 @@ class DockWindow(Gtk.ApplicationWindow):
                 self.content.set_visible_child_name("nodes")
                 self.nodes_status.set_text("Registra questo PC nel catalogo prima di configurare il gruppo di schermi.")
             else:
-                self.edit_desktop()
+                self.edit_desktop(node_id)
 
         self.catalog_request({"action": "list"}, success=loaded)
 

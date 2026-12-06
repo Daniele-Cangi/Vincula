@@ -96,6 +96,42 @@ class CopyEndpointRuntimeTests(unittest.TestCase):
             self.call("prepare", manifest=self.manifest, proposal=proposal,
                       expected_binding_revision=0, verified=True)
 
+    def test_paired_receiver_can_prepare_with_only_its_local_identity(self):
+        fixture = self.f
+        family = "windows" if jobs.WINDOWS else "linux"
+        local = fixture.source_node
+        catalog = fixture.home / "paired-receiver.json"
+        catalog.write_text(json.dumps({"local": local, "nodes": [
+            {"id": local, "label": "Receiver", "family": family}]}))
+        catalog.chmod(0o600)
+        binding = str(uuid4())
+
+        def core(*, key=None, state=fixture.state_id, **extra):
+            request = {"action": "copy-binding", "operation": "prepare", "protocol_version": 1,
+                       "expected_core_state_id": state, "manifest": self.manifest,
+                       "proposal": self.proposal("source"), "expected_binding_revision": 0, **extra}
+            output = io.BytesIO()
+            packet = jobs.wire_framing.pack(json.dumps(request).encode(), jobs.wire_framing.MAX_WIRE_BYTES)
+            jobs.core_rpc_serve(io.BytesIO(packet), output, jobs.CORE_RPC_COMMAND,
+                                catalog=catalog, state_id=fixture.state_id, key_binding=key)
+            return json.loads(output.getvalue())
+
+        self.assertIn("error", core())
+        profile = fixture.root / "large-copy-controller.json"
+        profile.write_text(json.dumps({"version": 1, "node_id": local,
+                                       "registry_path": str(fixture.home / "missing.json")}))
+        with patch.object(jobs, "_bound_controller", return_value=str(uuid4())) as authorize:
+            self.assertIn("error", core(key=binding))
+            profile.unlink()
+            self.assertIn("state changed", core(key=binding, state=str(uuid4()))["error"])
+            self.assertIn("error", core(key=binding, protocol_version=2))
+            self.assertIn("error", core(key=binding, endpoint_id=self.export["id"]))
+            result = core(key=binding)["result"]
+            self.assertEqual(result["endpoint_id"], self.export["id"])
+            self.assertEqual(result["preview"]["local_node_id"], local)
+            self.assertEqual(result["preview"]["manifest"], self.manifest)
+            authorize.assert_called_with(binding)
+
     def test_binding_ack_replay_and_old_clients_cannot_mutate_managed_endpoint(self):
         intent, ack = self.bind("source")
         self.assertTrue(ack["bound"])
@@ -118,7 +154,22 @@ class CopyEndpointRuntimeTests(unittest.TestCase):
         self.bind("source"); self.bind("destination")
         reply, data = self.rpc("block-read", "source", index=0)
         self.rpc("block-write", "destination", index=0, expected=reply["block"], payload=data)
-        self.rpc("queue", "destination")
+        # Occupy the worker while replaying the request, so publication cannot
+        # finish before the test checks the original queued operation.
+        jobs.operator(Namespace(command="register", name="capacity",
+                                argv=[sys.executable, "-c", "import time; time.sleep(60)"]))
+        holding = str(uuid4())
+        jobs.rpc("start", holding, "capacity")
+        self.f.wait(lambda: jobs.rpc("read", holding)["state"] == "running")
+        run_id = str(uuid4())
+        first, _ = self.rpc("queue", "destination", commit_run_id=run_id)
+        replay, _ = self.rpc("queue", "destination", commit_run_id=run_id)
+        self.assertEqual(replay["job_id"], first["job_id"])
+        self.assertEqual(self.f.status(self.target)["job"]["state"], "queued")
+        other_run = str(uuid4())
+        with self.assertRaisesRegex(ValueError, "Another job already owns the destination commit"):
+            self.rpc("queue", "destination", commit_run_id=other_run)
+        jobs.rpc("stop", holding)
         self.f.complete_attempt(self.target, "commit")
         status = self.f.status(self.target)
         self.assertEqual(status["state"], "published")

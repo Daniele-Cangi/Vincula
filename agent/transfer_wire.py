@@ -135,15 +135,38 @@ def write(stream, metadata, payload=b""):
         remaining = remaining[size:]
 
 
+def transport_packet(packet, family, *, core_bound):
+    # The Windows Core launcher unwraps one bounded packet before handing
+    # the original transfer frame to the same worker parser as Linux.
+    if core_bound and family == "windows":
+        return f"{len(packet):08x}\n".encode("ascii") + packet
+    return packet
+
+
+def read_transport_packet(stream):
+    header = _exact(stream, HEADER_BYTES)
+    if HEADER.fullmatch(header) is None:
+        raise ValueError("Invalid Core binary transport header.")
+    size = int(header[:8], 16)
+    if size > MAX_FRAME_BYTES:
+        raise ValueError("Core binary transport packet exceeds its size limit.")
+    return _exact(stream, size)
+
+
 def remote_exchange(route, family, request, payload=None, *, check_cancelled=None, spool_dir=None):
     """Exchange one exact frame; cancellation never reads credentials or kills saved PIDs."""
     # Receiver-only installs need the frame API without the controller's SSH adapter.
     import node_ssh
 
-    command = fixed_command(family)
+    core_bound = route is not None and route.core_state_id is not None
+    if core_bound:
+        command = node_ssh.CORE_TRANSFER_COMMAND
+        request = node_ssh.bound_core_request(route, request)
+    else:
+        command = fixed_command(family)
     if check_cancelled is not None:
         check_cancelled()
-    packet = pack(request, b"" if payload is None else payload)
+    packet = transport_packet(pack(request, b"" if payload is None else payload), family, core_bound=core_bound)
     # spool_dir is operator-local storage, never a path taken from request metadata.
     with TemporaryFile(dir=spool_dir) as source, TemporaryFile(dir=spool_dir) as output:
         source.write(packet)

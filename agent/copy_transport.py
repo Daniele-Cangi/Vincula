@@ -163,6 +163,9 @@ class Client:
                 or not isinstance(request.get("operation"), str) or not request["operation"]
                 or "payload" in request):
             raise ValueError("Only versioned large-file and copy-binding RPCs are accepted.")
+        route = node.route
+        if route is not None and route.core_state_id is not None:
+            request = node_ssh.bound_core_request(route, request)
         # Snapshot JSON so local and remote receivers see the same data. No
         # request values, paths or code are interpolated into the fixed argv.
         raw = _encode(request)
@@ -181,11 +184,16 @@ class Client:
                 return _binary_reply(transfer_wire.pack({"result": result}, body), None)
             result = self.runtime.copy_endpoint_runtime.dispatch(self.runtime, **fields)
             return _unwrap(_json_reply(_encode({"result": result}), None), b"", None)
-        if node.route is None or not node.route.configured():
+        if route is None or not route.configured():
             raise ValueError("The registered peer has no available explicit SSH route.")
-        command = transfer_wire.fixed_command(node.family) if action == "large-files" else binding_command(node.family)
-        argv = [str(node_ssh.executable("ssh")), "-T", *node_ssh.OPTIONS, *node.route.options,
-                node.route.destination, command]
+        if route.core_state_id is not None:
+            command = node_ssh.CORE_TRANSFER_COMMAND if action == "large-files" else node_ssh.CORE_RPC_COMMAND
+            if action == "large-files":
+                packet = transfer_wire.transport_packet(packet, node.family, core_bound=True)
+        else:
+            command = transfer_wire.fixed_command(node.family) if action == "large-files" else binding_command(node.family)
+        node_ssh.require_route(route, "ssh", (command,))
+        argv = [str(node_ssh.executable("ssh")), "-T", *node_ssh.OPTIONS, *route.options, route.destination, command]
         # Do not wrap these exceptions: Unconfirmed and other failures carry
         # the original process/thread/pipe Attempt required by the guardian.
         attempt = copy_io_exchange.run(argv, packet, timeout=(transfer_wire.BLOCK_TIMEOUT_SECONDS if action == "large-files" else METADATA_TIMEOUT_SECONDS),

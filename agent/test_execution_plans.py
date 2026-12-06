@@ -147,6 +147,15 @@ class ExecutionPlanTests(unittest.TestCase):
         value = self.make(request([candidate(self.local)]), {self.local: snapshot(load=None)})
         self.assertIsNone(value["plan"][0]["decision"]["cpu_percent"])
 
+    def test_input_transfer_samples_only_price_remaining_bytes(self):
+        sample = {"bytes_to_copy": 8, "sample_bytes": 4, "sample_seconds": 3}
+        self.assertEqual(plans.input_transfer_seconds([]), 0)
+        self.assertEqual(plans.input_transfer_seconds([dict(sample, bytes_to_copy=0), sample]), 6)
+        for invalid in (dict(sample, bytes_to_copy=True), dict(sample, sample_bytes=0),
+                        dict(sample, sample_seconds=math.inf), dict(sample, sample_seconds=1e308)):
+            with self.subTest(sample=invalid), self.assertRaises(ValueError):
+                plans.input_transfer_seconds([invalid])
+
     def test_measured_rpc_cost_can_outweigh_a_remote_compute_gain(self):
         choices = request([candidate(self.local, 5), candidate(self.remote, 1)])
         self.assertEqual(self.make(choices)["plan"][0]["node_id"], self.remote)

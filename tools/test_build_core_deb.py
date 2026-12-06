@@ -3,7 +3,7 @@
 
 """Build and inspect real disposable Debian artifacts; never install a package."""
 
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
 import io
 import json
@@ -156,7 +156,7 @@ class CoreDebTests(unittest.TestCase):
             self.assertEqual([entry.name for entry in archive.getmembers() if entry.isfile()], ['./control'])
             control = archive.extractfile('./control').read().decode()
             self.assertIn('Depends: python3 (>= 3.10), systemd\n', control)
-            self.assertIn('Recommends: python3-venv\n', control)
+            self.assertIn('Recommends: python3-venv, python3-cryptography\n', control)
             self.assertIn('Architecture: all\n', control)
 
     def test_extracted_entrypoint_help_is_isolated_and_has_no_setup_effects(self):
@@ -169,6 +169,7 @@ class CoreDebTests(unittest.TestCase):
                                 capture_output=True, text=True, env=environment, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('prepare', result.stdout)
+        self.assertIn('provision', result.stdout)
         self.assertEqual(before, {str(path.relative_to(extracted)) for path in extracted.rglob('*')})
 
     def test_existing_destination_and_missing_installer_are_refused(self):
@@ -250,6 +251,13 @@ class CoreDebBoundaryTests(unittest.TestCase):
             self.assertEqual(namespace['main'](['install', '--profile', 'ask', '--owner', 'receiver']), 0)
         fake.main.assert_called_once_with(['install', '--profile', 'ask', '--manifest-sha256', 'a' * 64,
                                           '--owner', 'receiver'])
+        fake.main.reset_mock()
+        with patch.object(os, 'geteuid', return_value=0), patch.object(sys, 'path', list(sys.path)), \
+                patch.dict(sys.modules, {'linux_install': fake}):
+            self.assertEqual(namespace['main'](['install', '--profile', 'full', '--owner', 'receiver',
+                                                '--link-openssh']), 0)
+        fake.main.assert_called_once_with(['install', '--profile', 'full', '--manifest-sha256', 'a' * 64,
+                                          '--owner', 'receiver', '--link-openssh'])
 
     def test_sdk_wrapper_uses_package_pin_and_no_receiver_profile(self):
         namespace = self.wrapper()
@@ -264,17 +272,102 @@ class CoreDebBoundaryTests(unittest.TestCase):
         self.assertEqual(fake.main.call_args_list[1].args[0], ['mcp-serve', '--release-dir',
             '/usr/lib/vincula-core/source', '--manifest-sha256', 'a' * 64])
 
+    def test_provision_uses_one_admin_invocation_after_owner_preparation(self):
+        for profile in ('ask', 'full'):
+            with self.subTest(profile=profile):
+                namespace = self.wrapper()
+                namespace['_verified_source'] = lambda: Path('/usr/lib/vincula-core/source')
+                checked = Mock()
+                namespace['_protected'] = checked
+                steps = Mock()
+                steps.prepare.return_value = 0
+                steps.install.return_value = SimpleNamespace(returncode=7)
+                with patch.object(os, 'getuid', return_value=1000), patch.object(os, 'geteuid', return_value=1000), \
+                        patch.object(sys, 'path', list(sys.path)), \
+                        patch.object(namespace['pwd'], 'getpwuid', return_value=SimpleNamespace(pw_name='receiver')) as lookup, \
+                        patch.object(subprocess, 'run', steps.install), \
+                        patch.dict(sys.modules, {'linux_install': SimpleNamespace(main=steps.prepare)}):
+                    self.assertEqual(namespace['main'](['provision', '--profile', profile]), 7)
+                lookup.assert_called_once_with(1000)
+                self.assertEqual([call.args[0] for call in checked.call_args_list],
+                                 [Path('/usr/bin/sudo'), Path('/usr/bin/vincula-core')])
+                self.assertEqual([call[0] for call in steps.mock_calls], ['prepare', 'install'])
+                steps.prepare.assert_called_once_with(['prepare', '--profile', profile, '--manifest-sha256', 'a' * 64,
+                                                      '--release-dir', '/usr/lib/vincula-core/source'])
+                steps.install.assert_called_once_with(['/usr/bin/sudo', '-u', 'root', '--', '/usr/bin/vincula-core',
+                                                      'install', '--owner=receiver', '--profile=' + profile,
+                                                      '--link-openssh', '--reload-openssh'])
+
+    def test_provision_never_elevates_after_failed_preparation_or_unprotected_launcher(self):
+        namespace = self.wrapper()
+        namespace['_verified_source'] = lambda: Path('/usr/lib/vincula-core/source')
+        checked = Mock()
+        namespace['_protected'] = checked
+        setup = Mock(return_value=1)
+        with patch.object(os, 'getuid', return_value=1000), patch.object(os, 'geteuid', return_value=1000), \
+                patch.object(sys, 'path', list(sys.path)), \
+                patch.object(namespace['pwd'], 'getpwuid', return_value=SimpleNamespace(pw_name='receiver')), \
+                patch.object(subprocess, 'run') as admin, \
+                patch.dict(sys.modules, {'linux_install': SimpleNamespace(main=setup)}):
+            self.assertEqual(namespace['main'](['provision', '--profile', 'full']), 1)
+            setup.assert_called_once()
+            checked.side_effect = ValueError('package-source-not-OS-protected')
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(namespace['main'](['provision', '--profile', 'full']), 2)
+            self.assertEqual(setup.call_count, 1)
+            admin.assert_not_called()
+
+    def test_join_wrapper_delegates_to_the_installed_owner_path(self):
+        namespace = self.wrapper()
+        fake = SimpleNamespace(main=Mock(return_value=0))
+        namespace['_verified_source'] = lambda: Path('/usr/lib/vincula-core/source')
+        with patch.object(os, 'geteuid', return_value=1000), patch.object(sys, 'path', list(sys.path)), \
+                patch.dict(sys.modules, {'receiver_bootstrap': fake}):
+            self.assertEqual(namespace['main'](['join']), 0)
+            self.assertEqual(namespace['main'](['join', '--ssh-port', '2222']), 0)
+            for argv in (['join', '--profile', 'full'], ['join', '--catalog', '/other/nodes.json'],
+                         ['prepare', '--profile', 'full', '--ssh-port', '2222']):
+                with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    namespace['main'](argv)
+        self.assertEqual([call.args[0] for call in fake.main.call_args_list],
+                         [['join', '--installed'], ['join', '--installed', '--ssh-port=2222']])
+
     def test_root_prepare_and_ambiguous_install_are_rejected_before_import(self):
         namespace = self.wrapper()
         check = Mock(side_effect=AssertionError('No package imports before owner choice'))
         namespace['_verified_source'] = check
-        for argv in (['prepare', '--profile', 'full'], ['install', '--profile', 'ask'],
-                     ['install', '--profile', 'full', '--owner', 'receiver', '--python', '/tmp/foreign']):
+        for argv in (['prepare', '--profile', 'full'], ['provision', '--profile', 'full'], ['join'],
+                     ['install', '--profile', 'ask'],
+                     ['install', '--profile', 'full', '--owner', 'receiver', '--python', '/tmp/foreign'],
+                     ['install', '--profile', 'full', '--owner', 'receiver', '--reload-openssh'],
+                     ['mcp-serve', '--link-openssh']):
             with self.subTest(argv=argv), patch.object(os, 'geteuid', return_value=0), redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as failure:
                     namespace['main'](argv)
                 self.assertEqual(failure.exception.code, 2)
         check.assert_not_called()
+
+    def test_professional_wrapper_verifies_package_and_delegates_only_owner_pairing(self):
+        namespace = self.wrapper()
+        fake = SimpleNamespace(main=Mock(return_value=0))
+        verification = Mock(return_value=Path('/usr/lib/vincula-core/source'))
+        namespace['_verified_source'] = verification
+        pair = ['pair', '--origin', 'origin', '--bind', '192.0.2.1', '--ticket-output', '/tmp/vincula ticket.json']
+        with patch.object(sys, 'path', list(sys.path)), patch.dict(sys.modules, {'professional_desktop': fake}):
+            with patch.object(os, 'geteuid', return_value=0), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    namespace['main'](['professional', 'options'])
+            with patch.object(os, 'geteuid', return_value=1000):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    namespace['main'](['professional', 'join'])
+                verification.assert_not_called()
+                self.assertEqual(namespace['main'](['professional', 'options']), 0)
+                self.assertEqual(namespace['main'](['professional', *pair]), 0)
+                verification.side_effect = ValueError('package-payload-pin-mismatch')
+                with redirect_stdout(io.StringIO()) as response:
+                    self.assertEqual(namespace['main'](['professional', 'options']), 1)
+                self.assertEqual(json.loads(response.getvalue())['state'], 'failed')
+        self.assertEqual([call.args[0] for call in fake.main.call_args_list], [['options'], pair])
 
     def test_wrapper_rejects_unprotected_or_changed_sources_before_import(self):
         namespace = self.wrapper()

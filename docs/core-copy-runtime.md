@@ -43,7 +43,14 @@ delle cartelle. `full` preautorizza entro questi opt-in e i permessi OS; `ask`
 mantiene le decisioni esatte sul manifest, sui file e sui binding. Nessun tool
 MCP modifica policy, approva richieste o accetta prove di cleanup dal chiamante.
 
-`large-copy-controller.json` contiene esattamente `version: 1`, `node_id` e il
+Un ricevente associato può preparare il binding in ingresso usando la
+propria identità nel catalogo configurato per la chiave SSH gestita.
+Questo vale anche con un catalogo che contiene il solo nodo locale. Il
+catalogo esplicito del servizio ha precedenza quando è configurato.
+Il ricevente applica le policy locali, i grant e lo stato del trasferimento
+prima di accettare il binding.
+
+Sull’autorità, `large-copy-controller.json` contiene esattamente `version: 1`, `node_id` e il
 percorso assoluto `registry_path`. Profilo e catalogo devono essere file regolari
 protetti da scritture di altri utenti, per esempio con permessi `0600`. Il Core
 fissa digest di profilo, catalogo, provider e 27 helper; una modifica impedisce
@@ -78,14 +85,145 @@ nel ledger. Il cleanup dell'albero locale e quello degli endpoint sono due
 prove separate. Una risposta persa conserva l'incertezza e il tentativo
 originale: non autorizza un retry di un job o una nuova acquisizione automatica.
 
+Se il worker cade dopo che il helper ha salvato il risultato completo e il
+guardian ha attestato la chiusura dell'albero, il worker successivo riprende
+la riconciliazione sullo stesso UUID. Verifica le ricevute già registrate e
+chiude in una sola transazione lo slot I/O e il run usando le sole prove
+locali già raccolte. Una ricevuta locale con un risultato incoerente, o
+senza un risultato né un punto di ripresa verificabile, lascia il run
+in stato `unconfirmed`.
+
+Se il worker cade dopo aver riservato uno slot ma prima di autorizzare
+l'avvio del processo, il successore può rimettere in coda lo stesso UUID.
+Deve acquisire i lock del worker e del controller e verificare che
+il registro sia privo di prove di esecuzione. Il database conserva la
+vecchia riserva. La ripartenza usa una nuova autorizzazione di avvio e
+ripete i controlli Ask o Full, delle risorse e dei binding. Se era già
+stato richiesto Stop, il run viene annullato senza avviare la copia.
+
+Durante la copia, una caduta può lasciare un punto di ripresa prima
+della pubblicazione. Il nuovo worker lo usa quando il guardian ha
+confermato la chiusura del processo e il registro contiene una sequenza
+continua di risposte autenticate, senza tentativi di pubblicazione.
+Il worker mantiene lo stesso UUID e prosegue con nuovi identificativi
+per le chiamate. Ricontrolla i riferimenti dei blocchi sul sorgente,
+riusa i blocchi già verificati o scritti e lascia al commit la verifica
+dell'intero file.
+
+Dopo l'accodamento, il worker recupera il job di commit dal suo UUID.
+Il ricevente lo include nella risposta alla coda. Con i riceventi
+precedenti si usa la prima risposta di stato già registrata dopo
+l'accodamento. Il successore attende il risultato del job originale e
+la ricevuta di pubblicazione, poi completa la pulizia degli endpoint.
+Le ricevute di pulizia già registrate vengono confrontate con lo stato
+corrente e riutilizzate. Le richieste con esito incerto richiedono
+riconciliazione.
+
+Se il worker cade dopo l'invio della richiesta di commit e prima di
+registrarne la risposta, un ricevente aggiornato consente una verifica
+aggiuntiva. Il job ha un UUID derivato dal run, dall'endpoint, dal suo
+stato e dal binding. Una lettura autenticata conferma l'UUID e
+l'impegno sul contenuto. Il registro conserva l'osservazione sul job
+originale e la ripresa attende quel commit. Un job assente o diverso,
+oppure un ricevente privo di questa funzione, lascia la richiesta
+senza esito confermato.
+
+Se manca la risposta a una scrittura di blocco, il successore chiede
+al ricevente di verificare lo stesso blocco, con il binding originale
+e il checksum già registrato. Il ricevente usa il lock dell'endpoint:
+un blocco valido viene riusato, anche quando occorre ripristinarne
+la registrazione locale. Un esito negativo consente di inviare di
+nuovo gli stessi byte. La verifica resta nel registro della scrittura
+originale e la ripresa procede sullo stesso UUID.
+
 ## Limiti della prima versione
 
-Non sono implementati rilancio automatico dopo crash, elezione di una nuova
-autorità, rate limiter, garanzie di banda o limiti OS rigidi di CPU/RAM. Un run
-incerto richiede riconciliazione esplicita; nessun TTL libera risorse incerte.
+Restano da implementare il recupero delle altre chiamate incerte,
+l'elezione di una nuova autorità, il rate limiter, le
+garanzie di banda e i limiti OS rigidi di CPU/RAM. Le prenotazioni remote
+dei run incerti restano in attesa di riconciliazione.
 La migrazione fra origini fisiche e il rollout sui PC reali richiedono un
 collaudo separato. Le prove locali con trasporto sostitutivo non certificano
 OpenSSH, le credenziali di servizio o la rete Wi-Fi.
+
+## Collaudo fisico da Ubuntu a Kali
+
+Il candidato `747ba28` ha pubblicato **67.108.885 byte** in 17 blocchi
+via OpenSSH su Wi-Fi. Ubuntu era autorità e sorgente. Gli endpoint
+usavano worker e profili Full di prova, con una sola posizione
+disponibile nel pool normale dell’autorità.
+
+Il client MCP ha preparato gli endpoint, riconciliato l’associazione
+dei binding e accodato la copia. Alla chiusura del client e del server
+stdio, il run `df88a3ea-3a0f-412c-954e-686355cebcb8` era ancora attivo.
+Il worker ha completato la pubblicazione, il cleanup dei guardian e il
+rilascio delle prenotazioni e dello slot I/O. Un nuovo client ha recuperato
+il run originale e la ricevuta degli stessi endpoint. Il file su Kali e
+la sorgente hanno SHA-256
+`fcedf8f917daec813444d182cc31521d6058351c72d6eb192aceb479d4aa1f6f`.
+
+Sono trascorsi **317,757 secondi** dalla preparazione del piano al
+completamento, compresa l’associazione dei binding. È una misura end to
+end di una singola prova. Rimangono da qualificare la copia autonoma verso
+il Lenovo e il recupero su nodi fisici.
+
+Con `03b5224`, Kali ha ricevuto **4.194.325 byte** usando il catalogo del
+solo nodo locale e la chiave SSH dell’associazione. Ha completato il
+binding in ingresso con le policy locali abilitate, senza un file
+`large-copy-controller.json` sul ricevente. Il nuovo client MCP ha riletto
+lo stesso run dopo la pubblicazione. Lo SHA-256 a destinazione era
+`dba5186838c4fc4dfd974a5ea16fbd85229bfc155390ebf03985ba44b6806ddd`;
+prenotazioni, slot I/O e guardian risultavano rilasciati.
+
+### Ripresa della pubblicazione su Wi-Fi
+
+Il candidato `c28325e` ha pubblicato **4.194.325 byte** in due blocchi
+da Ubuntu a Kali via OpenSSH. Ubuntu ospitava l'autorità e il sorgente.
+I due PC hanno usato cartelle, chiavi SSH e worker dedicati al collaudo.
+Il helper di prova su Ubuntu attendeva nelle due finestre di interruzione.
+
+Dopo la chiusura del client MCP, il worker di prova su Ubuntu è stato
+terminato una volta dopo la risposta all'accodamento del commit e una
+seconda volta dopo la ricevuta di pulizia del sorgente. Entrambi i
+successori hanno ripreso il run
+`c4d8e402-7d47-4c5e-aacf-ea9337743af7`. Il database su Kali contiene un
+solo job di commit, `33b457d0-90d0-48e6-b495-d4db787a5d7e`. Il registro
+dell'autorità contiene una pulizia per endpoint. Entrambe le prenotazioni
+e lo slot I/O sono stati liberati. Il file su Kali ha SHA-256
+`dba5186838c4fc4dfd974a5ea16fbd85229bfc155390ebf03985ba44b6806ddd`.
+
+La prova ha richiesto **52,789 secondi** dalla preparazione del
+trasferimento alla riconciliazione, inclusi i due avvii del worker di
+prova. La misura riguarda una sola esecuzione. Dopo il recupero, una nuova
+sessione MCP ha riletto lo stesso run, gli stessi endpoint e la ricevuta.
+
+Con `1d500cf` il primo arresto è avvenuto quando il job era già
+presente su Kali ma la risposta alla coda era ancora assente dal
+registro su Ubuntu. La ripresa ha osservato tramite OpenSSH il job
+`3ce3d041-7e2b-5e1d-ad80-670e756a74af` e ha associato quella prova
+alla chiamata originale. Dopo la seconda caduta, successiva alla
+pulizia del sorgente, il run `4aaad02c-b720-4624-9cf9-f8342f9561a7`
+si è concluso in **54,435 secondi** dalla preparazione del trasferimento.
+Il database su Kali contiene un solo commit e nessuna prenotazione
+attiva per la prova. I **4.194.325 byte** pubblicati hanno lo stesso
+SHA-256 del collaudo precedente. Una nuova sessione MCP ha confermato
+il run e la ricevuta finale.
+
+### Ripresa di un blocco senza risposta su Wi-Fi
+
+Con `9253003`, Kali aveva già salvato i primi **4.194.304 byte** del
+trasferimento, mentre nel registro di Ubuntu mancava la risposta
+alla scrittura. Il worker successivo ha verificato il blocco via
+OpenSSH e trasmesso soltanto i 21 byte del secondo blocco. Il
+registro del run `049e9d1e-4c42-47f8-b095-781b8fc17cc3` contiene una
+sola richiesta di scrittura per indice e un solo commit.
+
+Il file di **4.194.325 byte** pubblicato su Kali ha lo SHA-256 atteso.
+Sono passati **52,378 secondi** dalla preparazione alla riconciliazione,
+inclusi l'avvio dei due worker successori e la ripresa dopo la pulizia
+del sorgente. Le prenotazioni sono state liberate e una nuova
+sessione MCP ha riletto il run originale. La prova in cui il blocco
+era assente è stata verificata con worker Linux isolati.
 
 ## Qualificazione locale
 
@@ -96,6 +234,36 @@ mirati con warning trattati come errori. La prova con tre worker effettivi usa
 client/server MCP stdio prima di lasciare avanzare la copia. Hash finale,
 ricevuta di pubblicazione, cleanup dei guardian e slot I/O liberi sono verificati.
 Il trasporto del fixture esegue i ricevitori locali e non prova SSH o la rete.
+
+La prova di ripresa usa tre processi Linux isolati e due blocchi per un
+totale di 4 MiB più 257 byte. Il test invia `SIGKILL` all'autorità dopo
+la pubblicazione e la ricevuta locale, prima della scrittura dello stato
+finale. Il nuovo worker chiude il run originale, conserva il registro
+delle chiamate e libera lo slot I/O. Il file di destinazione mantiene
+lo SHA-256 atteso. Il trasporto locale della prova sostituisce OpenSSH.
+
+Un secondo collaudo invia `SIGKILL` all'autorità alla stessa scala,
+dopo aver scritto il permesso di avvio su disco e mentre SQLite indica
+ancora che l'avvio è inibito. Il nuovo worker conserva il vecchio permesso
+nel registro, usa lo stesso UUID con una nuova riserva e pubblica il file
+con lo SHA-256 atteso. La nuova tabella del registro si aggiunge con una
+migrazione che conserva le righe già presenti.
+
+Un terzo collaudo invia `SIGKILL` all'autorità appena registrata la
+scrittura del primo blocco di un file di due blocchi. Il successore
+conserva il prefisso del registro, scrive solo il blocco restante e
+accoda una sola pubblicazione. Il file risultante ha lo SHA-256 atteso.
+
+Il collaudo della pubblicazione invia `SIGKILL` all'autorità due volte,
+prima dopo la risposta all'accodamento e poi dopo la ricevuta di
+pulizia del sorgente. Il trasferimento termina con un unico job di
+commit, una pulizia per endpoint e lo SHA-256 atteso.
+
+Due collaudi interrompono il worker durante la prima scrittura.
+Nel primo il ricevente ha salvato il blocco prima dell'interruzione,
+nel secondo la richiesta è rimasta nel registro del mittente. Il
+successore verifica rispettivamente la presenza e l'assenza del blocco.
+Entrambi i trasferimenti pubblicano un solo file con lo SHA-256 atteso.
 
 La suite completa precedente agli ultimi due fix del pool passa 841 test,
 con 21 esclusioni di piattaforma; la ricevuta distingue questa baseline dalla

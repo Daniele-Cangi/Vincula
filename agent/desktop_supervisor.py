@@ -518,7 +518,7 @@ def request(directory, payload, timeout=2):
         emergency = True
     # Permission drift must not remove the owner's emergency stop capability.
     # The server still authenticates the token and never permits unsafe prepare/commit.
-    directory = Path(directory).resolve() if emergency else desktop_security.private_directory(directory)
+    directory = Path(directory).resolve() if emergency else desktop_security.private_directory(directory, create=False)
     endpoint_path = directory / "endpoint.json"
     if not emergency:
         desktop_security.private_file(endpoint_path)
