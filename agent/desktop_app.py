@@ -245,6 +245,24 @@ def watch_input(stopped):
         stopped.set()
 
 
+def group_port(facts, primary):
+    allowed = {}
+    for node, observation in facts.items():
+        preferred = observation["port"]
+        ports = observation.get("allowed_ports", [preferred])
+        if (not isinstance(ports, list) or not 1 <= len(ports) <= 9 or ports[0] != preferred
+                or any(type(port) is not int or not 1024 <= port <= 65535 for port in ports)
+                or type(preferred) is not int or len(ports) != len(set(ports))):
+            raise ValueError("Invalid desktop port policy from a group member.")
+        allowed[node] = ports
+    available = facts[primary].get("available_ports", [facts[primary]["port"]])
+    if (not isinstance(available, list) or len(available) > len(allowed[primary])
+            or any(type(port) is not int or port not in allowed[primary] for port in available)):
+        raise ValueError("Invalid primary desktop port inspection.")
+    common = set.intersection(*(set(ports) for ports in allowed.values()))
+    return next((port for port in allowed[primary] if port in common and port in available), None)
+
+
 async def run(stopped, output):
     controller = transport = None
     stop_task = None
@@ -283,11 +301,22 @@ async def run(stopped, output):
         pin = desktop_ssh.implementation_digest()
         if any(row.get("node_id") != node or row.get("helper_sha256") != pin for node, row in facts.items()):
             raise ValueError("Desktop helpers differ from the installed release.")
-        if len({row.get("port") for row in facts.values()}) != 1:
-            raise ValueError("Desktop nodes must use the same authorized data port.")
-        provisioned = await batch({node: {"action": "provision", "node_id": node, "session_id": session,
-            "desktop": before["registry"]["desktop"], "expected_revision": facts[node]["revision"]} for node in members})
+        primary = catalog.desktop.primary
+        port = group_port(facts, primary)
+        if port is None:
+            failure_message = "Nessuna porta Deskflow libera e autorizzata su tutti i nodi."
+            raise ValueError(failure_message)
+        if port != facts[primary]["port"]:
+            output.send("starting", f"Porta Deskflow alternativa per questa sessione: TCP {port}.")
+        proposals = {}
+        for node in members:
+            proposals[node] = {"action": "provision", "node_id": node, "session_id": session,
+                               "desktop": before["registry"]["desktop"], "expected_revision": facts[node]["revision"]}
+            if port != facts[node]["port"]:
+                proposals[node]["port"] = port
+        provisioned = await batch(proposals)
         if any(row.get("node_id") != node or row.get("session_id") != session or row.get("helper_sha256") != pin
+               or row.get("port") != proposals[node].get("port")
                for node, row in provisioned.items()):
             raise ValueError("The provision receipt does not identify the selected node and release.")
         group = backend.GroupManifest(session, catalog.desktop.primary,

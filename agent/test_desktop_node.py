@@ -5,6 +5,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import socket
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -44,6 +45,25 @@ class NodeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     node.execute(dict(self.request, **{field: "caller-controlled"}))
                 catalog.assert_not_called()
+
+    def test_port_probe_skips_a_real_busy_socket(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+            blocker.bind(("127.0.0.1", 0))
+            blocker.listen()
+            occupied = blocker.getsockname()[1]
+            self.assertEqual(node.available_ports([occupied]), [])
+        self.assertEqual(node.available_ports([occupied]), [occupied])
+
+    def test_port_override_requires_a_private_policy(self):
+        config = {"port": 24807}
+        with patch.object(node, "private_read", side_effect=FileNotFoundError):
+            self.assertEqual(node.session_port(config, {}), 24807)
+            with self.assertRaisesRegex(ValueError, "outside the owner policy"):
+                node.session_port(config, {"port": 31807})
+        with patch.object(node, "private_read", return_value=b'{"version":1,"fallback_ports":[31807]}'):
+            self.assertEqual(node.session_port(config, {"port": 31807}), 31807)
+            with self.assertRaisesRegex(ValueError, "outside the owner policy"):
+                node.session_port(config, {"port": 31808})
 
     def test_a_paired_primary_supplies_the_layout_and_uses_its_authenticated_address(self):
         registry = node.node_registry.Registry(self.local, (node.node_registry.Node(self.local, "Local", "linux"),))

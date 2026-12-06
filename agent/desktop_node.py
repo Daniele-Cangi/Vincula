@@ -31,6 +31,10 @@ import node_registry
 import nodes
 
 
+PORT_POLICY = "desktop-ports.json"
+MAX_FALLBACK_PORTS = 8
+
+
 def home():
     if sys.platform == "win32":
         return Path(os.environ["LOCALAPPDATA"]) / "Vincula-Desktop"
@@ -83,6 +87,45 @@ def deployment():
     return value, artifact, engine
 
 
+def allowed_ports(preferred):
+    """Read the owner's pre-authorized per-session alternatives."""
+    try:
+        policy = desktop_ssh.decode(private_read(home() / PORT_POLICY, 2048))
+    except FileNotFoundError:
+        return [preferred]
+    managed.require(isinstance(policy, dict) and set(policy) == {"version", "fallback_ports"}
+                    and type(policy["version"]) is int and policy["version"] == 1,
+                    "Invalid desktop port policy.")
+    ports = policy["fallback_ports"]
+    managed.require(isinstance(ports, list) and len(ports) <= MAX_FALLBACK_PORTS
+                    and all(type(port) is int and 1024 <= port <= 65535 for port in ports)
+                    and len(set(ports)) == len(ports) and preferred not in ports,
+                    "Invalid desktop fallback ports.")
+    return [preferred, *ports]
+
+
+def available_ports(ports):
+    """Probe the same IPv4 wildcard that the approved primary uses."""
+    available = []
+    for port in ports:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            if sys.platform == "win32":
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            try:
+                listener.bind(("0.0.0.0", port))
+            except OSError:
+                continue
+            available.append(port)
+    return available
+
+
+def session_port(config, message):
+    port = message.get("port", config["port"])
+    managed.require(type(port) is int and port in allowed_ports(config["port"]),
+                    "The selected desktop port is outside the owner policy.")
+    return port
+
+
 @dataclass(frozen=True)
 class PairedOrigin:
     grant: str
@@ -118,9 +161,13 @@ def inspect(request, *, core_catalog=None):
     endpoint = supervisor.request(desktop_ssh.default_directory(), {"action": "status"})
     managed.require(endpoint.get("ok") is True and endpoint["session"]["state"] not in supervisor.ACTIVE,
                     "Stop the existing desktop group before starting another.")
-    return {"node_id": request["node_id"], "revision": before["revision"],
-            "family": artifact.manifest.platform, "helper_sha256": desktop_ssh.implementation_digest(),
-            "port": config["port"]}
+    ports = allowed_ports(config["port"])
+    result = {"node_id": request["node_id"], "revision": before["revision"],
+              "family": artifact.manifest.platform, "helper_sha256": desktop_ssh.implementation_digest(),
+              "port": config["port"], "allowed_ports": ports}
+    if artifact.manifest.platform == "windows":
+        result["available_ports"] = available_ports(ports)
+    return result
 
 
 def authenticated_primary_address(connection):
@@ -161,7 +208,7 @@ def paired_layout(layout, registry, pairing, node_id):
 
 
 def provision(request, *, pairing=None):
-    managed.require(set(request) == {"action", "node_id", "session_id", "desktop", "expected_revision"},
+    managed.require(set(request) - {"port"} == {"action", "node_id", "session_id", "desktop", "expected_revision"},
                     "Invalid provisioning fields.")
     node_id, session = request["node_id"], request["session_id"]
     desktop_ssh.canonical_uuid(node_id)
@@ -178,6 +225,7 @@ def provision(request, *, pairing=None):
     else:
         address = paired_layout(request["desktop"], nodes.validate(before["registry"]), pairing, node_id)
     config, artifact, engine = deployment()
+    port = session_port(config, request)
     status = supervisor.request(desktop_ssh.default_directory(), {"action": "status"})
     managed.require(status.get("ok") is True and status["session"]["state"] not in supervisor.ACTIVE,
                     "A desktop session already owns this node.")
@@ -205,9 +253,14 @@ def provision(request, *, pairing=None):
                "revision": before["revision"], "pin": public["fingerprint_sha256"]}
     if pairing is not None:
         receipt.update(core_grant=pairing.grant, primary_address=address)
+    if "port" in request:
+        receipt["port"] = port
     supervisor.atomic_json(profile / "provision.json", receipt)
-    return {"node_id": node_id, "session_id": session, "revision": before["revision"],
-            "pin": receipt["pin"], "helper_sha256": desktop_ssh.implementation_digest()}
+    reply = {"node_id": node_id, "session_id": session, "revision": before["revision"],
+             "pin": receipt["pin"], "helper_sha256": desktop_ssh.implementation_digest()}
+    if "port" in receipt:
+        reply["port"] = port
+    return reply
 
 
 def route_address(registry, primary):
@@ -243,12 +296,15 @@ def configure(request, *, pairing=None):
         expected["core_grant"] = pairing.grant
     if session_layout:
         expected["primary_address"] = receipt["primary_address"]
+    if "port" in receipt:
+        expected["port"] = receipt["port"]
     managed.require(receipt == expected, "The group differs from the local provision receipt.")
     desktop = node_registry.desktop_from_config(layout, None)
     managed.require(group.clipboard == desktop.clipboard and group.primary == desktop.primary
                     and {(s.node_id, s.x, s.y) for s in group.screens}
                     == {(s.node_id, s.x, s.y) for s in desktop.members}, "The desktop layout changed.")
     config, artifact, engine = deployment()
+    port = session_port(config, receipt)
     primary_address = None
     if node_id != group.primary:
         primary_address = (receipt["primary_address"] if session_layout else
@@ -256,12 +312,12 @@ def configure(request, *, pairing=None):
     bind = "0.0.0.0"
     if primary_address is not None:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
-            route.connect((primary_address, config["port"]))  # Select source address; send no datagram.
+            route.connect((primary_address, port))  # Select source address; send no datagram.
             bind = route.getsockname()[0]
     paths = deskflow.LocalPaths(artifact.manifest.platform, config["artifact_root"], str(profile),
                                str(profile / "tls/identity.pem"))
     prepared = deskflow.compile_profile(group, node_id, artifact, paths,
-                                        deskflow.NetworkProfile(bind, config["port"], primary_address))
+                                        deskflow.NetworkProfile(bind, port, primary_address))
     for name, text in prepared.files:
         path = profile / name
         security.private_directory(path.parent)
