@@ -46,6 +46,30 @@ silenziosamente il motore: mostra il prerequisito mancante e termina senza
 avviare il gruppo. L'[installer verificato](desktop-install.md) e il servizio
 grafico opzionale sono disponibili; il Core rimane separato.
 
+### Recupero della porta dati all’avvio
+
+La porta in `deployment.json` resta quella preferita. Ogni nodo può
+autorizzare fino a otto alternative nel file privato `desktop-ports.json`
+accanto al deployment. Per esempio:
+
+```json
+{"version": 1, "fallback_ports": [31807]}
+```
+
+Il gruppo sceglie, nell’ordine dichiarato dal primario, la prima porta
+consentita da tutti i membri e disponibile sul Lenovo. La verifica del
+primario apre temporaneamente un socket TCP IPv4. La porta selezionata
+viaggia sul canale di controllo autenticato e viene salvata nella ricevuta
+privata della sessione. Ogni nodo ricontrolla la propria politica prima di
+generare il profilo Deskflow. I nodi con runtime precedente dichiarano
+soltanto la porta preferita.
+
+Il firewall del primario va predisposto per le porte autorizzate con gli
+stessi vincoli su eseguibile, interfacce e indirizzi. L’avvio del gruppo
+non modifica il firewall o il deployment. La sessione è pronta dopo gli
+handshake Deskflow con i pin TLS previsti. Un errore dopo la verifica della
+porta segue la procedura di arresto della sessione.
+
 ## Motore e limiti operativi
 
 La [patch Deskflow](../third_party/deskflow/README.md) usa profili e certificati

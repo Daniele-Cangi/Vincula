@@ -113,7 +113,7 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.release = asyncio.Event()
 
     def patches(self, stack, *, block_heartbeat=False, inspect_failure=False, delay_terminal=False,
-                lost_desktop=None):
+                lost_desktop=None, occupied_port=False, legacy_client=False):
         owner = self
         class Requests:
             def __init__(self, catalog):
@@ -125,10 +125,16 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
                 if action == "inspect":
                     if inspect_failure:
                         raise ValueError("Synthetic unavailable")
-                    return {"node_id": node, "helper_sha256": "b" * 64, "port": 24807, "revision": "c" * 64}
+                    result = {"node_id": node, "helper_sha256": "b" * 64, "port": 24807, "revision": "c" * 64}
+                    if occupied_port and (not legacy_client or node != owner.ids[2]):
+                        result["allowed_ports"] = [24807, 31807]
+                        if node == owner.ids[1]:
+                            result["available_ports"] = [31807]
+                    return result
                 if action == "provision":
                     return {"node_id": node, "session_id": payload["session_id"], "revision": "c" * 64,
-                            "helper_sha256": "b" * 64, "pin": str(owner.ids.index(node) + 1) * 64}
+                            "helper_sha256": "b" * 64, "pin": str(owner.ids.index(node) + 1) * 64,
+                            **({"port": payload["port"]} if "port" in payload else {})}
                 group = payload["group"]
                 settings = str(Path.cwd() / (node + ".conf"))
                 config = {"group": group, "node_id": node, "owner_consent": True,
@@ -188,6 +194,21 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.output.events[-1][2])
         self.assertEqual(self.output.events[-1][0], "failed")
         self.assertIn("Gruppo non disponibile", self.output.events[-1][1])
+
+    async def test_occupied_primary_port_is_replaced_for_all_three_members(self):
+        with ExitStack() as stack:
+            self.patches(stack, occupied_port=True, lost_desktop="timeout")
+            await asyncio.wait_for(app.run(self.stopped, self.output), 3)
+        requests = {node: payload["port"] for node, payload in self.calls if payload["action"] == "provision"}
+        self.assertEqual(requests, dict.fromkeys(self.ids, 31807))
+        self.assertTrue(any(state == "ready" for state, _, _ in self.output.events))
+
+    async def test_occupied_primary_port_requires_an_alternative_allowed_by_each_member(self):
+        with ExitStack() as stack:
+            self.patches(stack, occupied_port=True, legacy_client=True)
+            await app.run(self.stopped, self.output)
+        self.assertEqual({payload["action"] for _, payload in self.calls}, {"inspect"})
+        self.assertIn("Nessuna porta Deskflow libera", self.output.events[-1][1])
 
     async def test_group_reports_the_node_that_lost_control_or_readiness(self):
         self.document["nodes"][2]["label"] = "Kali di prova"
