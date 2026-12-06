@@ -321,10 +321,14 @@ def main(argv=None):
 
             discovery = discovery_client()
             if args.action == "devices-window":
-                from professional_inventory import local_inventory
+                from professional_inventory import ActiveArpPreferences, active_arp, arp_links, local_inventory
 
-                result = show_devices(discovery, device_controller_active, nearby_devices,
-                                      lambda: local_inventory(discovery.state))
+                def inventory():
+                    result = local_inventory(discovery.state)
+                    return {**result, "links": arp_links()}
+
+                result = show_devices(discovery, device_controller_active, nearby_devices, inventory,
+                                      active_arp, ActiveArpPreferences(discovery.state))
                 emit("device_window", **result)
             elif args.action == "devices-discover":
                 emit("candidates", **nearby_devices(discovery))

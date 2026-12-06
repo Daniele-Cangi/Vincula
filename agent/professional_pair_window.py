@@ -4,7 +4,9 @@
 """Desktop QR window for an explicitly selected Discovery controller."""
 
 from concurrent.futures import ThreadPoolExecutor
-from time import time
+from datetime import datetime
+from threading import Event
+from time import monotonic, time
 from uuid import uuid4
 
 
@@ -159,13 +161,20 @@ def inventory_values(row):
     source = row["source"]
     status = (leases.get(row["lease_state"], "Incerto") if source == "dhcp"
               else states.get(row["status"], "Incerto"))
-    return (row.get("name") or "—", row["address"], row["mac"], row["interface"] or "—", source.upper(), status)
+    label = "ARP attivo" if source == "arp-active" else source.upper()
+    if source == "arp-active" and row.get("collected_at"):
+        observed = datetime.fromisoformat(row["collected_at"]).astimezone()
+        status = f"{status} · {observed:%H:%M}"
+    return (row.get("name") or "Dispositivo sconosciuto", row["address"], row["mac"], row["interface"] or "—",
+            label, status)
 
 
-def show_devices(discovery, controller_status, search, inventory):
+def show_devices(discovery, controller_status, search, inventory, arp_scan, arp_preferences):
     """Offer one entry point for local discovery, QR and PC onboarding."""
     import tkinter as tk
     from tkinter import ttk
+
+    from professional_inventory import combine_inventory
 
     root = tk.Tk()
     root.title("Vincula · Aggiungi dispositivo")
@@ -202,7 +211,7 @@ def show_devices(discovery, controller_status, search, inventory):
     found = table("Associabili", (("name", "Dispositivo", 150), ("network", "Scheda locale", 185),
                               ("state", "Stato", 110)))
     network = table("In rete", (("name", "Nome", 139), ("address", "Indirizzo IP", 123), ("mac", "MAC", 117),
-                                ("interface", "Scheda locale", 91), ("source", "Fonte", 65), ("state", "Riscontro", 105)))
+                                ("interface", "Scheda locale", 91), ("source", "Fonte", 87), ("state", "Riscontro", 126)))
     paired = table("Associati", (("name", "Dispositivo", 155), ("presence", "Presenza", 115),
                                 ("address", "Indirizzo osservato", 175)))
     presence = ttk.Label(pane, text="Verifica del controller Discovery…", wraplength=480)
@@ -219,9 +228,30 @@ def show_devices(discovery, controller_status, search, inventory):
     pair_pc.grid(row=0, column=1, sticky="w", pady=(0, 6))
     pair = ttk.Button(controls, text="Associa con QR", state="disabled")
     pair.grid(row=1, column=1, sticky="w")
-    ttk.Button(controls, text="Chiudi", command=root.destroy).grid(row=1, column=2, sticky="e")
+    close_button = ttk.Button(controls, text="Chiudi")
+    close_button.grid(row=1, column=2, sticky="e")
 
-    executor = ThreadPoolExecutor(max_workers=1)
+    arp_controls = ttk.Frame(network.master)
+    arp_controls.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+    arp_controls.columnconfigure(0, weight=1)
+    arp_network = ttk.Combobox(arp_controls, state="readonly")
+    arp_network.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+    arp_button = ttk.Button(arp_controls, text="Cerca via ARP", state="disabled")
+    arp_button.grid(row=0, column=1, padx=(0, 6))
+    arp_auto = tk.BooleanVar(value=False)
+    arp_check = ttk.Checkbutton(arp_controls, variable=arp_auto, text="Ricerca automatica", state="disabled")
+    arp_check.grid(row=0, column=2)
+    arp_status = ttk.Label(arp_controls, wraplength=560)
+    arp_status.grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+    executor = ThreadPoolExecutor(max_workers=2)
+    arp_executor = ThreadPoolExecutor(max_workers=1)
+    arp_task = None
+    arp_cancel = Event()
+    arp_results, arp_last = {}, {}
+    timers = {}
+    scopes = []
+    passive_result = None
     scan_task = inventory_task = status_task = None
     in_pairing = False
     last_devices = None
@@ -231,11 +261,20 @@ def show_devices(discovery, controller_status, search, inventory):
     associated_message = "Lettura delle associazioni Discovery…"
     running = False
 
+    def close():
+        arp_cancel.set()
+        for timer in timers.values():
+            root.after_cancel(timer)
+        root.destroy()
+
+    close_button.configure(command=close)
+    root.protocol("WM_DELETE_WINDOW", close)
+
     def complete(selection, bind=None):
         outcome.update(selection=selection)
         if bind is not None:
             outcome["bind"] = bind
-        root.destroy()
+        close()
 
     menu = tk.Menu(advanced, tearoff=False)
     menu.add_command(label="Associa un PC con ticket", command=lambda: complete("pc"))
@@ -313,18 +352,73 @@ def show_devices(discovery, controller_status, search, inventory):
             message += " Alcune schede non hanno risposto."
         searched_message = message
 
-    def render_inventory(result):
+    def scope_key(scope):
+        return scope["profile"], scope["network"], scope["interface"], scope["bind"]
+
+    def current_scope():
+        index = arp_network.current()
+        return scopes[index] if 0 <= index < len(scopes) else None
+
+    def sync_arp_controls(_event=None):
+        scope = current_scope()
+        arp_auto.set(bool(scope and arp_preferences.enabled(scope)))
+        arp_button.configure(state="normal" if scope and arp_task is None else "disabled")
+        arp_check.configure(state="normal" if scope and scope["profile"] else "disabled")
+
+    def start_arp(scope=None):
+        nonlocal arp_task
+        scope = scope or current_scope()
+        if scope is None or arp_task is not None:
+            return
+        key = scope_key(scope)
+        arp_last[key] = monotonic()
+        arp_cancel.clear()
+        arp_task = (scope, arp_executor.submit(arp_scan, scope, arp_cancel.is_set))
+        arp_status.configure(text=f"Ricerca ARP su {scope['network']}…")
+        sync_arp_controls()
+
+    def schedule_arp():
+        current = monotonic()
+        for scope in scopes:
+            if current - arp_last.get(scope_key(scope), float("-inf")) >= 90 and arp_preferences.enabled(scope):
+                start_arp(scope)
+                break
+
+    def change_arp_auto():
+        scope = current_scope()
+        if scope is None:
+            return
+        try:
+            enabled = arp_auto.get()
+            arp_preferences.change(scope, enabled)
+            if enabled:
+                start_arp(scope)
+            elif arp_task is not None and arp_task[0] == scope:
+                arp_cancel.set()
+        except (OSError, ValueError):
+            arp_status.configure(text="Impossibile salvare la preferenza di ricerca ARP.")
+        sync_arp_controls()
+
+    def render_inventory_rows():
         nonlocal inventory_message
+        if passive_result is None:
+            return
+        result = passive_result
         selection = network.selection()
         selected_row = network.item(selection[0], "values") if selection else ()
         network.delete(*network.get_children())
-        for row in result["devices"]:
+        now = monotonic()
+        live_scopes = {scope_key(scope) for scope in scopes}
+        active = [row for key, (observed, rows) in arp_results.items()
+                  if now - observed < 180 and key in live_scopes for row in rows]
+        devices = combine_inventory(result["devices"], active)
+        for row in devices:
             values = inventory_values(row)
             item = network.insert("", "end", values=values)
             if values[1:5] == selected_row[1:5]:
                 network.selection_set(item)
-        count = len(result["devices"])
-        if not result["available"]:
+        count = len(devices)
+        if not result["available"] and not active:
             inventory_message = "Inventario di rete non disponibile."
         elif not count:
             inventory_message = "Nessun dispositivo nelle fonti disponibili."
@@ -333,6 +427,49 @@ def show_devices(discovery, controller_status, search, inventory):
         if result["available"] and result["partial"]:
             inventory_message += " Copertura parziale."
         inventory_message += " " + DHCP_MESSAGES[result["dhcp_status"]]
+
+    def render_inventory(result):
+        nonlocal scopes, passive_result
+        previous = current_scope()
+        scopes = result.get("links", [])
+        passive_result = result
+        arp_network.configure(values=[f"{scope['interface']} · {scope['network']}" for scope in scopes])
+        if arp_task is not None and arp_task[0] not in scopes:
+            arp_cancel.set()
+        if scopes:
+            if not previous and arp_task is None:
+                arp_status.configure(text="")
+            index = scopes.index(previous) if previous in scopes else next(
+                (i for i, scope in enumerate(scopes) if arp_preferences.enabled(scope)), 0)
+            arp_network.current(index)
+        else:
+            arp_network.set("")
+            arp_status.configure(text="Nessuna rete disponibile per la ricerca via ARP.")
+        current_keys = {scope_key(scope) for scope in scopes}
+        for cache in (arp_results, arp_last):
+            for key in cache.keys() - current_keys:
+                del cache[key]
+        sync_arp_controls()
+        render_inventory_rows()
+        if tabs.select() == str(network.master):
+            schedule_arp()
+
+    def render_arp(scope, result):
+        arp_results[scope_key(scope)] = (monotonic(), result["devices"])
+        details = {
+            "permission_required": "Ricerca ARP non disponibile senza l’accesso ARP di sistema.",
+            "unavailable": "La scheda non ha potuto inviare le richieste ARP.",
+            "unsupported": "Ricerca ARP non disponibile su questo sistema.",
+            "network_changed": "La rete selezionata è cambiata. Aggiorna l’inventario.",
+            "cancelled": "Ricerca ARP interrotta.",
+        }
+        state = result["status"]
+        message = details.get(state)
+        if message is None:
+            count = len(result["devices"])
+            message = (f"{count} riscontri ARP. {result['attempted']} indirizzi controllati su {result['total']}.")
+        arp_status.configure(text=message)
+        render_inventory_rows()
 
     def set_controls():
         inventory_tab = tabs.select() == str(network.master)
@@ -367,12 +504,26 @@ def show_devices(discovery, controller_status, search, inventory):
     def select_tab(_event=None):
         if tabs.select() == str(network.master):
             start_inventory()
+        else:
+            arp_cancel.set()
         set_controls()
 
     def render():
         nonlocal scan_task, inventory_task, status_task, last_devices, running, searched_message, inventory_message
-        nonlocal associated_message
+        nonlocal associated_message, arp_task
         changed = False
+        if arp_task is not None and arp_task[1].done():
+            scope, pending = arp_task
+            arp_task = None
+            try:
+                if scope in scopes:
+                    render_arp(scope, pending.result())
+                else:
+                    arp_status.configure(text="La rete selezionata è cambiata. Aggiorna l’inventario.")
+            except (ImportError, OSError, ValueError, KeyError, TypeError):
+                arp_status.configure(text="Ricerca ARP non disponibile. Controlla il runtime Discovery.")
+            sync_arp_controls()
+            changed = True
         if scan_task is not None and scan_task.done():
             try:
                 render_search(scan_task.result())
@@ -406,16 +557,16 @@ def show_devices(discovery, controller_status, search, inventory):
             changed = True
         if changed:
             set_controls()
-        root.after(100, render)
+        timers["render"] = root.after(100, render)
 
     def periodically():
         start_status()
-        root.after(6500, periodically)
+        timers["status"] = root.after(6500, periodically)
 
     def refresh_visible_inventory():
         if tabs.select() == str(network.master):
             start_inventory(background=True)
-        root.after(30000, refresh_visible_inventory)
+        timers["inventory"] = root.after(30000, refresh_visible_inventory)
 
     def associate():
         nonlocal in_pairing
@@ -428,6 +579,9 @@ def show_devices(discovery, controller_status, search, inventory):
             in_pairing = False
             start_status()
 
+    arp_network.bind("<<ComboboxSelected>>", sync_arp_controls)
+    arp_button.configure(command=start_arp)
+    arp_check.configure(command=change_arp_auto)
     found.bind("<<TreeviewSelect>>", selection_changed)
     tabs.bind("<<NotebookTabChanged>>", select_tab)
     retry.configure(command=start_search)
@@ -435,10 +589,12 @@ def show_devices(discovery, controller_status, search, inventory):
     pair.configure(command=associate)
     start_search()
     periodically()
-    root.after(30000, refresh_visible_inventory)
+    timers["inventory"] = root.after(30000, refresh_visible_inventory)
     render()
     try:
         root.mainloop()
     finally:
+        arp_cancel.set()
         executor.shutdown(wait=False, cancel_futures=True)
+        arp_executor.shutdown(wait=False, cancel_futures=True)
     return outcome

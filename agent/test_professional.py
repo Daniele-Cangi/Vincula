@@ -23,7 +23,8 @@ import resource_policy
 import wire_framing
 from professional import CORE, Discovery, _read_setup_plan, update_mirror, verify_runtime_artifact
 from professional_desktop import nearby_devices
-from professional_inventory import _resolvectl_dns, inventory_rows, inventory_segments, on_link_resolvers, ptr_name
+from professional_inventory import (ActiveArpPreferences, _resolvectl_dns, combine_inventory, inventory_rows,
+                                    inventory_segments, on_link_resolvers, ptr_name)
 from professional_pair_window import device_rows, inventory_values
 
 
@@ -69,6 +70,26 @@ class ProfessionalTests(TestCase):
         self.assertEqual([row["source"] for row in rows], ["arp", "dhcp"])
         self.assertEqual(inventory_values(rows[1]),
                          ("samsung-fixture", "192.0.2.42", "02:00:00:00:00:04", "—", "DHCP", "Lease attivo"))
+
+    def test_active_inventory_replaces_matching_cache_and_preserves_known_name(self):
+        row = {"address": "192.0.2.3", "mac": "02:00:00:00:00:03", "interface": "wifi"}
+        passive = {**row, "source": "arp", "name": "laptop", "status": "stale"}
+        active = {**row, "source": "arp-active", "status": "observed", "collected_at": "2026-12-06T18:43:00Z"}
+        result = combine_inventory([passive], [active])
+        self.assertEqual(result, [{**active, "name": "laptop"}])
+        self.assertEqual(inventory_values(result[0])[4], "ARP attivo")
+
+    def test_automatic_arp_opt_in_is_bound_to_profile_and_subnet(self):
+        scope = {"profile": "9e865350-69da-44fa-99e0-4512df9e369d", "network": "192.0.2.0/24"}
+        with TemporaryDirectory() as scratch:
+            preferences = ActiveArpPreferences(Path(scratch))
+            self.assertFalse(preferences.enabled(scope))
+            preferences.change(scope, True)
+            self.assertTrue(preferences.enabled(scope))
+            self.assertFalse(preferences.enabled({**scope, "profile": None}))
+            self.assertFalse(preferences.enabled({**scope, "network": "198.51.100.0/24"}))
+            preferences.change(scope, False)
+            self.assertFalse(preferences.enabled(scope))
 
     def test_device_search_returns_unassociated_candidates_and_partial_failure(self):
         interface_rows = {"interfaces": [{"name": "Wi-Fi", "address": "192.168.10.2"},
