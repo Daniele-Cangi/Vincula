@@ -21,7 +21,10 @@ from threading import Event, Thread
 from time import monotonic
 from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Desktop peers negotiate the installed bundle's pin. The GUI catalog may
+# include a newer nodes.py for owner-local features.
+desktop_runtime = Path(os.environ.get("VINCULA_DESKTOP_RUNTIME") or Path(__file__).resolve().parent)
+sys.path.insert(0, str(desktop_runtime))
 
 import desktop_backend as backend
 import desktop_coordinator
@@ -110,7 +113,7 @@ class NodeRequests:
         if len(raw) > 65536:
             raise ValueError("Desktop node request too large.")
         if node_id == self.catalog.local_id:
-            argv = [sys.executable, "-IB", str(Path(__file__).with_name("desktop_node.py"))]
+            argv = [sys.executable, "-IB", str(desktop_runtime / "desktop_node.py")]
         else:
             if node.route is None or not node.route.configured():
                 raise ValueError("A group member has no usable SSH route.")

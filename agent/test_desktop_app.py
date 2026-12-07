@@ -52,6 +52,32 @@ class AppPipeTests(unittest.TestCase):
             child.stdout.close()
             child.stderr.close()
 
+    def test_packaged_controller_uses_support_catalog_and_local_node_helper(self):
+        support = Path(app.__file__).resolve().parent
+        with TemporaryDirectory() as temporary:
+            gui = Path(temporary)
+            entry = gui / "desktop_app.py"
+            entry.write_bytes((support / "desktop_app.py").read_bytes())
+            (gui / "nodes.py").write_text("raise AssertionError('GUI catalog loaded by group')", encoding="utf-8")
+            probe = """import asyncio, runpy, sys
+from pathlib import Path
+from types import SimpleNamespace
+entry, support = map(Path, sys.argv[1:])
+sys.path.insert(0, str(entry.parent))
+app = runpy.run_path(str(entry))
+assert Path(app["nodes"].__file__).resolve().parent == support
+assert Path(app["desktop_ssh"].__file__).resolve().parent == support
+requests = app["NodeRequests"](SimpleNamespace(local_id="local", get=lambda _: None))
+async def exchange(argv, raw):
+    assert Path(argv[-1]) == support / "desktop_node.py"
+requests.exchange = exchange
+asyncio.run(requests("local", {"action": "inspect"}))
+"""
+            result = subprocess.run([sys.executable, "-IB", "-c", probe, str(entry), str(support)],
+                                    env=dict(os.environ, VINCULA_DESKTOP_RUNTIME=str(support)),
+                                    capture_output=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+
     def test_exit_with_gui_stdin_still_open_does_not_hold_a_buffered_lock(self):
         self.fixture("from desktop_app import watch_input;from threading import Event,Thread;"
                      "import time;Thread(target=watch_input,args=(Event(),),daemon=True).start();time.sleep(.15)")
