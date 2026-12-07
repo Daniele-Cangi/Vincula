@@ -313,10 +313,6 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main())
-
-
 MOBILE_CONTROLLERS = "mobile-controllers.json"
 MAX_MOBILE_CONTROLLERS = 8
 MOBILE_OPERATIONS = {"catalog", "submit", "read", "cancel"}
@@ -353,6 +349,13 @@ def mobile_uuid(value):
     return value
 
 
+def _valid_mobile_path(value):
+    if not isinstance(value, str) or not value.isprintable():
+        return False
+    path = Path(value)
+    return path.is_absolute() and not path.drive.startswith("\\") and ".." not in path.parts
+
+
 def mobile_controllers(root):
     from transfer_storage import _open
 
@@ -376,11 +379,8 @@ def mobile_controllers(root):
         label = entry["label"]
         if identifier in controllers or not isinstance(label, str) or not 1 <= len(label) <= 64 or not label.isprintable():
             raise ValueError("Invalid Mobile controller label or duplicate node.")
-        for field in ("python", "state", "profile"):
-            value = entry[field]
-            if (not isinstance(value, str) or not value.isprintable() or not Path(value).is_absolute()
-                    or Path(value).drive.startswith("\\") or ".." in Path(value).parts):
-                raise ValueError("Mobile paths must identify files and directories on this controller.")
+        if not all(_valid_mobile_path(entry[field]) for field in ("python", "state", "profile")):
+            raise ValueError("Mobile paths must identify files and directories on this controller.")
         controllers[identifier] = entry
     return controllers
 
@@ -399,11 +399,28 @@ def _mobile_operation(entry, operation, fields):
         reply = json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, UnicodeError) as error:
         raise ValueError("The paired Mobile controller is unavailable.") from error
+    if not isinstance(reply, dict):
+        raise ValueError("Invalid Mobile controller response.")
     if reply.get("associated") is False:
         return None
     if reply.get("associated") is not True or not isinstance(reply.get("value"), dict):
         raise ValueError("Invalid Mobile controller response.")
     return reply["value"]
+
+
+def _mobile_catalog(controllers):
+    if not controllers:
+        return []
+
+    def describe(entry):
+        try:
+            return _mobile_operation(entry, "catalog", {})
+        except ValueError:
+            return {"schema_version": 1, "node_id": entry["node_id"], "label": entry["label"],
+                    "platform": "android", "availability": "unavailable", "capabilities": []}
+
+    with ThreadPoolExecutor(max_workers=MAX_MOBILE_CONTROLLERS) as pool:
+        return [value for value in pool.map(describe, controllers.values()) if value is not None]
 
 
 def mobile_dispatch(root, operation, node_id=None, **fields):
@@ -413,16 +430,7 @@ def mobile_dispatch(root, operation, node_id=None, **fields):
     if operation == "catalog":
         if node_id is not None or fields:
             raise ValueError("Mobile catalog accepts no parameters.")
-        if not controllers:
-            return []
-        def describe(entry):
-            try:
-                return _mobile_operation(entry, "catalog", {})
-            except ValueError:
-                return {"schema_version": 1, "node_id": entry["node_id"], "label": entry["label"],
-                        "platform": "android", "availability": "unavailable", "capabilities": []}
-        with ThreadPoolExecutor(max_workers=MAX_MOBILE_CONTROLLERS) as pool:
-            return [value for value in pool.map(describe, controllers.values()) if value is not None]
+        return _mobile_catalog(controllers)
     entry = controllers.get(mobile_uuid(node_id))
     if entry is None:
         raise ValueError("Mobile node is not assigned to this controller.")
@@ -430,12 +438,15 @@ def mobile_dispatch(root, operation, node_id=None, **fields):
     if set(fields) != expected:
         raise ValueError("Invalid Mobile job fields.")
     mobile_uuid(fields["job_id"])
-    if operation == "submit":
-        if (not isinstance(fields["capability"], str)
-                or not re.fullmatch(r"[a-z][a-z0-9._-]{0,63}", fields["capability"])
-                or type(fields["expires_at"]) is not int):
-            raise ValueError("Invalid Mobile job capability or deadline.")
+    if operation == "submit" and (not isinstance(fields["capability"], str)
+                                  or not re.fullmatch(r"[a-z][a-z0-9._-]{0,63}", fields["capability"])
+                                  or type(fields["expires_at"]) is not int):
+        raise ValueError("Invalid Mobile job capability or deadline.")
     result = _mobile_operation(entry, operation, fields)
     if result is None:
         raise ValueError("Mobile node is no longer associated.")
     return result
+
+
+if __name__ == "__main__":
+    sys.exit(main())

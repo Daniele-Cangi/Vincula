@@ -35,6 +35,24 @@ class MobileGatewayTests(unittest.TestCase):
                 run.assert_not_called()
 
 
+    def test_invalid_adapter_envelope_leaves_other_mobile_nodes_available(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "mobile-jobs.sqlite3").touch()
+            entries = [{"node_id": str(uuid4()), "label": label,
+                        "python": str(root / "python"), "profile": str(root / "discovery"),
+                        "state": str(root)} for label in ("One", "Two")]
+
+            def adapter(argv, *, input, **options):
+                entry = json.loads(input)["entry"]
+                reply = None if entry["label"] == "One" else {"associated": True, "value": {"label": "Two"}}
+                return SimpleNamespace(returncode=0, stdout=json.dumps(reply).encode())
+
+            with patch.object(caps.subprocess, "run", side_effect=adapter):
+                one, two = caps._mobile_catalog({entry["node_id"]: entry for entry in entries})
+            self.assertEqual(one["availability"], "unavailable")
+            self.assertEqual(two, {"label": "Two"})
+
     def test_mobile_rpc_rejects_replaced_core_database_before_opening_provider(self):
         with TemporaryDirectory() as directory:
             database = Path(directory) / "jobs.sqlite3"

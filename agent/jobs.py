@@ -506,13 +506,17 @@ def _dispatch_batch(payload):
     return results
 
 
+def _dispatch_mobile(payload):
+    binding = transaction(read_only=True) if _EXPECTED_CORE_STATE.get() is not None else nullcontext()
+    with binding:
+        return capabilities.mobile_dispatch(ROOT, **payload)
+
+
 def dispatch(action, **payload):
-    if action == "copy-runtime":
-        return copy_runtime_api.dispatch(LOCAL_RUNTIME, **payload)
-    if action == "copy-binding":
-        return copy_endpoint_runtime.dispatch(LOCAL_RUNTIME, **payload)
-    if action == "copy-metadata":
-        return large_copy_runtime.dispatch(LOCAL_RUNTIME, **payload)
+    copy_api = {"copy-runtime": copy_runtime_api, "copy-binding": copy_endpoint_runtime,
+                "copy-metadata": large_copy_runtime}.get(action)
+    if copy_api is not None:
+        return copy_api.dispatch(LOCAL_RUNTIME, **payload)
     if action == "large-files":
         if payload.get("operation") in {"block-read", "block-write", "verify-block"}:
             raise ValueError("Use the bounded binary large-file entrypoint.")
@@ -527,9 +531,7 @@ def dispatch(action, **payload):
     if action == "capability":
         return dispatch_capability(**payload)
     if action == "mobile":
-        binding = transaction(read_only=True) if _EXPECTED_CORE_STATE.get() is not None else nullcontext()
-        with binding:
-            return capabilities.mobile_dispatch(ROOT, **payload)
+        return _dispatch_mobile(payload)
     if action == "files":
         return _dispatch_files(payload)
     if action == "discover":

@@ -468,6 +468,26 @@ def _paired_desktop(route, node_id, family):
     return {"state": "unavailable"}
 
 
+def _probe_paired(checks, selection, node_id, *, policy_only):
+    family = selection.entry["family"]
+    try:
+        info = node_ssh.core_node_info(selection.route, node_id, family)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return _failed_checks(checks, "probe_failed", False)
+    checks["ssh"] = {"state": "authenticated"}
+    checks["identity"] = {"state": "match"}
+    checks["helper"] = {"state": "compatible_protocol", "protocol_version": info["protocol_version"]}
+    if info.get("mode") in ("ask", "full") and type(info.get("native_execution_enabled")) is bool:
+        checks["policy"] = {"state": "observed", "mode": info["mode"],
+                            "native_enabled": info["native_execution_enabled"]}
+    worker = info.get("worker")
+    if isinstance(worker, dict) and worker.get("fresh") is True:
+        checks["worker"] = {"state": "observed", "protocol_version": worker.get("protocol_version")}
+    if not policy_only:
+        checks["desktop"] = _paired_desktop(selection.route, node_id, family)
+    return checks
+
+
 def _probe(selection, path, node_id, *, policy_only=False):
     local = node_id == selection.snapshot["registry"]["local"]
     checks = {"ssh": {"state": "unchecked"}, "identity": {"state": "unchecked"},
@@ -489,26 +509,15 @@ def _probe(selection, path, node_id, *, policy_only=False):
         checks["ssh"]["reason"] = "local_identity_unavailable"
         return checks
     elif selection.route.core_state_id is not None:
-        try:
-            info = node_ssh.core_node_info(selection.route, node_id, selection.entry["family"])
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return _failed_checks(checks, "probe_failed", local)
-        checks["ssh"] = {"state": "authenticated"}
-        checks["identity"] = {"state": "match"}
-        checks["helper"] = {"state": "compatible_protocol", "protocol_version": info["protocol_version"]}
-        if info.get("mode") in ("ask", "full") and type(info.get("native_execution_enabled")) is bool:
-            checks["policy"] = {"state": "observed", "mode": info["mode"],
-                                "native_enabled": info["native_execution_enabled"]}
-        worker = info.get("worker")
-        if isinstance(worker, dict) and worker.get("fresh") is True:
-            checks["worker"] = {"state": "observed", "protocol_version": worker.get("protocol_version")}
-        if not policy_only:
-            checks["desktop"] = _paired_desktop(selection.route, node_id, selection.entry["family"])
-        return checks
+        return _probe_paired(checks, selection, node_id, policy_only=policy_only)
     else:
         command = _remote_launcher(selection.entry["family"])
         argv = [node_ssh.executable("ssh"), "-T", *node_ssh.OPTIONS, *selection.route.options,
                 selection.route.destination, command]
+    return _probe_interpreter(checks, argv, path, node_id, local=local, policy_only=policy_only)
+
+
+def _probe_interpreter(checks, argv, path, node_id, *, local, policy_only):
     nonce = secrets.token_hex(16)
     # The mode-only read uses the fixed SQLite probe after host authentication.
     # Installed-helper compatibility is a separate observation for Verify Node.
