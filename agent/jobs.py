@@ -6,7 +6,7 @@
 import argparse
 import base64
 import errno
-from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
 import io
@@ -507,9 +507,11 @@ def _dispatch_batch(payload):
 
 
 def _dispatch_mobile(payload):
-    binding = transaction(read_only=True) if _EXPECTED_CORE_STATE.get() is not None else nullcontext()
-    with binding:
-        return capabilities.mobile_dispatch(ROOT, **payload)
+    if _EXPECTED_CORE_STATE.get() is not None:
+        # Validate this route before calling Mobile's separate job store.
+        with transaction(read_only=True):
+            pass
+    return capabilities.mobile_dispatch(ROOT, **payload)
 
 
 def dispatch(action, **payload):

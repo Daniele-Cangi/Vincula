@@ -67,6 +67,27 @@ class MobileGatewayTests(unittest.TestCase):
                 jobs._EXPECTED_CORE_STATE.reset(expected)
 
 
+    def test_mobile_bridge_releases_core_read_before_opening_provider(self):
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "jobs.sqlite3"
+            state_id = str(uuid4())
+            jobs.initialize_schema(database, state_id=state_id)
+
+            def provider(*args, **kwargs):
+                with jobs.transaction() as db:
+                    jobs.set_mode(db, "full")
+                return []
+
+            expected = jobs._EXPECTED_CORE_STATE.set(state_id)
+            try:
+                with patch.object(jobs, "DATABASE", database), patch.object(jobs.capabilities, "mobile_dispatch",
+                                                                           side_effect=provider):
+                    self.assertEqual(jobs.dispatch("mobile", operation="catalog"), [])
+                    with jobs.transaction(read_only=True) as db:
+                        self.assertEqual(jobs.mode(db), "full")
+            finally:
+                jobs._EXPECTED_CORE_STATE.reset(expected)
+
 class MobileCatalogTests(unittest.IsolatedAsyncioTestCase):
     async def test_declared_phone_is_routed_to_unique_registered_host(self):
         first, second, phone = (str(uuid4()) for _ in range(3))
