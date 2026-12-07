@@ -3,6 +3,7 @@
 
 """Local registry and isolated launcher for operator-installed capabilities."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stdout
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
@@ -12,6 +13,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -309,6 +311,141 @@ def main():
         print(f"{type(error).__name__}: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+MOBILE_CONTROLLERS = "mobile-controllers.json"
+MAX_MOBILE_CONTROLLERS = 8
+MOBILE_OPERATIONS = {"catalog", "submit", "read", "cancel"}
+MOBILE_DRIVER = """
+import json
+from pathlib import Path
+import sys
+from core_mobile_adapter import MobileNode
+from mobile_jobs import Jobs
+
+request = json.load(sys.stdin)
+entry = request["entry"]
+database = Path(entry["state"]) / "mobile-jobs.sqlite3"
+node = MobileNode(Jobs(database), Path(entry["profile"]), entry["node_id"], entry["label"])
+if not node.registered():
+    print(json.dumps({"associated": False}))
+else:
+    action = request["operation"]
+    if action == "catalog":
+        value = node.descriptor()
+    elif action == "submit":
+        value = node.submit(request["job_id"], request["capability"], request["expires_at"])
+    elif action == "read":
+        value = node.read(request["job_id"])
+    else:
+        value = node.cancel(request["job_id"])
+    print(json.dumps({"associated": True, "value": value}, ensure_ascii=True, allow_nan=False))
+"""
+
+
+def mobile_uuid(value):
+    if not isinstance(value, str) or str(UUID(value)) != value:
+        raise ValueError("A canonical Mobile UUID is required.")
+    return value
+
+
+def _valid_mobile_path(value):
+    if not isinstance(value, str) or not value.isprintable():
+        return False
+    path = Path(value)
+    return path.is_absolute() and not path.drive.startswith("\\") and ".." not in path.parts
+
+
+def mobile_controllers(root):
+    from transfer_storage import _open
+
+    try:
+        with _open(root / MOBILE_CONTROLLERS, private=True) as stream:
+            raw = stream.read(MAX_MANIFEST_BYTES + 1)
+    except FileNotFoundError:
+        return {}
+    if len(raw) > MAX_MANIFEST_BYTES:
+        raise ValueError("Mobile controller configuration exceeds its limit.")
+    document = json.loads(raw)
+    if (not isinstance(document, dict) or set(document) != {"version", "controllers"}
+            or type(document["version"]) is not int or document["version"] != 1
+            or not isinstance(document["controllers"], list) or len(document["controllers"]) > MAX_MOBILE_CONTROLLERS):
+        raise ValueError("Invalid Mobile controller configuration.")
+    controllers = {}
+    for entry in document["controllers"]:
+        if not isinstance(entry, dict) or set(entry) != {"node_id", "label", "python", "state", "profile"}:
+            raise ValueError("Invalid Mobile controller entry.")
+        identifier = mobile_uuid(entry["node_id"])
+        label = entry["label"]
+        if identifier in controllers or not isinstance(label, str) or not 1 <= len(label) <= 64 or not label.isprintable():
+            raise ValueError("Invalid Mobile controller label or duplicate node.")
+        if not all(_valid_mobile_path(entry[field]) for field in ("python", "state", "profile")):
+            raise ValueError("Mobile paths must identify files and directories on this controller.")
+        controllers[identifier] = entry
+    return controllers
+
+
+def _mobile_operation(entry, operation, fields):
+    database = Path(entry["state"]) / "mobile-jobs.sqlite3"
+    if not database.is_file():
+        raise ValueError("The paired Mobile controller is unavailable.")
+    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+    try:
+        result = subprocess.run([entry["python"], "-IB", "-c", MOBILE_DRIVER],
+                                input=json.dumps({"entry": entry, "operation": operation, **fields}).encode(),
+                                capture_output=True, timeout=4, **flags)
+        if result.returncode or len(result.stdout) > 32768:
+            raise ValueError("The paired Mobile controller could not complete the request.")
+        reply = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+        raise ValueError("The paired Mobile controller is unavailable.") from error
+    if not isinstance(reply, dict):
+        raise ValueError("Invalid Mobile controller response.")
+    if reply.get("associated") is False:
+        return None
+    if reply.get("associated") is not True or not isinstance(reply.get("value"), dict):
+        raise ValueError("Invalid Mobile controller response.")
+    return reply["value"]
+
+
+def _mobile_catalog(controllers):
+    if not controllers:
+        return []
+
+    def describe(entry):
+        try:
+            return _mobile_operation(entry, "catalog", {})
+        except ValueError:
+            return {"schema_version": 1, "node_id": entry["node_id"], "label": entry["label"],
+                    "platform": "android", "availability": "unavailable", "capabilities": []}
+
+    with ThreadPoolExecutor(max_workers=MAX_MOBILE_CONTROLLERS) as pool:
+        return [value for value in pool.map(describe, controllers.values()) if value is not None]
+
+
+def mobile_dispatch(root, operation, node_id=None, **fields):
+    if operation not in MOBILE_OPERATIONS:
+        raise ValueError("Unsupported Mobile operation.")
+    controllers = mobile_controllers(root)
+    if operation == "catalog":
+        if node_id is not None or fields:
+            raise ValueError("Mobile catalog accepts no parameters.")
+        return _mobile_catalog(controllers)
+    entry = controllers.get(mobile_uuid(node_id))
+    if entry is None:
+        raise ValueError("Mobile node is not assigned to this controller.")
+    expected = {"job_id", "capability", "expires_at"} if operation == "submit" else {"job_id"}
+    if set(fields) != expected:
+        raise ValueError("Invalid Mobile job fields.")
+    mobile_uuid(fields["job_id"])
+    if operation == "submit" and (not isinstance(fields["capability"], str)
+                                  or not re.fullmatch(r"[a-z][a-z0-9._-]{0,63}", fields["capability"])
+                                  or type(fields["expires_at"]) is not int):
+        raise ValueError("Invalid Mobile job capability or deadline.")
+    result = _mobile_operation(entry, operation, fields)
+    if result is None:
+        raise ValueError("Mobile node is no longer associated.")
+    return result
 
 
 if __name__ == "__main__":

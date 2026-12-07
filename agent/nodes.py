@@ -262,16 +262,83 @@ def invitation_json(text):
         raise ValueError("The public invitation is nested too deeply.") from None
 
 
-def node_check_request(request, path):
+def node_access_request(request, path):
+    """Expose the owner-local policy switch and authenticated peer observations."""
+    change = request["action"] == "access_set"
+    fields = {"node_id", "expected_revision"}
+    if change:
+        fields |= {"mode", "expected_mode", "expected_state_id"}
+    request_fields(request, fields, fields)
+    if change:
+        # Keep the registry stable until the local policy transaction commits.
+        with edit_lock(path):
+            return local_access(request, access_selection(request, path), change=True)
+    before = access_selection(request, path)
+    if request["node_id"] == before["registry"]["local"]:
+        return local_access(request, before, change=False)
+    report = node_check_request({"action": "enrollment_check", "node_id": request["node_id"],
+                                 "expected_revision": before["revision"]}, path, policy_only=True)
+    checks = report["node_check"]["checks"]
+    policy = checks["policy"]
+    mode = policy["mode"] if (checks["ssh"]["state"] == "authenticated"
+                             and checks["identity"]["state"] == "match"
+                             and policy["state"] == "observed") else None
+    return access_reply(request, mode)
+
+
+def access_selection(request, path):
+    before = snapshot(path)
+    if before["registry"] is None:
+        raise ValueError("Registra questo computer prima di leggere la modalità di accesso.")
+    if request["expected_revision"] != before["revision"]:
+        raise ConflictError("Il catalogo dei nodi è cambiato.")
+    selected_node(before["registry"], request["node_id"])
+    return before
+
+
+def access_reply(request, mode, state_id=None):
+    return {"ok": True, "access": {"node_id": request["node_id"], "revision": request["expected_revision"],
+                                   "mode": mode, "state_id": state_id}}
+
+
+def local_access(request, before, *, change):
+    if request["node_id"] != before["registry"]["local"]:
+        raise ValueError("Puoi cambiare la modalità solo su questo dispositivo.")
+    if change and any(request[key] not in ("ask", "full") for key in ("mode", "expected_mode")):
+        raise ValueError("Scegli Ask o Full.")
+    import sqlite3
+    try:
+        import jobs
+    except ImportError:
+        raise ValueError("Aggiorna il runtime Vincula per gestire l’accesso agente.") from None
+    try:
+        with jobs.transaction(read_only=not change) as db:
+            state_id = jobs.resource_policy.state_id(db)
+            mode = jobs.mode(db)
+            if mode not in ("ask", "full"):
+                raise ValueError("La modalità di accesso locale non è valida.")
+            if change:
+                if (state_id, mode) != (request["expected_state_id"], request["expected_mode"]):
+                    raise ConflictError("La modalità o lo stato Core sono cambiati.")
+                jobs.set_mode(db, request["mode"])
+                mode = request["mode"]
+    except sqlite3.Error:
+        raise ValueError("La modalità di accesso locale non è disponibile. Aggiorna e riprova.") from None
+    return access_reply(request, mode, state_id)
+
+
+def node_check_request(request, path, *, policy_only=False):
     request_fields(request, {"node_id"}, {"node_id", "expected_revision"})
     try:
         import node_enrollment
         import node_probe
     except ModuleNotFoundError:
         raise ValueError("The node-check runtime is incomplete. Update Vincula before checking nodes.") from None
+    selection = {"node_id": request["node_id"], "expected_revision": request["expected_revision"]}
+    if policy_only:
+        selection["policy_only"] = True
     try:
-        return node_probe.check_node(path, node_id=request["node_id"],
-                                     expected_revision=request["expected_revision"])
+        return node_probe.check_node(path, **selection)
     except node_enrollment.EnrollmentConflict as error:
         raise ConflictError(str(error)) from None
 
@@ -341,6 +408,8 @@ def execute(request, path, *, fresh=False):
     # process-wide Windows mutex. Local edits retain their original guard.
     if not isinstance(request, dict) or not isinstance(request.get("action"), str):
         raise ValueError("Specify a JSON object with an action.")
+    if request["action"] in {"access_get", "access_set"}:
+        return node_access_request(request, Path(path))
     if request["action"] == "enrollment_check":
         return node_check_request(request, Path(path))
     if request["action"] in {"setup_plan", "setup_apply"}:

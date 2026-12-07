@@ -77,6 +77,10 @@ require their own owner opt-in; automatic relaunch after an uncertain crash rema
 - **Ask:** new work requires destination approval; native approval binds the exact manifest.
 - **Full:** delegated work proceeds without a confirmation for every command.
 
+On Windows and Ubuntu, open **Nodi → Questo dispositivo → Accesso agente**, choose Ask or Full and select
+**Applica**. Selecting a remote computer shows its reported mode in read-only form. The switch uses the current
+Core policy and keeps the configured OS rights, native execution setting and file grants.
+
 The operator chooses the profile and explicitly enables general native execution when wanted. Updating an existing installation does not
 silently expand that delegation. Full operates within the worker account's normal OS rights, without automatic elevation or an OS sandbox.
 Structured file-root grants do not restrict arbitrary native programs. The AI client's own approval settings remain independent of Vincula's

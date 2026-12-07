@@ -48,6 +48,7 @@ async def check(topology, include_remotes: bool, env: dict[str, str]) -> None:
             "discover_tools", "open_shell", "send_shell_command", "read_shell", "close_shell",
             "list_file_roots", "request_file", "get_file_request", "transfer_file",
             "discover_capabilities", "submit_capability", "get_capability_run",
+            "submit_mobile_job", "read_mobile_job", "cancel_mobile_job",
             "get_process_execution_info", "execute_process", "read_process",
             "get_terminal_support", "open_terminal", "read_terminal", "send_terminal_input", "resize_terminal",
             "get_node_resources", "preview_execution_plan", "submit_execution_plan", "get_execution_plan",
@@ -61,7 +62,7 @@ async def check(topology, include_remotes: bool, env: dict[str, str]) -> None:
         assert {tool.name for tool in tools if tool.annotations and tool.annotations.read_only_hint} == {
             "list_nodes", "get_discovery_info", "get_node_status", "list_jobs", "read_job",
             "get_batch", "discover_tools", "read_shell", "list_file_roots",
-            "discover_capabilities", "get_capability_run",
+            "discover_capabilities", "get_capability_run", "read_mobile_job",
             "get_process_execution_info", "read_process",
             "get_terminal_support", "read_terminal",
             "get_node_resources", "preview_execution_plan", "get_execution_plan",
@@ -71,9 +72,13 @@ async def check(topology, include_remotes: bool, env: dict[str, str]) -> None:
 
         origin = topology.local_id
         inventory = (await client.call_tool("list_nodes")).structured_content
-        assert [node["node_id"] for node in inventory["nodes"]] == [node.node_id for node in topology.nodes]
-        for definition, node in zip(topology.nodes, inventory["nodes"]):
+        computers = [node for node in inventory["nodes"] if node["os_family"] in {"windows", "linux"}]
+        assert [node["node_id"] for node in computers] == [node.node_id for node in topology.nodes]
+        for definition, node in zip(topology.nodes, computers):
             await check_node(client, origin, definition, node, include_remotes)
+        for node in inventory["nodes"]:
+            if node["os_family"] == "android":
+                assert not node["local"] and node["availability"] in {"available", "unavailable"}, node
 
         try:
             invalid = await client.call_tool("get_node_status", {"node_id": "other"})

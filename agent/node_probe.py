@@ -141,8 +141,9 @@ def main(request):
     catalogs = [catalog("core", config / "core/nodes.json"), catalog("desktop", config / "nodes.json")]
     if request["local_catalog"] is not None:
         catalogs.append(catalog("selected", Path(request["local_catalog"])))
-    hashes = {}
-    for name in HELPERS:
+    policy_only = request["policy_only"]
+    hashes = dict.fromkeys(HELPERS)
+    for name in (() if policy_only else HELPERS):
         try:
             hashes[name] = hashlib.sha256(bounded_file(root / name, 512 * 1024)).hexdigest()
         except (OSError, ValueError):
@@ -150,7 +151,7 @@ def main(request):
     compatible = all(isinstance(request["helpers"].get(name), str)
                      and hashes[name] == request["helpers"][name] for name in HELPERS)
     response = {"format": "vincula-node-probe", "version": 1, "nonce": request["nonce"],
-                "catalogs": catalogs, "helpers": hashes, "policy": policy(root, compatible)}
+                "catalogs": catalogs, "helpers": hashes, "policy": policy(root, compatible or policy_only)}
     raw = json.dumps(response, ensure_ascii=True, separators=(",", ":"))
     if len(raw.encode("utf-8")) > 16 * 1024:
         raise ValueError("response limit")
@@ -378,7 +379,7 @@ def _payload(raw, nonce, *, local):
     return value
 
 
-def _observations(value, node_id, hashes):
+def _observations(value, node_id, hashes, *, policy_only=False):
     catalogs = value["catalogs"]
     identities = {entry["node_id"] for entry in catalogs if entry["state"] == "observed"}
     errors = any(entry["state"] in ("invalid", "unavailable") for entry in catalogs)
@@ -394,7 +395,7 @@ def _observations(value, node_id, hashes):
     else:
         helper = {"state": "missing" if all(digest is None for digest in value["helpers"].values()) else "unverified",
                   "reason": "installed_helpers_not_verified"}
-    policy = value["policy"] if compatible else {"state": "unchecked", "reason": "helpers_unverified"}
+    policy = value["policy"] if compatible or policy_only else {"state": "unchecked", "reason": "helpers_unverified"}
     return {"identity": identity, "helper": helper, "policy": policy}
 
 
@@ -430,8 +431,9 @@ def _selection(path, node_id):
         return _Selection(snapshot, entry, node.route, pin_state, pin_digest, sha256(raw).hexdigest())
 
 
-def _source(nonce, hashes, local_catalog):
-    request = {"nonce": nonce, "helpers": hashes, "local_catalog": str(local_catalog) if local_catalog else None}
+def _source(nonce, hashes, local_catalog, *, policy_only=False):
+    request = {"nonce": nonce, "helpers": hashes, "local_catalog": str(local_catalog) if local_catalog else None,
+               "policy_only": policy_only}
     value = (_PROBE_SOURCE + "\nmain(" + repr(request) + ")\n").encode("utf-8")
     if len(value) > MAX_REQUEST_BYTES:
         raise ValueError("The fixed node probe exceeds its input limit.")
@@ -466,7 +468,27 @@ def _paired_desktop(route, node_id, family):
     return {"state": "unavailable"}
 
 
-def _probe(selection, path, node_id):
+def _probe_paired(checks, selection, node_id, *, policy_only):
+    family = selection.entry["family"]
+    try:
+        info = node_ssh.core_node_info(selection.route, node_id, family)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return _failed_checks(checks, "probe_failed", False)
+    checks["ssh"] = {"state": "authenticated"}
+    checks["identity"] = {"state": "match"}
+    checks["helper"] = {"state": "compatible_protocol", "protocol_version": info["protocol_version"]}
+    if info.get("mode") in ("ask", "full") and type(info.get("native_execution_enabled")) is bool:
+        checks["policy"] = {"state": "observed", "mode": info["mode"],
+                            "native_enabled": info["native_execution_enabled"]}
+    worker = info.get("worker")
+    if isinstance(worker, dict) and worker.get("fresh") is True:
+        checks["worker"] = {"state": "observed", "protocol_version": worker.get("protocol_version")}
+    if not policy_only:
+        checks["desktop"] = _paired_desktop(selection.route, node_id, family)
+    return checks
+
+
+def _probe(selection, path, node_id, *, policy_only=False):
     local = node_id == selection.snapshot["registry"]["local"]
     checks = {"ssh": {"state": "unchecked"}, "identity": {"state": "unchecked"},
               "helper": {"state": "unchecked"}, "policy": {"state": "unchecked"},
@@ -487,28 +509,20 @@ def _probe(selection, path, node_id):
         checks["ssh"]["reason"] = "local_identity_unavailable"
         return checks
     elif selection.route.core_state_id is not None:
-        try:
-            info = node_ssh.core_node_info(selection.route, node_id, selection.entry["family"])
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return _failed_checks(checks, "probe_failed", local)
-        checks["ssh"] = {"state": "authenticated"}
-        checks["identity"] = {"state": "match"}
-        checks["helper"] = {"state": "compatible_protocol", "protocol_version": info["protocol_version"]}
-        if info.get("mode") in ("ask", "full") and type(info.get("native_execution_enabled")) is bool:
-            checks["policy"] = {"state": "observed", "mode": info["mode"],
-                                "native_enabled": info["native_execution_enabled"]}
-        worker = info.get("worker")
-        if isinstance(worker, dict) and worker.get("fresh") is True:
-            checks["worker"] = {"state": "observed", "protocol_version": worker.get("protocol_version")}
-        checks["desktop"] = _paired_desktop(selection.route, node_id, selection.entry["family"])
-        return checks
+        return _probe_paired(checks, selection, node_id, policy_only=policy_only)
     else:
         command = _remote_launcher(selection.entry["family"])
         argv = [node_ssh.executable("ssh"), "-T", *node_ssh.OPTIONS, *selection.route.options,
                 selection.route.destination, command]
+    return _probe_interpreter(checks, argv, path, node_id, local=local, policy_only=policy_only)
+
+
+def _probe_interpreter(checks, argv, path, node_id, *, local, policy_only):
     nonce = secrets.token_hex(16)
-    hashes = _source_hashes()
-    source = _source(nonce, hashes, path if local else None)
+    # The mode-only read uses the fixed SQLite probe after host authentication.
+    # Installed-helper compatibility is a separate observation for Verify Node.
+    hashes = dict.fromkeys(HELPERS) if policy_only else _source_hashes()
+    source = _source(nonce, hashes, path if local else None, policy_only=policy_only)
     try:
         status, raw = _capture(argv, source, env=node_ssh.environment())
         if status != 0:
@@ -523,11 +537,11 @@ def _probe(selection, path, node_id):
     else:
         if not local:
             checks["ssh"] = {"state": "authenticated"}
-        checks.update(_observations(value, node_id, hashes))
+        checks.update(_observations(value, node_id, hashes, policy_only=policy_only))
     return checks
 
 
-def check_node(path, *, node_id, expected_revision):
+def check_node(path, *, node_id, expected_revision, policy_only=False):
     """Observe a canonical node against an unchanged local revision and pin."""
     try:
         valid_id = _uuid(node_id)
@@ -542,7 +556,7 @@ def check_node(path, *, node_id, expected_revision):
     before = _selection(path, node_id)
     if before.snapshot["revision"] != expected_revision:
         raise EnrollmentConflict("The node registry changed. Reload it before checking this node.")
-    checks = _probe(before, path, node_id)
+    checks = _probe(before, path, node_id, policy_only=policy_only)
     try:
         after = _selection(path, node_id)
     except (OSError, ValueError, KeyError, StopIteration):

@@ -506,13 +506,19 @@ def _dispatch_batch(payload):
     return results
 
 
+def _dispatch_mobile(payload):
+    if _EXPECTED_CORE_STATE.get() is not None:
+        # Validate this route before calling Mobile's separate job store.
+        with transaction(read_only=True):
+            pass
+    return capabilities.mobile_dispatch(ROOT, **payload)
+
+
 def dispatch(action, **payload):
-    if action == "copy-runtime":
-        return copy_runtime_api.dispatch(LOCAL_RUNTIME, **payload)
-    if action == "copy-binding":
-        return copy_endpoint_runtime.dispatch(LOCAL_RUNTIME, **payload)
-    if action == "copy-metadata":
-        return large_copy_runtime.dispatch(LOCAL_RUNTIME, **payload)
+    copy_api = {"copy-runtime": copy_runtime_api, "copy-binding": copy_endpoint_runtime,
+                "copy-metadata": large_copy_runtime}.get(action)
+    if copy_api is not None:
+        return copy_api.dispatch(LOCAL_RUNTIME, **payload)
     if action == "large-files":
         if payload.get("operation") in {"block-read", "block-write", "verify-block"}:
             raise ValueError("Use the bounded binary large-file entrypoint.")
@@ -526,6 +532,8 @@ def dispatch(action, **payload):
             return plan_journal.dispatch(db, **payload)
     if action == "capability":
         return dispatch_capability(**payload)
+    if action == "mobile":
+        return _dispatch_mobile(payload)
     if action == "files":
         return _dispatch_files(payload)
     if action == "discover":
@@ -2294,7 +2302,7 @@ PAIRING_PROVIDER = "professional-ticket-provider.json"
 PAIRING_OFFER_ACTION = "professional-pairing-offer"
 CORE_RPC_ACTIONS = frozenset({
     "list", "start", "status", "read", "stop", "batch", "resources", "process",
-    "plan", "capability", "files", "discover", "shell", "large-files",
+    "plan", "capability", "files", "discover", "shell", "large-files", "mobile",
     "copy-runtime", "copy-binding", "copy-metadata", "node-info", "desktop-inspect", PAIRING_OFFER_ACTION,
 })
 

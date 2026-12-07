@@ -81,3 +81,25 @@ disponibile usa `MemAvailable` su Ubuntu e `FreePhysicalMemory` su Windows.
 valida lo stato di ciascuno. Ripete la prova con un ambiente temporaneo
 privo dei file SSH del peer per controllare che il nodo locale rimanga
 consultabile.
+
+### Android associato tramite un altro nodo
+
+`list_nodes` include gli Android esposti da un controller Mobile autorizzato
+sulla rete Core. L'UUID identifica il telefono da ogni origine. Il profilo
+salvato di Vincula MCP rimane il solo punto d'ingresso. Un gateway precedente
+che ignora le richieste Mobile lascia disponibili gli altri nodi e strumenti.
+
+Per un Android usa `discover_capabilities` e passa un UUID di lavoro e la
+scadenza Unix a `submit_mobile_job`. Il consenso del telefono determina se il
+lavoro parte in Full o attende approvazione in Ask. `read_mobile_job` recupera
+la stessa ricevuta e, per la fotocamera, il JPEG come contenuto immagine MCP.
+`cancel_mobile_job` annulla una richiesta ancora pendente. Se due controller
+dichiarano lo stesso UUID, l'esecuzione rimane sospesa fino alla risoluzione.
+
+Il proprietario del PC che ospita i servizi Mobile espone i profili già
+associati tramite il file privato `mobile-controllers.json` accanto a
+`jobs.sqlite3`. Il file ha versione 1 e un elenco `controllers` di oggetti
+con `node_id`, `label`, `python`, `state` e `profile`. I tre percorsi sono
+locali al controller e indicano l'interprete dell'adattatore Mobile, lo stato
+della coda e il profilo Discovery D9. Il file è gestito sul controller. Gli
+agenti usano solo l'identità Android e i parametri tipizzati del lavoro.
