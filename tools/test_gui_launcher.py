@@ -78,6 +78,7 @@ class GuiLauncherTests(unittest.TestCase):
             self.assertEqual(exe.parent, request.kwargs['cwd'])
             env = request.kwargs['env']
             self.assertEqual(str(self.root), env['VINCULA_RUNTIME'])
+            self.assertEqual(str(self.support), env['VINCULA_DESKTOP_RUNTIME'])
             self.assertEqual(self.config['python'], env['VINCULA_PYTHON'])
             self.assertEqual(self.config['registry'], env['VINCULA_NODE_REGISTRY'])
             self.assertEqual('1', env['PYTHONDONTWRITEBYTECODE'])
@@ -101,7 +102,7 @@ class GuiLauncherTests(unittest.TestCase):
         (self.root / 'outputs/Linux Dock/Linux Dock.exe').write_bytes(b'changed native binary')
         self.failure('native-GUI-pin-mismatch')
 
-    def test_windows_foreground_controller_has_a_separate_release_pin(self):
+    def test_gui_catalog_and_foreground_controller_have_separate_release_pins(self):
         installed = self.support / 'desktop_app.py'
         installed.write_bytes(b'installed desktop controller')
         controller = self.root / 'agent/desktop_app.py'
@@ -110,6 +111,12 @@ class GuiLauncherTests(unittest.TestCase):
         manifest = json.loads(manifest_path.read_bytes())
         manifest['support_manifest']['files']['desktop_app.py'] = launcher.sha(installed)
         manifest['files']['agent/desktop_app.py'] = launcher.sha(controller)
+        installed_nodes = self.support / 'nodes.py'
+        installed_nodes.write_bytes(b'installed desktop catalog code')
+        gui_nodes = self.root / 'agent/nodes.py'
+        gui_nodes.write_bytes(b'updated GUI catalog code')
+        manifest['support_manifest']['files']['nodes.py'] = launcher.sha(installed_nodes)
+        manifest['files']['agent/nodes.py'] = launcher.sha(gui_nodes)
         manifest_path.write_text(json.dumps(manifest))
         released = self.base / launcher.sha(manifest_path)
         self.root.rename(released)
@@ -120,9 +127,14 @@ class GuiLauncherTests(unittest.TestCase):
             installed.write_bytes(b'changed installed controller')
             self.failure('desktop-support-integrity-failed')
             installed.write_bytes(b'installed desktop controller')
-            with patch.object(launcher, '_is_windows', return_value=False):
-                with self.assertRaisesRegex(launcher.LaunchFailure, '^desktop-support-integrity-failed$'):
-                    launcher.main()
+            with patch.object(launcher, '_is_windows', return_value=False), \
+                    patch.object(launcher.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout=b'(false,)')), \
+                    patch.object(launcher.os, 'execve') as execve:
+                launcher.main()
+                self.assertEqual(str(self.support), execve.call_args.args[2]['VINCULA_DESKTOP_RUNTIME'])
+            installed_nodes.write_bytes(b'changed installed catalog code')
+            self.failure('desktop-support-integrity-failed')
+            installed_nodes.write_bytes(b'installed desktop catalog code')
             (released / 'agent/desktop_app.py').write_bytes(b'changed Windows controller')
             self.failure('gui-file-integrity-failed')
 

@@ -52,14 +52,15 @@ def main():
     need(installed['bundle_sha256'] == manifest['support_sha256'], 'desktop-support-version-changed')
     windows = _is_windows()
     for name, pin in manifest['support_manifest']['files'].items():
-        # The foreground Windows controller can be released independently of the
-        # installed supervisor. Both copies still require their own pinned hash.
-        gui_pin = manifest['files'].get('agent/desktop_app.py', pin) if windows and name == 'desktop_app.py' else pin
+        # The GUI has independent pins for its catalog and foreground controller.
+        # Their desktop dependencies still come from the verified support bundle.
+        gui_pin = manifest['files'].get('agent/' + name, pin) if name in {'nodes.py', 'desktop_app.py'} else pin
         need(sha(support / name) == pin and sha(root / 'agent' / name) == gui_pin,
              'desktop-support-integrity-failed')
     need(json.loads((support / 'catalog.json').read_bytes())['registry'] == config['registry'],
          'desktop-catalog-selection-changed')
-    env = dict(os.environ, VINCULA_RUNTIME=str(root), VINCULA_PYTHON=config['python'],
+    env = dict(os.environ, VINCULA_RUNTIME=str(root), VINCULA_DESKTOP_RUNTIME=str(support),
+               VINCULA_PYTHON=config['python'],
                VINCULA_NODE_REGISTRY=config['registry'], PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
     if config.get('discovery_python'):
         env.setdefault('VINCULA_DISCOVERY_PYTHON', config['discovery_python'])
