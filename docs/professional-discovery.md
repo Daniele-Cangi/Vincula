@@ -626,3 +626,20 @@ una modifica concorrente. Un listener temporaneo ha mantenuto accessibile
 la chiave precedente mentre l’installer aggiornava il file su disco. Dopo
 il riavvio del solo listener di prova, la chiave nuova ha eseguito il
 comando vincolato e la chiave precedente ha mantenuto il suo accesso.
+
+## Ricerca attiva nella scheda In rete
+
+Una versione aggiornata di Discovery aggiunge **Cerca via ARP**. Scegli
+la scheda locale e la rete dal menu di **In rete**. Una risposta compare
+con fonte **ARP attivo** anche quando il dispositivo non ha Vincula.
+Eventuali nomi provengono dal DNS locale. Un dispositivo senza nome
+rimane visibile come **Dispositivo sconosciuto**.
+
+**Ricerca automatica** memorizza la scelta per il profilo di rete riconosciuto
+dal sistema e per il CIDR. Quando **In rete** è aperto, Vincula ripete la
+ricerca a intervalli di almeno 90 secondi. Puoi togliere la spunta dalla rete
+selezionata. Per i profili non identificati rimane disponibile la ricerca
+manuale sulla scheda selezionata. Il rilevamento è limitato alle reti locali
+da /24 a /31. Su Ubuntu la ricerca attiva può usare il programma di sistema
+`iputils-arping`, se installato. In assenza di accesso ARP rimangono
+disponibili cache, DNS e feed configurati.

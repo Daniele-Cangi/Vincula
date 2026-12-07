@@ -4,7 +4,7 @@
 """Read Discovery's neighbor and DHCP inventory independently of onboarding."""
 
 from concurrent.futures import ThreadPoolExecutor
-from ipaddress import IPv4Address, ip_address
+from ipaddress import IPv4Address, IPv4Interface, IPv4Network, ip_address
 import json
 import os
 from pathlib import Path
@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+from uuid import UUID
 
 
 DNS_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
@@ -128,8 +129,8 @@ def ptr_name(output, pointer):
     return None
 
 
-def _resolve_inventory_names(rows, links):
-    neighbors = [row for row in rows if row["source"] == "arp"]
+def _resolve_inventory_names(rows, links, *, cancelled=None):
+    neighbors = [row for row in rows if row["source"] in {"arp", "arp-active"}]
     if not neighbors:
         return
     try:
@@ -148,6 +149,8 @@ def _resolve_inventory_names(rows, links):
             lookups.append((row, address.reverse_pointer, server))
 
     def resolve(query):
+        if cancelled is not None and cancelled():
+            return
         row, pointer, server = query
         try:
             result = subprocess.run([program, "-type=PTR", "-timeout=1", "-retry=1", pointer, server],
@@ -233,3 +236,117 @@ def local_inventory(state, *, dhcp_only=False):
     return {"devices": rows, "available": any(source["status"] == "read" for source in sources),
             "partial": uncovered or any(snapshot["limits"]["limit_reached"] for snapshot in snapshots)
             or len(segments) > MAX_SEGMENTS, "dhcp_status": dhcp_status}
+
+
+def arp_links():
+    """Treat an older provider as passive-only."""
+    try:
+        from vincula_discovery.lan_arp import available_links
+
+        links = available_links()
+        if len(links) <= 128:
+            seen = set()
+            valid = []
+            for scope in links:
+                if set(scope) != {"interface", "bind", "network", "profile"}:
+                    continue
+                interface = scope["interface"]
+                network = IPv4Network(scope["network"])
+                if (not isinstance(interface, str) or not 1 <= len(interface) <= 180 or not interface.isprintable()
+                        or IPv4Address(scope["bind"]) not in network or network.num_addresses > 256):
+                    continue
+                if scope["profile"] is not None and str(UUID(scope["profile"])) != scope["profile"]:
+                    continue
+                link = (interface, str(network))
+                if link not in seen:
+                    valid.append(scope)
+                    seen.add(link)
+            return valid
+    except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return []
+
+
+def active_arp(scope, cancelled):
+    from vincula_discovery.inventory import normalize_mac
+    from vincula_discovery.lan_arp import scan
+
+    network = IPv4Network(scope["network"])
+    result = scan(scope["interface"], IPv4Address(scope["bind"]), network, scope["profile"], cancelled=cancelled)
+    rows = []
+    for row in result["devices"]:
+        mac = normalize_mac(row["mac"])
+        address = IPv4Address(row["address"])
+        if mac and address in network and str(address) != scope["bind"]:
+            rows.append({"address": str(address), "mac": mac, "status": "observed",
+                         "interface": scope["interface"], "source": "arp-active",
+                         "collected_at": row["collected_at"]})
+    if not cancelled():
+        _resolve_inventory_names(rows, [(scope["interface"], IPv4Interface((scope["bind"], network.prefixlen)))],
+                                 cancelled=cancelled)
+    return {**result, "devices": rows}
+
+
+def combine_inventory(passive, active):
+    if not active:
+        return passive
+    def key(row):
+        return row["interface"], row["address"], row["mac"]
+
+    rows = {key(row): row for row in passive if row["source"] == "arp"}
+    observations = []
+    for row in active:
+        name = row.get("name") or rows.get(key(row), {}).get("name")
+        observations.append({**row, "name": name})
+    seen = {key(row) for row in observations}
+    combined = [row for row in passive if row["source"] != "arp" or key(row) not in seen]
+    return sorted(combined + observations, key=lambda row: (
+        ip_address(row["address"]).version, ip_address(row["address"]), row["interface"], row["source"], row["mac"]))
+
+
+class ActiveArpPreferences:
+    """One marker per locally recognized network profile and CIDR."""
+
+    def __init__(self, state):
+        self.directory = state / "inventory-arp"
+
+    def marker(self, scope):
+        if not scope["profile"]:
+            return None
+        identifier = UUID(scope["profile"])
+        network = IPv4Network(scope["network"])
+        return self.directory / f"{identifier}-{network.network_address}-{network.prefixlen}"
+
+    def enabled(self, scope):
+        import transfer_storage as storage
+
+        try:
+            path = self.marker(scope)
+            if path is not None:
+                storage._directory(self.directory, private=True)
+                with storage._open(path, private=True) as marker:
+                    return marker.read(2) == b"1"
+        except (OSError, ValueError):
+            return False
+        return False
+
+    def change(self, scope, enabled):
+        import transfer_storage as storage
+
+        path = self.marker(scope)
+        if path is None:
+            return
+        if enabled:
+            storage._directory(self.directory, private=True, create=True)
+            try:
+                with storage._open(path, write=True, create=True, private=True) as marker:
+                    marker.write(b"1")
+            except FileExistsError:
+                if not self.enabled(scope):
+                    raise ValueError("Preferenza ARP locale non valida.") from None
+        else:
+            try:
+                storage._directory(self.directory, private=True)
+                path.unlink(missing_ok=True)
+            except FileNotFoundError:
+                pass
