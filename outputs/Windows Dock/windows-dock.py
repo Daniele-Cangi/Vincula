@@ -1399,6 +1399,10 @@ class DockWindow(Gtk.ApplicationWindow):
         self.nodes_busy = False
         self.nodes_loaded = False
         self.nodes_snapshot = None
+        self.node_access_target = None
+        self.node_access_result = None
+        self.node_access_loaded = False
+        self.node_access_running = False
         self.node_editor = None
         self.desktop_editor = None
         self.invitation_editor = None
@@ -1459,6 +1463,23 @@ class DockWindow(Gtk.ApplicationWindow):
         scroll.set_min_content_height(170)
         scroll.add(self.node_list)
         add(page, scroll, True)
+        self.node_access_status = label("Accesso agente · Seleziona un nodo", "muted")
+        self.node_access_status.set_line_wrap(True)
+        add(page, self.node_access_status)
+        self.node_access_controls = Gtk.Box(spacing=8, no_show_all=True)
+        self.node_access_mode = Gtk.ComboBoxText()
+        self.node_access_mode.append("ask", "Ask · Richiedi approvazione")
+        self.node_access_mode.append("full", "Full · Accesso completo")
+        self.node_access_mode.set_tooltip_text(
+            "Full consente agli agenti autorizzati di operare senza conferme, entro i permessi configurati.")
+        self.node_access_mode.get_accessible().set_name("Modalità di accesso agente")
+        self.node_access_mode.connect("changed", lambda *_: self.sync_access_controls())
+        self.node_access_apply = action_button("Applica", self.apply_node_access, True)
+        add(self.node_access_controls, self.node_access_mode)
+        add(self.node_access_controls, self.node_access_apply)
+        self.node_access_mode.show()
+        self.node_access_apply.show()
+        add(page, self.node_access_controls)
         actions = Gtk.Box(spacing=8)
         self.add_device = action_button("Aggiungi dispositivo", self.open_device_window, True)
         self.node_edit = action_button("Modifica", lambda *_args: self.edit_node(self.selected_node()))
@@ -1509,6 +1530,71 @@ class DockWindow(Gtk.ApplicationWindow):
         self.input_group_button.set_sensitive(not self.nodes_busy and self.group_session is None
                                               and not self.group_uncertain)
 
+        self.refresh_node_access()
+
+    def refresh_node_access(self):
+        selected = self.selected_node()
+        target = (selected["id"], self.nodes_snapshot["revision"]) if selected and not self.nodes_busy else None
+        if target != self.node_access_target:
+            self.node_access_target = target
+            self.node_access_result = None
+            self.node_access_loaded = False
+            text = "Lettura della modalità…" if target else "Seleziona un nodo"
+            self.node_access_status.set_text("Accesso agente · " + text)
+        self.sync_access_controls()
+        if target and not self.node_access_loaded and not self.node_access_running and not self.close_pending:
+            self.request_node_access({"action": "access_get", "node_id": target[0], "expected_revision": target[1]})
+
+    def sync_access_controls(self):
+        access = self.node_access_result
+        local = bool(access and access["state_id"])
+        self.node_access_controls.set_visible(local)
+        self.node_access_mode.set_sensitive(not self.node_access_running)
+        self.node_access_apply.set_sensitive(local and not self.node_access_running
+                                            and self.node_access_mode.get_active_id() != access["mode"])
+
+    def apply_node_access(self, *_args):
+        access = self.node_access_result
+        mode = self.node_access_mode.get_active_id()
+        if (self.node_access_running or not access or not access["state_id"]
+                or mode not in ("ask", "full") or mode == access["mode"]):
+            return
+        self.request_node_access({"action": "access_set", "node_id": access["node_id"],
+                                  "expected_revision": access["revision"], "expected_mode": access["mode"],
+                                  "expected_state_id": access["state_id"], "mode": mode})
+
+    def request_node_access(self, payload):
+        self.node_access_running = True
+        self.sync_access_controls()
+        target = self.node_access_target
+
+        def work():
+            try:
+                access, error = node_catalog.request(payload)["access"], None
+            except Exception as problem:
+                access, error = None, str(problem)
+            GLib.idle_add(self.finish_node_access, target, access, error)
+
+        Thread(target=work, daemon=True).start()
+
+    def finish_node_access(self, target, access, error):
+        self.node_access_running = False
+        if target == self.node_access_target:
+            self.node_access_loaded = True
+            self.node_access_result = access
+            mode = access["mode"] if access else None
+            if mode is None:
+                self.node_access_mode.set_active(-1)
+            else:
+                self.node_access_mode.set_active_id(mode)
+            self.node_access_status.set_text("Accesso agente · " + (error or {
+                "ask": "Ask · Richiedi approvazione", "full": "Full · Accesso completo",
+                None: "Modalità non disponibile",
+            }[mode]))
+        self.refresh_node_access()
+        self.finish_close()
+        return False
+
     def show_catalog(self, reply):
         previous = self.selected_node()
         self.nodes_snapshot = reply
@@ -1518,16 +1604,21 @@ class DockWindow(Gtk.ApplicationWindow):
         if registry is None:
             self.nodes_status.set_text("Profilo a due PC. Registra questo computer per creare il catalogo.")
             return
+        local_iterator = None
         for node in registry["nodes"]:
             local = node["id"] == registry["local"]
-            network = "Locale" if local else node.get("ssh", {}).get("network", "")
+            network = "Questo dispositivo" if local else node.get("ssh", {}).get("network", "")
             if not network:
                 network = "Profilo SSH esistente" if node.get("legacy_route") else "SSH" if node.get("ssh") else "Da configurare"
             iterator = self.node_store.append([node["label"],
                                                "Windows" if node["family"] == "windows" else "Linux",
                                                node["id"], network, node])
+            if local:
+                local_iterator = iterator
             if previous and previous["id"] == node["id"]:
                 self.node_list.get_selection().select_iter(iterator)
+        if self.selected_node() is None and local_iterator is not None:
+            self.node_list.get_selection().select_iter(local_iterator)
         self.nodes_status.set_text(f"{len(registry['nodes'])} computer nel catalogo.")
 
     def catalog_request(self, payload, success=None, failure=None):
@@ -2336,14 +2427,16 @@ class DockWindow(Gtk.ApplicationWindow):
             self.set_group_message("Arresto del gruppo prima della chiusura…", "stopping")
         if self.remote_stop is not None:
             self.stop_remote()
-        if self.busy or self.nodes_busy or self.remote_stop is not None or self.group_session is not None:
+        if (self.busy or self.nodes_busy or self.node_access_running
+                or self.remote_stop is not None or self.group_session is not None):
             self.close_pending = True
         if self.busy:
             self.message("Attendi il termine dell’operazione prima di chiudere.")
         return self.close_pending
 
     def finish_close(self):
-        if (self.close_pending and not self.busy and not self.nodes_busy and self.remote_stop is None
+        if (self.close_pending and not self.busy and not self.nodes_busy and not self.node_access_running
+                and self.remote_stop is None
                 and self.group_session is None):
             self.close_pending = False
             self.close()

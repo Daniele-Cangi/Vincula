@@ -105,6 +105,30 @@ class NodeProbeTests(unittest.TestCase):
         self.assertLessEqual(len(source), node_probe.MAX_REQUEST_BYTES)
         self.assertNotIn(str(self.path).encode(), source)
 
+    def test_remote_mode_does_not_depend_on_matching_helper_files_or_expose_write_state(self):
+        request = {"action": "access_get", "node_id": self.peer_id,
+                   "expected_revision": nodes.snapshot(self.path)["revision"]}
+        value = self.payload()
+        value["helpers"] = dict.fromkeys(node_probe.HELPERS)
+        with patch.object(node_probe.secrets, "token_hex", return_value=self.nonce):
+            with patch.object(node_probe, "_capture", return_value=(0, self.wire(value))):
+                access = nodes.execute(request, self.path)["access"]
+                self.assertEqual(access["mode"], "full")
+                self.assertIsNone(access["state_id"])
+                self.assertEqual(self.check()["node_check"]["checks"]["policy"]["state"], "unchecked")
+            value["catalogs"][0]["node_id"] = str(uuid4())
+            with patch.object(node_probe, "_capture", return_value=(0, self.wire(value))):
+                self.assertIsNone(nodes.execute(request, self.path)["access"]["mode"])
+
+    def test_mode_only_probe_reads_policy_with_older_installed_helpers(self):
+        self.install_fixture()
+        (self.root / "jobs.py").unlink()
+        source = node_probe._source(self.nonce, dict.fromkeys(node_probe.HELPERS), None, policy_only=True)
+        status, raw = node_probe._capture([sys.executable, "-IBS", "-"], source, env=self.env)
+        self.assertEqual(status, 0)
+        policy = node_probe._payload(raw, self.nonce, local=False)["policy"]
+        self.assertEqual(policy, {"state": "observed", "mode": "ask", "native_enabled": False})
+
     def test_paired_node_check_reports_authenticated_desktop_readiness_and_older_receivers(self):
         before = nodes.snapshot(self.path)
         entry = next(row for row in before["registry"]["nodes"] if row["id"] == self.peer_id)

@@ -44,6 +44,43 @@ class NodeEditingTests(unittest.TestCase):
                               input=json.dumps(request), capture_output=True, text=True,
                               env=self.cli_environment() if environment is None else environment, timeout=20)
 
+    def test_owner_access_switch_reuses_job_policy_and_checks_current_state(self):
+        import jobs
+
+        database = self.path.parent / "jobs.sqlite3"
+        jobs.initialize_schema(database, state_id=str(uuid4()))
+        revision = nodes.snapshot(self.path)["revision"]
+        read = {"action": "access_get", "node_id": self.local, "expected_revision": revision}
+        with patch.object(jobs, "DATABASE", database):
+            access = nodes.execute(read, self.path)["access"]
+            self.assertEqual(access["mode"], "ask")
+            change = {**read, "action": "access_set", "mode": "full", "expected_mode": "ask",
+                      "expected_state_id": access["state_id"]}
+            self.assertEqual(nodes.execute(change, self.path)["access"]["mode"], "full")
+            with jobs.transaction() as db:
+                db.execute("INSERT INTO jobs(id,program,argv,state,created) VALUES('fixture','test','[]','queued',0)")
+                flags_before = jobs.direct_execution.support(db)
+            nodes.execute({"action": "add", "node": self.peer_node}, self.path)
+            current = nodes.snapshot(self.path)["revision"]
+            for rejected in (change, {**change, "expected_revision": current},
+                             {**change, "expected_revision": current, "expected_mode": "full",
+                              "expected_state_id": str(uuid4())}):
+                with self.assertRaises(nodes.ConflictError):
+                    nodes.execute(rejected, self.path)
+            with self.assertRaisesRegex(ValueError, "solo su questo dispositivo"):
+                nodes.execute({**change, "node_id": self.peer, "expected_revision": current}, self.path)
+            with jobs.transaction(read_only=True) as db:
+                self.assertEqual(jobs.mode(db), "full")
+                self.assertEqual(db.execute("SELECT state FROM jobs WHERE id='fixture'").fetchone()[0], "queued")
+
+            rollback = {**change, "mode": "ask", "expected_mode": "full", "expected_revision": current}
+            self.assertEqual(nodes.execute(rollback, self.path)["access"]["mode"], "ask")
+            nodes.execute({**rollback, "mode": "full", "expected_mode": "ask"}, self.path)
+            with jobs.transaction(read_only=True) as db:
+                self.assertEqual(jobs.mode(db), "full")
+                self.assertEqual(jobs.direct_execution.support(db), flags_before)
+                self.assertEqual(db.execute("SELECT state FROM jobs WHERE id='fixture'").fetchone()[0], "pending")
+
     def test_nested_registry_guard_preserves_reads_and_mutations(self):
         attempting, entered = threading.Event(), threading.Event()
         results = []

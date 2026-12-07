@@ -51,6 +51,8 @@ def _raise_runtime_error(error, action):
     if not isinstance(error, dict):
         error = {}
     if error.get("code") == "conflict":
+        if action in ("access_get", "access_set"):
+            raise CatalogError("La modalità o il catalogo sono cambiati. Premi «Aggiorna» e riprova.")
         if action == "enrollment_check":
             raise CatalogError("Il catalogo, la rotta o la chiave host sono cambiati. Aggiorna l’elenco e ripeti la verifica.")
         raise CatalogError("Il catalogo è cambiato. Aggiorna l’elenco e riapri il modulo prima di salvare.")
@@ -70,7 +72,12 @@ def request(payload):
         raise CatalogError(f"Il runtime non ha risposto entro {timeout} secondi. Aggiorna l’elenco per verificarne lo stato.") from None
     except OSError as error:
         raise CatalogError("Impossibile avviare il runtime dei nodi. " + str(error)) from None
-    return _runtime_reply(result, action)
+    reply = _runtime_reply(result, action)
+    if action in ("access_get", "access_set"):
+        access = reply["access"]
+        if (access["node_id"], access["revision"]) != (payload["node_id"], payload["expected_revision"]):
+            raise CatalogError("La modalità ricevuta appartiene a un altro nodo o catalogo.")
+    return reply
 
 
 def device_window():
@@ -102,7 +109,14 @@ def _runtime_reply(result, action):
         raise CatalogError("Risposta del runtime non valida.")
     if reply.get("ok") is not True:
         _raise_runtime_error(reply.get("error"), action)
-    if action == "setup_plan":
+    if action in ("access_get", "access_set"):
+        access = reply.get("access")
+        complete = (isinstance(access, dict) and set(access) == {"node_id", "revision", "mode", "state_id"}
+                    and access["mode"] in (None, "ask", "full")
+                    and isinstance(access.get("node_id"), str) and isinstance(access.get("revision"), str)
+                    and (access.get("state_id") is None
+                         or isinstance(access["state_id"], str) and access["mode"] is not None))
+    elif action == "setup_plan":
         complete = isinstance(reply.get("plan"), dict) and isinstance(reply.get("plan_sha256"), str)
     else:
         invitation_reply = action in ("enrollment_export", "enrollment_preview")

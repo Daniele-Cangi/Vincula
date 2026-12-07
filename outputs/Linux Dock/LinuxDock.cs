@@ -987,6 +987,8 @@ internal static class NodeCatalog
                 var detail = reply.TryGetValue("error", out error) ? Map(error) : new Dictionary<string, object>();
                 if (Text(detail, "code") == "conflict")
                 {
+                    if (action == "access_get" || action == "access_set")
+                        throw new IOException("La modalità o il catalogo sono cambiati. Premi «Aggiorna» e riprova.");
                     if (action == "enrollment_check")
                         throw new IOException("Il catalogo, la rotta o la chiave host sono cambiati. Aggiorna l’elenco e ripeti la verifica.");
                     throw new IOException("Il catalogo è cambiato. Aggiorna l’elenco e riapri il modulo prima di salvare.");
@@ -998,6 +1000,15 @@ internal static class NodeCatalog
                 && reply.ContainsKey("plan_sha256")
                 : invitationReply ? reply.ContainsKey("invitation") && reply["invitation"] is Dictionary<string, object>
                 : reply.ContainsKey("registry") && reply.ContainsKey("revision");
+            if (action == "access_get" || action == "access_set")
+            {
+                object value, mode, state;
+                var access = reply.TryGetValue("access", out value) ? value as Dictionary<string, object> : null;
+                complete = access != null && Text(access, "node_id") == Text(request, "node_id")
+                    && Text(access, "revision") == Text(request, "expected_revision")
+                    && access.TryGetValue("mode", out mode) && (mode == null || "ask".Equals(mode) || "full".Equals(mode))
+                    && access.TryGetValue("state_id", out state) && (state == null || state is string && mode != null);
+            }
             if (process.ExitCode != 0 || !complete)
                 throw new IOException("Risposta del runtime incompleta.");
             return reply;
@@ -1042,6 +1053,13 @@ internal sealed class DockWindow : Form
     private Dictionary<string, object> nodesSnapshot;
     private readonly ListView nodeList = new ListView();
     private readonly Label nodesStatus = new Label();
+    private readonly Label nodeAccessStatus = new Label();
+    private readonly FlowLayoutPanel nodeAccessControls = new FlowLayoutPanel();
+    private readonly ComboBox nodeAccessMode = new ComboBox();
+    private Button nodeAccessApply;
+    private string nodeAccessId, nodeAccessRevision;
+    private Dictionary<string, object> nodeAccessResult;
+    private bool nodeAccessLoaded, nodeAccessRunning;
     private Button nodeEdit, nodeRemove, nodeRefresh, nodeDesktop, nodeImport, nodeExport, nodeCheck;
     private readonly TabPage nodesPage;
     private NodeEditor nodeEditor;
@@ -1273,7 +1291,7 @@ internal sealed class DockWindow : Form
                 SetGroupStatus("Arresto del gruppo prima della chiusura…", "stopping");
                 QueueGroupStop(managedSession, true);
             }
-            if (busy || nodesBusy || desktopSession != null || inputSession != null || managedSession != null)
+            if (busy || nodesBusy || nodeAccessRunning || desktopSession != null || inputSession != null || managedSession != null)
             {
                 closePending = true;
                 args.Cancel = true;
@@ -1417,9 +1435,11 @@ internal sealed class DockWindow : Form
     private TabPage BuildNodes()
     {
         var page = Page("Nodi");
-        var content = PageLayout(page, 5);
+        var content = PageLayout(page, 7);
         content.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         content.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));
@@ -1442,6 +1462,28 @@ internal sealed class DockWindow : Form
         nodeList.Columns.Add("Collegamento", 145);
         nodeList.SelectedIndexChanged += delegate { SetCatalogButtons(); };
         content.Controls.Add(nodeList, 0, 1);
+        nodeAccessStatus.Text = "Accesso agente · Seleziona un nodo";
+        nodeAccessStatus.Dock = DockStyle.Fill;
+        nodeAccessStatus.ForeColor = Muted;
+        nodeAccessStatus.AutoEllipsis = true;
+        nodeAccessStatus.Height = 26;
+        nodeAccessStatus.TextAlign = ContentAlignment.MiddleLeft;
+        content.Controls.Add(nodeAccessStatus, 0, 2);
+        nodeAccessControls.AutoSize = true;
+        nodeAccessControls.Dock = DockStyle.Fill;
+        nodeAccessMode.DropDownStyle = ComboBoxStyle.DropDownList;
+        nodeAccessMode.Items.AddRange(new[] { "Ask · Richiedi approvazione", "Full · Accesso completo" });
+        nodeAccessMode.AccessibleName = "Modalità di accesso agente";
+        nodeAccessMode.AccessibleDescription =
+            "Full consente agli agenti autorizzati di operare senza conferme, entro i permessi configurati.";
+        nodeAccessMode.Width = 256;
+        nodeAccessMode.Margin = new Padding(3, 7, 6, 3);
+        nodeAccessMode.BackColor = Inset;
+        nodeAccessMode.ForeColor = Ink;
+        nodeAccessMode.SelectedIndexChanged += delegate { SyncAccessControls(); };
+        nodeAccessApply = ActionButton("Applica", ApplyNodeAccess, true);
+        nodeAccessControls.Controls.AddRange(new Control[] { nodeAccessMode, nodeAccessApply });
+        content.Controls.Add(nodeAccessControls, 0, 3);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoSize = true };
         Button device = null;
         device = ActionButton("Aggiungi dispositivo", async () => {
@@ -1478,13 +1520,13 @@ internal sealed class DockWindow : Form
         nodeRemove = ActionButton("Rimuovi", RemoveNode, false);
         nodeRefresh = ActionButton("Aggiorna", () => StartCatalog(new Dictionary<string, object> { { "action", "list" } }), false);
         actions.Controls.AddRange(new Control[] { device, nodeEdit, nodeRemove, nodeRefresh });
-        content.Controls.Add(actions, 0, 2);
+        content.Controls.Add(actions, 0, 4);
         var invitations = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoSize = true };
         nodeImport = ActionButton("Importa invito", ImportInvitation, false);
         nodeExport = ActionButton("Esporta invito", () => EditInvitation(null), false);
         nodeCheck = ActionButton("Verifica nodo", () => EditNodeCheck(null), false);
         invitations.Controls.AddRange(new Control[] { nodeImport, nodeExport, nodeCheck });
-        content.Controls.Add(invitations, 0, 3);
+        content.Controls.Add(invitations, 0, 5);
         var desktopActions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         desktopActions.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
         desktopActions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -1496,7 +1538,7 @@ internal sealed class DockWindow : Form
         desktopActions.Controls.Add(nodeDesktop, 0, 0);
         desktopActions.Controls.Add(new Label { Text = "Per condividere mouse, tastiera e appunti usa «Avvia gruppo».", Dock = DockStyle.Fill,
             ForeColor = Muted, TextAlign = ContentAlignment.MiddleLeft }, 0, 1);
-        content.Controls.Add(desktopActions, 0, 4);
+        content.Controls.Add(desktopActions, 0, 6);
         SetCatalogButtons();
         return page;
     }
@@ -1531,6 +1573,82 @@ internal sealed class DockWindow : Form
             nodeCheck.Enabled = available && registry != null && selected != null;
         if (inputGroupButton != null)
             inputGroupButton.Enabled = !nodesBusy && managedSession == null && !managedUncertain;
+        RefreshNodeAccess(available ? selected : null);
+    }
+
+    private void RefreshNodeAccess(Dictionary<string, object> selected)
+    {
+        string id = selected == null ? null : NodeCatalog.Text(selected, "id");
+        string revision = id == null ? null : NodeCatalog.Text(nodesSnapshot, "revision");
+        if (id != nodeAccessId || revision != nodeAccessRevision)
+        {
+            nodeAccessId = id;
+            nodeAccessRevision = revision;
+            nodeAccessLoaded = false;
+            nodeAccessResult = null;
+            nodeAccessStatus.Text = "Accesso agente · " + (id == null ? "Seleziona un nodo" : "Lettura della modalità…");
+        }
+        SyncAccessControls();
+        if (id != null && !nodeAccessLoaded && !nodeAccessRunning && !closePending)
+            RequestNodeAccess(new Dictionary<string, object> {
+                { "action", "access_get" }, { "node_id", id }, { "expected_revision", revision }
+            });
+    }
+
+    private string ChosenNodeAccess()
+    {
+        return nodeAccessMode.SelectedIndex == 0 ? "ask" : nodeAccessMode.SelectedIndex == 1 ? "full" : null;
+    }
+
+    private void SyncAccessControls()
+    {
+        bool local = nodeAccessResult != null && !String.IsNullOrEmpty(NodeCatalog.Text(nodeAccessResult, "state_id"));
+        nodeAccessControls.Visible = local;
+        nodeAccessMode.Enabled = !nodeAccessRunning;
+        nodeAccessApply.Enabled = local && !nodeAccessRunning && ChosenNodeAccess() != null
+            && ChosenNodeAccess() != NodeCatalog.Text(nodeAccessResult, "mode");
+    }
+
+    private void ApplyNodeAccess()
+    {
+        var access = nodeAccessResult;
+        string mode = ChosenNodeAccess();
+        if (nodeAccessRunning || access == null || String.IsNullOrEmpty(NodeCatalog.Text(access, "state_id"))
+            || mode == null || mode == NodeCatalog.Text(access, "mode"))
+            return;
+        RequestNodeAccess(new Dictionary<string, object> {
+            { "action", "access_set" }, { "node_id", NodeCatalog.Text(access, "node_id") },
+            { "expected_revision", NodeCatalog.Text(access, "revision") },
+            { "expected_mode", NodeCatalog.Text(access, "mode") },
+            { "expected_state_id", NodeCatalog.Text(access, "state_id") }, { "mode", mode }
+        });
+    }
+
+    private async void RequestNodeAccess(Dictionary<string, object> request)
+    {
+        nodeAccessRunning = true;
+        SyncAccessControls();
+        string id = nodeAccessId, revision = nodeAccessRevision, error = null;
+        Dictionary<string, object> access = null;
+        try
+        {
+            var reply = await Task.Run(() => NodeCatalog.Request(request));
+            access = NodeCatalog.Map(reply["access"]);
+        }
+        catch (Exception problem) { error = problem.Message; }
+
+        nodeAccessRunning = false;
+        if (id == nodeAccessId && revision == nodeAccessRevision)
+        {
+            nodeAccessLoaded = true;
+            nodeAccessResult = access;
+            string mode = access == null ? null : NodeCatalog.Text(access, "mode");
+            nodeAccessMode.SelectedIndex = mode == "ask" ? 0 : mode == "full" ? 1 : -1;
+            nodeAccessStatus.Text = "Accesso agente · " + (error ?? (mode == "ask" ? "Ask · Richiedi approvazione"
+                : mode == "full" ? "Full · Accesso completo" : "Modalità non disponibile"));
+        }
+        SetCatalogButtons();
+        FinishClose();
     }
 
     private void ShowCatalog(Dictionary<string, object> reply)
@@ -1545,11 +1663,12 @@ internal sealed class DockWindow : Form
             return;
         }
         var registry = NodeCatalog.Map(reply["registry"]);
+        ListViewItem localItem = null;
         foreach (object entry in NodeCatalog.Items(registry["nodes"]))
         {
             var node = NodeCatalog.Map(entry);
             bool local = NodeCatalog.Text(node, "id") == NodeCatalog.Text(registry, "local");
-            string network = local ? "Locale" : "Da configurare";
+            string network = local ? "Questo dispositivo" : "Da configurare";
             if (!local && node.ContainsKey("ssh"))
                 network = NodeCatalog.Text(NodeCatalog.Map(node["ssh"]), "network", "SSH");
             else if (!local && node.ContainsKey("legacy_route"))
@@ -1560,9 +1679,13 @@ internal sealed class DockWindow : Form
             item.SubItems.Add(network);
             item.Tag = node;
             nodeList.Items.Add(item);
+            if (local)
+                localItem = item;
             if (previous != null && NodeCatalog.Text(previous, "id") == NodeCatalog.Text(node, "id"))
                 item.Selected = true;
         }
+        if (nodeList.SelectedItems.Count == 0 && localItem != null)
+            localItem.Selected = true;
         nodesStatus.Text = nodeList.Items.Count + " computer nel catalogo.";
     }
 
@@ -3990,7 +4113,7 @@ internal sealed class DockWindow : Form
 
     private void FinishClose()
     {
-        if (closePending && !busy && !nodesBusy && inputSession == null && desktopSession == null && managedSession == null)
+        if (closePending && !busy && !nodesBusy && !nodeAccessRunning && inputSession == null && desktopSession == null && managedSession == null)
             Close();
     }
 
