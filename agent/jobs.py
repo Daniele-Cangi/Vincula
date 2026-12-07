@@ -526,6 +526,8 @@ def dispatch(action, **payload):
             return plan_journal.dispatch(db, **payload)
     if action == "capability":
         return dispatch_capability(**payload)
+    if action == "mobile":
+        return capabilities.mobile_dispatch(ROOT, **payload)
     if action == "files":
         return _dispatch_files(payload)
     if action == "discover":
@@ -2294,7 +2296,7 @@ PAIRING_PROVIDER = "professional-ticket-provider.json"
 PAIRING_OFFER_ACTION = "professional-pairing-offer"
 CORE_RPC_ACTIONS = frozenset({
     "list", "start", "status", "read", "stop", "batch", "resources", "process",
-    "plan", "capability", "files", "discover", "shell", "large-files",
+    "plan", "capability", "files", "discover", "shell", "large-files", "mobile",
     "copy-runtime", "copy-binding", "copy-metadata", "node-info", "desktop-inspect", PAIRING_OFFER_ACTION,
 })
 

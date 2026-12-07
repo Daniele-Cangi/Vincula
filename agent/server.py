@@ -21,7 +21,7 @@ from uuid import UUID, uuid5
 import anyio
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PlainValidator
 
 import batches
@@ -178,7 +178,7 @@ class Metrics(BaseModel):
 class Node(BaseModel):
     node_id: NodeId
     label: str
-    os_family: Literal["windows", "linux"]
+    os_family: Literal["windows", "linux", "android"]
     aliases: list[str]
     network: str | None
     local: bool
@@ -296,11 +296,73 @@ def node_status(node):
     return NodeStatus(**metadata, availability="available", metrics=metrics)
 
 
+class MobileCapability(BaseModel):
+    capability_id: str
+    version: int
+    consent: Literal["standing", "per_job"]
+    result: str
+
+
+class MobileDescriptor(BaseModel):
+    schema_version: Literal[1]
+    node_id: UUID
+    label: str
+    platform: Literal["android"]
+    availability: Literal["available", "unavailable"]
+    capabilities: list[MobileCapability]
+
+    def inventory(self, host):
+        return Node(node_id=str(self.node_id), label=self.label, os_family="android", aliases=[],
+                    network=host.route.network if host.route else None, local=False,
+                    availability=self.availability)
+
+
+async def mobile_catalog():
+    trust = registry()
+
+    async def discover(host):
+        try:
+            rows = await asyncio.to_thread(destination_request, host.node_id,
+                                           {"action": "mobile", "operation": "catalog"})
+            if not isinstance(rows, list) or len(rows) > 8:
+                return []
+            return [(host, MobileDescriptor.model_validate(row)) for row in rows]
+        except (ToolError, ValueError, OSError):
+            # A node without the Mobile provider leaves other catalogs available.
+            return []
+
+    found = await asyncio.gather(*(discover(host) for host in trust.nodes))
+    devices = defaultdict(list)
+    for result in found:
+        for host, descriptor in result:
+            devices[str(descriptor.node_id)].append((host, descriptor))
+    desktop_ids = {host.node_id for host in trust.nodes}
+    return {identifier: routes for identifier, routes in devices.items() if identifier not in desktop_ids}
+
+
+async def mobile_destination(node_id):
+    routes = (await mobile_catalog()).get(str(node_id), [])
+    if not routes:
+        raise ToolError("No enrolled Mobile controller is reachable for this node.")
+    if len(routes) != 1:
+        raise ToolError("Multiple controllers claim this Mobile identity. Check the owner configuration.")
+    return routes[0]
+
+
+async def mobile_call(node_id, operation, **fields):
+    host, device = await mobile_destination(node_id)
+    return await asyncio.to_thread(destination_request, host.node_id,
+        {"action": "mobile", "operation": operation, "node_id": str(device.node_id), **fields})
+
+
 @mcp.tool(annotations=READ_ONLY)
 async def list_nodes() -> Inventory:
     """List registered nodes, their canonical IDs, aliases and reachability from this origin."""
-    results = await asyncio.gather(*(asyncio.to_thread(node_status, node) for node in registry().nodes))
-    return Inventory(nodes=[Node.model_validate(result.model_dump(exclude={"metrics"})) for result in results])
+    results, mobile = await asyncio.gather(
+        asyncio.gather(*(asyncio.to_thread(node_status, node) for node in registry().nodes)), mobile_catalog())
+    desktops = [Node.model_validate(result.model_dump(exclude={"metrics"})) for result in results]
+    phones = [device.inventory(host) for routes in mobile.values() if len(routes) == 1 for host, device in routes]
+    return Inventory(nodes=desktops + phones)
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -1600,7 +1662,7 @@ class CapabilityProvider(BaseModel):
 
 
 class Capabilities(BaseModel):
-    capabilities: list[CapabilityProvider]
+    capabilities: list[CapabilityProvider | MobileCapability]
 
 
 class CapabilityPart(BaseModel):
@@ -1630,9 +1692,55 @@ class CapabilityReport(BaseModel):
 
 @mcp.tool(annotations=READ_ONLY)
 async def discover_capabilities(node_id: NodeId) -> Capabilities:
-    """List operator-registered capabilities, versions, parameters and file requirements on a node."""
+    """List a PC's registered capabilities or an associated Android node's recently authorized actions.
+    Android actions include their consent mode and result type. Use submit_mobile_job for those actions.
+    """
+    try:
+        registered_node(node_id)
+    except ToolError:
+        _, device = await mobile_destination(node_id)
+        return Capabilities(capabilities=device.capabilities)
     providers = await capability_workflow.node_call(destination_request, node_id, "describe")
     return Capabilities(capabilities=providers)
+
+
+@mcp.tool()
+async def submit_mobile_job(node_id: UUID, job_id: UUID, capability: Annotated[str, Field(
+        min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9._-]{0,63}$")],
+        expires_at: Annotated[int, Field(strict=True, gt=0)]) -> dict[str, JsonValue]:
+    """Run one typed job on an enrolled Android phone. Ask and Full follow the phone's consent.
+    Reuse the same job ID, capability and deadline if the submission receipt was lost.
+    """
+    return await mobile_call(node_id, "submit", job_id=str(job_id), capability=capability, expires_at=expires_at)
+
+
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
+async def read_mobile_job(node_id: UUID, job_id: UUID) -> CallToolResult:
+    """Read the status or stored result of the same Android job. Camera jobs return an image and dimensions."""
+    result = await mobile_call(node_id, "read", job_id=str(job_id))
+    metadata = dict(result)
+    content = []
+    photo = metadata.get("photo")
+    if photo is not None:
+        try:
+            jpeg = photo["jpeg_base64"]
+            size = photo["width"], photo["height"]
+            raw = base64.b64decode(jpeg, validate=True)
+            if (not 0 < len(raw) <= 8192 or not raw.startswith(b"\xff\xd8") or not raw.endswith(b"\xff\xd9")
+                    or any(type(edge) is not int or not 1 <= edge <= 320 for edge in size)):
+                raise ValueError("Invalid photo")
+        except (KeyError, ValueError, TypeError):
+            raise ToolError("Invalid Android JPEG result.") from None
+        metadata["photo"] = {"width": size[0], "height": size[1], "mime_type": "image/jpeg"}
+        content.append(ImageContent(type="image", data=jpeg, mimeType="image/jpeg"))
+    content.insert(0, TextContent(type="text", text=json.dumps(metadata, ensure_ascii=False)))
+    return CallToolResult(content=content, structuredContent=metadata)
+
+
+@mcp.tool()
+async def cancel_mobile_job(node_id: UUID, job_id: UUID) -> dict[str, JsonValue]:
+    """Cancel an unfinished Android job without replacing a terminal receipt."""
+    return await mobile_call(node_id, "cancel", job_id=str(job_id))
 
 
 def transfer_capability_input(transfer_id, source, destination):
