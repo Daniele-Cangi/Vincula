@@ -6,7 +6,7 @@
 import argparse
 import base64
 import errno
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
 import io
@@ -527,7 +527,9 @@ def dispatch(action, **payload):
     if action == "capability":
         return dispatch_capability(**payload)
     if action == "mobile":
-        return capabilities.mobile_dispatch(ROOT, **payload)
+        binding = transaction(read_only=True) if _EXPECTED_CORE_STATE.get() is not None else nullcontext()
+        with binding:
+            return capabilities.mobile_dispatch(ROOT, **payload)
     if action == "files":
         return _dispatch_files(payload)
     if action == "discover":

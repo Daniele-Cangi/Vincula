@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
+import jobs
 import server
 import vincula_capabilities as caps
 from transfer_storage import _open
@@ -32,6 +33,20 @@ class MobileGatewayTests(unittest.TestCase):
                     caps.mobile_dispatch(root, "submit", entries[0]["node_id"], job_id=str(uuid4()),
                                          capability="sensor.camera.photo", expires_at=1, python="/foreign")
                 run.assert_not_called()
+
+
+    def test_mobile_rpc_rejects_replaced_core_database_before_opening_provider(self):
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "jobs.sqlite3"
+            jobs.initialize_schema(database)
+            expected = jobs._EXPECTED_CORE_STATE.set(str(uuid4()))
+            try:
+                with patch.object(jobs, "DATABASE", database), patch.object(jobs.capabilities, "mobile_dispatch") as call:
+                    with self.assertRaisesRegex(ValueError, "destination Core state changed"):
+                        jobs.dispatch("mobile", operation="catalog")
+                    call.assert_not_called()
+            finally:
+                jobs._EXPECTED_CORE_STATE.reset(expected)
 
 
 class MobileCatalogTests(unittest.IsolatedAsyncioTestCase):
