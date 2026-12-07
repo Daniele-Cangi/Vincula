@@ -163,7 +163,7 @@ def inventory_values(row):
               else states.get(row["status"], "Incerto"))
     label = "ARP attivo" if source == "arp-active" else source.upper()
     if source == "arp-active" and row.get("collected_at"):
-        observed = datetime.fromisoformat(row["collected_at"]).astimezone()
+        observed = datetime.fromisoformat(row["collected_at"].replace("Z", "+00:00")).astimezone()
         status = f"{status} · {observed:%H:%M}"
     return (row.get("name") or "Dispositivo sconosciuto", row["address"], row["mac"], row["interface"] or "—",
             label, status)
