@@ -63,7 +63,7 @@ class AppPipeTests(unittest.TestCase):
             probe = """import asyncio, runpy, sys
 from pathlib import Path
 from types import SimpleNamespace
-entry, support = map(Path, sys.argv[1:])
+entry, support = (Path(argument).resolve() for argument in sys.argv[1:])
 sys.path.insert(0, str(entry.parent))
 app = runpy.run_path(str(entry))
 assert Path(app["nodes"].__file__).resolve().parent == support
