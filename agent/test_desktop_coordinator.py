@@ -256,6 +256,50 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assert_scoped_cleanup(controller)
         self.assertTrue(all(state == "stopped" for state in self.network.states.values()))
 
+    async def test_delayed_heartbeat_requires_fresh_readiness_for_all_running_peers(self):
+        for elapsed, recovered, all_ready in ((2, True, True), (5, False, True), (2, True, False)):
+            with self.subTest(elapsed=elapsed, all_ready=all_ready):
+                self.clock.now = 100
+                self.network = Network(self.ids, self.clock)
+                self.network.ready[self.ids[-1]] = all_ready
+                original = self.network.status
+
+                def status(node):
+                    reply = original(node)
+                    if reply["desktop_ready"]:
+                        reply["desktop_ready_remaining"] = 1.5
+                    return reply
+
+                self.network.status = status
+                controller = self.controller(timeout=0.25)
+                self.assertEqual((await controller.start())["ready"], all_ready)
+                node, *peers = self.ids
+                entered, release = asyncio.Event(), asyncio.Event()
+                self.network.gates[(node, "heartbeat")] = entered, release
+                self.network.calls.clear()
+                task = asyncio.create_task(controller.heartbeat())
+                try:
+                    await entered.wait()
+                    await self.until(lambda: all(any(peer == other and request["action"] == "heartbeat"
+                                                     for peer, request in self.network.calls) for other in peers))
+                    await asyncio.sleep(0.30)
+                    self.clock.now += elapsed
+                    self.assertFalse(controller.report()["ready"])
+                    del self.network.gates[(node, "heartbeat")]
+                finally:
+                    release.set()
+
+                report = await task
+                self.assertEqual(report["ready"], recovered and all_ready)
+                self.assertEqual(report["state"], ("ready" if all_ready else "waiting_ready") if recovered else "failed")
+                self.assertEqual([request["action"] for peer, request in self.network.calls
+                                  if peer == node and request["action"] != "stop_session"],
+                                 ["heartbeat", "heartbeat"] if recovered else ["heartbeat"])
+                self.assertEqual({peer for peer, request in self.network.calls if request["action"] == "status"},
+                                 set(peers) if recovered and all_ready else set())
+                if not recovered:
+                    self.assert_scoped_cleanup(controller)
+
     async def test_heartbeat_failure_expiry_and_readiness_loss_never_resume(self):
         for failure in ("expiry", "offline", "readiness"):
             self.network = Network(self.ids, self.clock)

@@ -22,6 +22,10 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 
 
+class LateReadiness(ValueError):
+    """The live session replied, but its readiness cannot be used."""
+
+
 def canonical_uuid(value):
     if not isinstance(value, str) or str(UUID(value)) != value:
         raise ValueError("Use canonical UUIDs for desktop session and node identities.")
@@ -177,7 +181,7 @@ class DesktopCoordinator:
                     raise ValueError("The destination did not attest fresh managed desktop facts.")
                 ready_deadline = min(deadline, started + remaining) if deadline is not None else None
                 if ready_deadline is None or ready_deadline <= self.clock():
-                    raise ValueError("Managed desktop facts expired before their control reply arrived.")
+                    raise LateReadiness("Managed desktop facts expired before their control reply arrived.")
         return deepcopy(status), instance, deadline, ready_deadline
 
     async def _call(self, node, action, timeout):
@@ -195,6 +199,8 @@ class DesktopCoordinator:
             return self._validate(node, action, reply.get("session"), started), None
         except asyncio.TimeoutError:
             return None, ("timeout", "Control timeout; the request may already have taken effect.")
+        except LateReadiness as error:
+            return None, ("late_readiness" if action == "heartbeat" else "rejected", str(error))
         except ValueError as error:
             return None, ("rejected", str(error))
         except Exception as error:
@@ -204,8 +210,12 @@ class DesktopCoordinator:
         async def exchange(node, timeout):
             if action in {"prepare", "commit", "heartbeat"} and (self._stopping or self._failed):
                 return False
-            result, error = await self._call(node, action, timeout)
             record = self._records[node]
+            if (action == "heartbeat" and record["committed"]
+                    and (record["status"] or {}).get("state") == "running"):
+                result, error = await self._confirmed_heartbeat(node, timeout, record["lease_deadline"])
+            else:
+                result, error = await self._call(node, action, timeout)
             if error:
                 kind, message = error
                 record["stop_error" if action == "stop_session" else "error"] = {
@@ -248,6 +258,40 @@ class DesktopCoordinator:
                 if acquired:
                     lock.release()
         return all(await asyncio.gather(*(contact(node) for node in (self._records if targets is None else targets))))
+
+    async def _confirmed_heartbeat(self, node, timeout, lease_deadline):
+        # Keep the original framed exchange alive during a short delay. Closing
+        # its channel on timeout also tells the peer to stop the group.
+        remaining = lease_deadline - self.clock() if lease_deadline is not None else 0
+        if remaining <= 0:
+            return None, ("inactive", "The last confirmed desktop lease expired.")
+        result, error = await self._call(node, "heartbeat", min(timeout + 2, remaining))
+        remaining = lease_deadline - self.clock()
+        if remaining <= 0:
+            return None, ("inactive", "The last confirmed desktop lease expired.")
+        if error is None or error[0] != "late_readiness" or self._stopping or self._failed:
+            return result, error
+        # The previous reply was drained and authenticated, so one fresh
+        # confirmation can use the same channel without confusing two replies.
+        result, error = await self._call(node, "heartbeat", min(timeout, remaining))
+        if self.clock() >= lease_deadline:
+            return None, ("inactive", "The last confirmed desktop lease expired.")
+        return result, error
+
+    def _stale_readiness_targets(self):
+        if not self._was_ready or self._stopping or self._failed:
+            return []
+        now = self.clock()
+        targets = []
+        for node, record in self._records.items():
+            status = record["status"]
+            deadline, ready = record["lease_deadline"], record["ready_deadline"]
+            if (not status or status["state"] != "running" or not status["desktop_ready"]
+                    or deadline is None or deadline <= now or ready is None):
+                return []
+            if ready <= now:
+                targets.append(node)
+        return targets
 
     async def _cleanup(self):
         async with self._cleanup_lock:
@@ -315,6 +359,11 @@ class DesktopCoordinator:
             raise ValueError("This session cannot renew leases or resume automatically.")
         # A separate caller task can renew confirmed prepares while startup is blocked.
         valid = await self._fanout("heartbeat", self._live_targets())
+        # Other members may have replied while one heartbeat was delayed.
+        # Reconfirm their expired observations without extending their leases.
+        stale = self._stale_readiness_targets() if valid else []
+        if stale:
+            valid = await self._fanout("status", stale)
         if not valid and not self._stopping and not self._failed:
             await self._fail()
         await self._evaluate()

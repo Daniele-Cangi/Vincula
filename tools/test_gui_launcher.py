@@ -117,6 +117,12 @@ class GuiLauncherTests(unittest.TestCase):
         gui_nodes.write_bytes(b'updated GUI catalog code')
         manifest['support_manifest']['files']['nodes.py'] = launcher.sha(installed_nodes)
         manifest['files']['agent/nodes.py'] = launcher.sha(gui_nodes)
+        installed_coordinator = self.support / 'desktop_coordinator.py'
+        installed_coordinator.write_bytes(b'installed coordinator')
+        gui_coordinator = self.root / 'agent/desktop_coordinator.py'
+        gui_coordinator.write_bytes(b'updated GUI coordinator')
+        manifest['support_manifest']['files']['desktop_coordinator.py'] = launcher.sha(installed_coordinator)
+        manifest['files']['agent/desktop_coordinator.py'] = launcher.sha(gui_coordinator)
         manifest_path.write_text(json.dumps(manifest))
         released = self.base / launcher.sha(manifest_path)
         self.root.rename(released)
