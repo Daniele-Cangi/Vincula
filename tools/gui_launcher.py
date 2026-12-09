@@ -54,7 +54,7 @@ def main():
     for name, pin in manifest['support_manifest']['files'].items():
         # The GUI has independent pins for its catalog and foreground controller.
         # Their desktop dependencies still come from the verified support bundle.
-        gui_pin = manifest['files'].get('agent/' + name, pin) if name in {'nodes.py', 'desktop_app.py'} else pin
+        gui_pin = manifest['files'].get('agent/' + name, pin) if name in {'nodes.py', 'desktop_app.py', 'desktop_coordinator.py'} else pin
         need(sha(support / name) == pin and sha(root / 'agent' / name) == gui_pin,
              'desktop-support-integrity-failed')
     need(json.loads((support / 'catalog.json').read_bytes())['registry'] == config['registry'],

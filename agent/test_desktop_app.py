@@ -58,15 +58,17 @@ class AppPipeTests(unittest.TestCase):
             gui = Path(temporary)
             entry = gui / "desktop_app.py"
             entry.write_bytes((support / "desktop_app.py").read_bytes())
+            (gui / "desktop_coordinator.py").write_bytes((support / "desktop_coordinator.py").read_bytes())
             (gui / "nodes.py").write_text("raise AssertionError('GUI catalog loaded by group')", encoding="utf-8")
             probe = """import asyncio, runpy, sys
 from pathlib import Path
 from types import SimpleNamespace
-entry, support = map(Path, sys.argv[1:])
+entry, support = (Path(argument).resolve() for argument in sys.argv[1:])
 sys.path.insert(0, str(entry.parent))
 app = runpy.run_path(str(entry))
 assert Path(app["nodes"].__file__).resolve().parent == support
 assert Path(app["desktop_ssh"].__file__).resolve().parent == support
+assert Path(app["desktop_coordinator"].__file__).resolve().parent == entry.parent
 requests = app["NodeRequests"](SimpleNamespace(local_id="local", get=lambda _: None))
 async def exchange(argv, raw):
     assert Path(argv[-1]) == support / "desktop_node.py"

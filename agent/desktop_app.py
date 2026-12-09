@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import base64
 import json
+from importlib.util import module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
 from queue import Queue, Full
@@ -27,13 +28,19 @@ desktop_runtime = Path(os.environ.get("VINCULA_DESKTOP_RUNTIME") or Path(__file_
 sys.path.insert(0, str(desktop_runtime))
 
 import desktop_backend as backend
-import desktop_coordinator
 import desktop_node
 import desktop_ssh
 import desktop_supervisor
 import node_registry
 import node_ssh
 import nodes
+
+# The foreground coordinator belongs to the GUI release. Its transport and
+# peer protocol still import their dependencies from the installed bundle.
+coordinator_source = Path(__file__).resolve().with_name("desktop_coordinator.py")
+coordinator_spec = spec_from_file_location("desktop_coordinator", coordinator_source)
+desktop_coordinator = module_from_spec(coordinator_spec)
+coordinator_spec.loader.exec_module(desktop_coordinator)
 
 
 class _StopRequested(Exception):
