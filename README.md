@@ -231,6 +231,10 @@ packaging](docs/catalogo-gui.md). Remote-display support and the managed input g
 
 ## Roadmap
 
+[Vincula Monitor](docs/vincula-monitor.md) tracks the Windows monitoring
+checkpoint, the seven dashboard areas and the telemetry planned for
+adaptive distributed computing.
+
 The target Vincula Professional experience is **install → discover → associate → use**. The owner confirms the controller identity and
 grants Full access together when associating the computer. Full allows native execution with the worker account's OS permissions.
 Core then provisions and verifies the connection and worker and makes the ready node available to already configured MCP agents.

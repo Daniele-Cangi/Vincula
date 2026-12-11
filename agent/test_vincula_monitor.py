@@ -1,0 +1,103 @@
+import asyncio
+from http.client import HTTPConnection
+from pathlib import Path
+from threading import Thread
+from types import SimpleNamespace
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+import vincula_monitor as monitor
+
+
+class MonitorTests(unittest.TestCase):
+    def test_history_queries_the_stable_instance(self):
+        history = monitor.History()
+        history.port = 19090
+        history.credential = "Basic test"
+        history.process = SimpleNamespace(poll=lambda: None)
+
+        def capture(request, timeout):
+            query = parse_qs(urlsplit(request.full_url).query)["query"]
+            self.assertEqual(query, ['vincula_node_cpu_percent{instance="vincula-monitor"}'])
+            self.assertEqual(request.get_header("Authorization"), "Basic test")
+            from io import BytesIO
+
+            return BytesIO(b'{"status":"success","data":{"result":[]}}')
+
+        history.http = SimpleNamespace(open=capture)
+        self.assertTrue(history.read("cpu", 900)["available"])
+
+    def test_reads_existing_core_once_and_distinguishes_zero_stale_and_unreachable(self):
+        state = SimpleNamespace(
+            request_round_trip_seconds=0.1, job_counts={"running": 2},
+            declared_consumption={"jobs": 3}, policy=SimpleNamespace(max_jobs=4),
+            worker=SimpleNamespace(fresh=True, observation_fresh=True, observation=SimpleNamespace(
+                memory_total_bytes=1024, memory_available_bytes=512, observed_at=10, cpu_percent=0)),
+        )
+        stale = SimpleNamespace(**vars(state))
+        stale.worker = SimpleNamespace(**vars(state.worker))
+        stale.worker.observation_fresh = False
+        route = SimpleNamespace(configured=lambda: True)
+        ids = ["fresh", "stale", "offline"]
+        rows = [SimpleNamespace(node_id=node, label=node, family="linux", route=route) for node in ids]
+        seen = []
+
+        class Error(Exception):
+            pass
+
+        async def sample(node):
+            seen.append(node)
+            if node == "offline":
+                raise Error("internal SSH detail")
+            return state if node == "fresh" else stale
+
+        core = SimpleNamespace(
+            ToolError=Error, registry=lambda: SimpleNamespace(nodes=rows, local_id="fresh"),
+            node_resources=sample,
+        )
+        current = asyncio.run(monitor.collect(core))
+        self.assertCountEqual(seen, ids)
+        self.assertEqual([row["state"] for row in current], ["fresh", "stale", "unreachable"])
+        lines = list(monitor.sample_lines({"nodes": current}))
+        self.assertIn('vincula_node_cpu_percent{node_id="fresh"} 0', lines)
+        self.assertIn('vincula_node_memory_used_bytes{node_id="fresh"} 512', lines)
+        self.assertIn('vincula_node_reachable{node_id="offline"} 0', lines)
+        self.assertFalse(any("internal SSH detail" in line for line in lines))
+        self.assertFalse(any('cpu_percent{node_id="stale"}' in line for line in lines))
+        cache = monitor.Snapshot(15)
+        cache.publish(current)
+        cache.publish([], error=True)
+        self.assertIsNone(cache.read()["nodes"][0]["cpu"])
+
+    def test_snapshot_uses_bearer_and_remains_available_without_history(self):
+        state = monitor.Snapshot(15)
+        state.publish([{"id": "test", "state": "fresh", "cpu": 12}])
+        token = "pilot-token"
+        with monitor.MonitorServer(0, Path.cwd(), state, monitor.History(), token) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                with self._connection(server) as client:
+                    client.request("GET", "/api/snapshot")
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 401)
+                    response.read()
+                    auth = {"Authorization": f"Bearer {token}"}
+                    client.request("GET", "/api/snapshot", headers={**auth, "Host": "example.org"})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 403)
+                    response.read()
+                    client.request("GET", "/api/history?metric=cpu", headers=auth)
+                    response = client.getresponse()
+                    self.assertIn(b'"available": false', response.read())
+                    client.request("GET", "/api/snapshot", headers=auth)
+                    self.assertIn(b'"cpu": 12', client.getresponse().read())
+            finally:
+                server.shutdown()
+                worker.join()
+
+    @staticmethod
+    def _connection(server):
+        from contextlib import closing
+
+        return closing(HTTPConnection("127.0.0.1", server.server_port, timeout=2))
