@@ -233,6 +233,25 @@ del sorgente. Le prenotazioni sono state liberate e una nuova
 sessione MCP ha riletto il run originale. La prova in cui il blocco
 era assente è stata verificata con worker Linux isolati.
 
+### Recupero della pulizia prima della ricezione delle risposte
+
+Il candidato `5429572` ha pubblicato **4.194.325 byte** da Ubuntu a
+Kali via OpenSSH su Wi-Fi. Il collaudo ha trattenuto prima la risposta
+alla pulizia su Ubuntu e poi quella su Kali. Prima di ogni arresto
+forzato del worker di prova su Ubuntu, il registro dell'endpoint
+confermava la cancellazione dei dati temporanei e il rilascio della
+prenotazione. Il registro dell'autorità aveva ancora la chiamata
+in sospeso.
+
+I due worker successori hanno collegato le letture di stato alle
+stesse chiamate del run `1ef4b3d8-03d0-40c8-affe-aaeeeb7b38e0`.
+Il registro contiene un solo job di pubblicazione e una sola
+richiesta di pulizia per endpoint. Il file su Kali ha lo SHA-256
+atteso. A fine prova risultavano liberi lo slot I/O locale e le
+prenotazioni di entrambi gli endpoint. La misura di **38,771
+secondi** include entrambi i riavvii del worker di prova.
+[Ricevuta del collaudo](collaudi/2026-12-12-physical-copy-cleanup-recovery.json).
+
 ## Qualificazione locale
 
 La [ricevuta del collaudo](collaudi/2026-11-28-core-copy-local.json) registra i
