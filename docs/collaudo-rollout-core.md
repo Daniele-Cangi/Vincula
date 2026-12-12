@@ -89,3 +89,29 @@ Sul Lenovo sono passati anche i due test di esecuzione seriale
 predefinita e di arresto con svuotamento dei soli lavori già in corso.
 Questi test esercitano worker isolati sulla macchina reale. Il
 collaudo di un riavvio dell'intero PC rimane una prova distinta.
+
+## Recupero del collegamento TUF–Lenovo del 12 dicembre 2026
+
+Il TUF aveva segnale sulla porta Ethernet e la propria rotta diretta verso
+il Lenovo. Il Lenovo, interrogato via MCP dal profilo abituale di Kali,
+riportava Ethernet scollegata, l'indirizzo della docking assente e Wi-Fi
+attivo. La risoluzione del vicino Ethernet dal TUF è fallita e il test
+TCP verso SSH è terminato prima dell'autenticazione.
+
+Sul TUF, un lavoro MCP ha attivato il
+[listener Wi-Fi per i peer associati](wifi-ssh-listener.md)
+con i due peer già autorizzati. Il lavoro è terminato con codice zero.
+Il timer utente e il socket Wi-Fi risultavano attivi anche al controllo
+successivo. Il socket Ethernet era ancora aperto sul TUF.
+
+Sul Lenovo, MCP ha avviato la console di installazione tramite la
+richiesta amministrativa prevista da Windows. Il controllo successivo
+riportava ancora assente l'[attività pianificata per il Wi-Fi](windows-wifi-firewall.md).
+Il test TCP dal TUF alla porta SSH del Lenovo via Wi-Fi è scaduto.
+La disponibilità MCP del Lenovo è stata verificata dal solo percorso
+Kali→Lenovo durante questa prova.
+
+Per qualificare il recupero restano da verificare la prima esecuzione
+dell'attività Windows, l'autenticazione SSH TUF↔Lenovo con le identità host
+già registrate e l'avvio del gruppo Desktop. La prova su una seconda rete
+Wi-Fi resta aperta. Nessun sistema è stato riavviato.
