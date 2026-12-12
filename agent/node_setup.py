@@ -132,21 +132,19 @@ def plan(path, *, operation_id, expected_revision, invitation, expected_fingerpr
     body["origin_id"] = before["registry"]["local"]
     _require(body["node_id"] != body["origin_id"], "A setup invitation cannot replace this origin.")
     entry, pin, content = enrollment.invitation_entry(path, body["invitation"], endpoint_index, body["local_connection"])
-    existing = next((node for node in before["registry"]["nodes"] if node["id"] == body["node_id"]), None)
-    if existing is not None and existing != entry:
-        raise enrollment.EnrollmentConflict("This node already has a different origin-local route or identity.")
+    candidate = deepcopy(before["registry"])
+    stage = enrollment.stage_invitation_entry(candidate, entry)
     enrollment._check_pin_directory(pin.parent, missing_ok=True)
     previous_pin = enrollment._pin_bytes(pin)
-    if (previous_pin is not None or existing is not None) and previous_pin != content:
+    if (previous_pin is not None or stage != "added") and previous_pin != content:
         raise enrollment.EnrollmentConflict("The existing host-key pin requires explicit inspection.")
-    candidate = deepcopy(before["registry"])
-    if existing is None:
-        candidate["nodes"].append(entry)
     nodes.validate(candidate)
     raw = _canonical(body)
     _require(len(raw) <= 131072, "The node setup plan exceeds its bound.")
+    ssh = nodes.selected_node(candidate, body["node_id"])["ssh"]
     return {**before, "state": "planned", "ready": False, "operation_id": operation_id,
             "node_id": body["node_id"], "plan": body, "plan_sha256": sha256(raw).hexdigest(),
+            "alternate_network": ssh.get("alternate", {}).get("network"),
             "stages": _stages(), "remaining_steps": _remaining()}
 
 

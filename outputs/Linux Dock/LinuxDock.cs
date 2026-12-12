@@ -1593,6 +1593,7 @@ internal sealed class DockWindow : Form
         nodeList.Columns.Add("Sistema", 85);
         nodeList.Columns.Add("UUID", 250);
         nodeList.Columns.Add("Collegamento", 145);
+        nodeList.ShowItemToolTips = true;
         nodeList.SelectedIndexChanged += delegate { SetCatalogButtons(); };
         content.Controls.Add(nodeList, 0, 1);
         nodeAccessStatus.Text = "Accesso agente · Seleziona un nodo";
@@ -1810,8 +1811,9 @@ internal sealed class DockWindow : Form
             var node = NodeCatalog.Map(entry);
             bool local = NodeCatalog.Text(node, "id") == NodeCatalog.Text(registry, "local");
             string network = local ? "Questo dispositivo" : "Da configurare";
-            if (!local && node.ContainsKey("ssh"))
-                network = NodeCatalog.Text(NodeCatalog.Map(node["ssh"]), "network", "SSH");
+            var ssh = !local && node.ContainsKey("ssh") ? NodeCatalog.Map(node["ssh"]) : null;
+            if (ssh != null)
+                network = NodeCatalog.Text(ssh, "network", "SSH");
             else if (!local && node.ContainsKey("legacy_route"))
                 network = "Profilo SSH esistente";
             string routeState;
@@ -1821,10 +1823,14 @@ internal sealed class DockWindow : Form
                 else if (routeState == "reconnected") network = "Riconnesso";
                 else if (routeState == "unreachable") network = "Non raggiungibile";
             }
+            object alternate;
+            if (ssh != null && ssh.TryGetValue("alternate", out alternate))
+                network += " · alternativa " + NodeCatalog.Text(NodeCatalog.Map(alternate), "network");
             var item = new ListViewItem(NodeCatalog.Text(node, "label"));
             item.SubItems.Add(NodeCatalog.Text(node, "family") == "windows" ? "Windows" : "Linux");
             item.SubItems.Add(NodeCatalog.Text(node, "id"));
             item.SubItems.Add(network);
+            item.ToolTipText = network;
             item.Tag = node;
             nodeList.Items.Add(item);
             if (local)
@@ -2759,9 +2765,11 @@ internal sealed class DockWindow : Form
                 if (NodeCatalog.Text(reply, "state") == "planned")
                 {
                     setupPlan = reply;
-                    message.Text = "Piano pronto: registra identità e rotta, poi verifica SSH e runtime.\r\nProfilo richiesto: "
+                    string alternate = NodeCatalog.Text(reply, "alternate_network");
+                    string network = String.IsNullOrEmpty(alternate) ? "" : "Rete alternativa · " + alternate + "\r\n";
+                    message.Text = "Il piano registra il nodo e verifica SSH e runtime.\r\n" + network + "Profilo richiesto · "
                         + (profile.SelectedIndex == 1 ? "accesso completo" : "richiedi approvazione")
-                        + "; nessuna cartella autorizzata.\r\nPermessi sul nuovo PC, worker e desktop restano da completare.";
+                        + "\r\nPermessi sul nuovo PC, worker e desktop restano da completare.";
                     submit.Text = "Registra e verifica";
                     submit.Enabled = true;
                     return;

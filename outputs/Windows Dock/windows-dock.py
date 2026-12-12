@@ -1013,8 +1013,10 @@ class InvitationEditor(Gtk.Window):
             if reply.get("state") == "planned":
                 self.setup_plan = reply
                 profile = "accesso completo" if self.profile.get_active_id() == "full" else "richiedi approvazione"
-                self.message.set_text("Piano pronto: registra identità e rotta, poi verifica SSH e runtime.\n"
-                                      f"Profilo richiesto: {profile}; nessuna cartella autorizzata.\n"
+                alternate = reply.get("alternate_network")
+                network = f"Rete alternativa · {alternate}\n" if alternate else ""
+                self.message.set_text("Il piano registra il nodo e verifica SSH e runtime.\n"
+                                      f"{network}Profilo richiesto · {profile}\n"
                                       "Permessi sul nuovo PC, worker e desktop restano da completare.")
                 self.submit_button.set_label("Registra e verifica")
                 self.submit_button.set_sensitive(True)
@@ -1618,6 +1620,9 @@ class DockWindow(Gtk.ApplicationWindow):
             if not network:
                 network = "Profilo SSH esistente" if node.get("legacy_route") else "SSH" if node.get("ssh") else "Da configurare"
             network = results.get(reconnect.get(node["id"]), network)
+            alternate = node.get("ssh", {}).get("alternate")
+            if not local and alternate:
+                network += f" · alternativa {alternate['network']}"
             iterator = self.node_store.append([node["label"],
                                                "Windows" if node["family"] == "windows" else "Linux",
                                                node["id"], network, node])
