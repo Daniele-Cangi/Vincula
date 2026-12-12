@@ -12,6 +12,11 @@ freschezza del worker, stato dei job e slot prenotati. I conteggi dei job
 sono istantanee. Una misura mancante o obsoleta non viene esportata come
 zero. Lo scheduler mantiene le proprie osservazioni, soglie e decisioni.
 
+La sezione CPU e memoria mostra gli indicatori di utilizzo per nodo.
+Nello storico CPU, la mappa del carico confronta i nodi per intervallo
+usando gli stessi campioni delle serie temporali. Le lacune dei campioni
+restano vuote.
+
 La scheda GPU mostra i dispositivi rilevati dal worker e la VRAM aggregata
 quando il driver la espone per tutti i dispositivi rilevati. Un campo vuoto
 indica che il worker non fornisce la misura. Il tempo di risposta del Core

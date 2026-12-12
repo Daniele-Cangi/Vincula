@@ -44,9 +44,35 @@ function tableRow(values, state) {
 }
 
 function rowFor(item) {
-  return tableRow([item.label, states[item.state] || 'Sconosciuto',
-    item.cpu == null ? '—' : item.cpu.toLocaleString('it') + '%',
-    bytes(item.memory_used), observationTime(item.observed_at)], item.state);
+  const validCpu = Number.isFinite(item.cpu) && item.cpu >= 0 && item.cpu <= 100;
+  const validRam = Number.isFinite(item.memory_used) && item.memory_used >= 0
+    && Number.isFinite(item.memory_total) && item.memory_total > 0 && item.memory_used <= item.memory_total;
+  const ram = validRam ? bytes(item.memory_used) + ' / ' + bytes(item.memory_total) : bytes(item.memory_used);
+  const row = tableRow([item.label, states[item.state] || 'Sconosciuto',
+    validCpu ? item.cpu.toLocaleString('it') + '%' : '—', ram, observationTime(item.observed_at)], item.state);
+  if (validCpu) {
+    const ring = document.createElement('span');
+    ring.className = 'cpu-ring';
+    ring.style.setProperty('--load', item.cpu + '%');
+    addUsageIndicator(row.cells[2], ring);
+  }
+  if (validRam) {
+    const meter = document.createElement('meter');
+    meter.className = 'ram-meter';
+    meter.max = item.memory_total;
+    meter.value = item.memory_used;
+    addUsageIndicator(row.cells[3], meter);
+  }
+  return row;
+}
+
+function addUsageIndicator(cell, indicator) {
+  indicator.setAttribute('aria-hidden', 'true');
+  const label = cell.textContent;
+  const wrapper = document.createElement('span');
+  wrapper.className = 'usage';
+  wrapper.append(indicator, label);
+  cell.replaceChildren(wrapper);
 }
 
 function gpuRow(item) {
@@ -130,11 +156,49 @@ async function refreshCurrent() {
   finally { currentBusy = false; }
 }
 
+function renderHeatmap(series, step) {
+  const observations = series.flatMap((item, row) => item.values.flatMap(([timestamp, value]) => {
+    const cpu = Number(value);
+    return value !== '' && value != null && Number.isFinite(timestamp)
+      && Number.isFinite(cpu) && cpu >= 0 && cpu <= 100 ? [[timestamp, row, cpu]] : [];
+  }));
+  const stamps = [...new Set(observations.map(([timestamp]) => timestamp))].sort((a, b) => a - b);
+  const axis = [];
+  for (const [index, stamp] of stamps.entries()) {
+    const previous = stamps[index - 1];
+    if (previous != null && Number.isFinite(step) && step > 0) {
+      for (let missing = previous + step; missing < stamp; missing += step) axis.push(missing);
+    }
+    axis.push(stamp);
+  }
+  const position = new Map(axis.map((stamp, index) => [stamp, index]));
+  const labels = series.map(item => nodesById.get(item.metric.node_id)?.label ?? item.metric.node_id);
+  const times = axis.map(stamp => observationTime(stamp));
+  const points = observations.map(([stamp, row, cpu]) => [position.get(stamp), row, cpu]);
+  chart.setOption({
+    textStyle: {color: '#b8c8d8'},
+    aria: {enabled: true},
+    grid: {left: '15%', right: 24, top: 16, bottom: 60},
+    tooltip: {trigger: 'item', renderMode: 'richText',
+      formatter: ({value: [column, row, cpu]}) => labels[row] + '\n' + times[column] + ' · ' + cpu.toLocaleString('it') + '%'},
+    xAxis: {type: 'category', data: times, axisLine: {lineStyle: {color: '#405367'}},
+      axisLabel: {color: '#9eb1c5', interval: Math.floor(times.length / 7)}},
+    yAxis: {type: 'category', data: labels, inverse: true, axisLine: {lineStyle: {color: '#405367'}},
+      axisLabel: {color: '#9eb1c5', width: 105, overflow: 'truncate'}},
+    visualMap: {min: 0, max: 100, orient: 'horizontal', left: 'center', bottom: 0, calculable: false,
+      text: ['100%', '0%'], textStyle: {color: '#b8c8d8'}, inRange: {color: ['#294154', '#60e1d0', '#f3bb6f']}},
+    series: [{type: 'heatmap', data: points}]
+  }, {notMerge: true});
+  return points.length > 0;
+}
+
 async function refreshHistory(forced = false) {
   if (historyBusy && !forced) return;
   historyBusy = true;
   const version = ++historyRequest;
   const metric = byId('metric').value;
+  byId('view-control').hidden = metric !== 'cpu';
+  const heatmap = metric === 'cpu' && byId('history-view').value === 'heatmap';
   const { scale, unit, max } = historyUnits[metric];
   const span = byId('span').value;
   const node = byId('node').value;
@@ -149,7 +213,12 @@ async function refreshHistory(forced = false) {
       status.textContent = 'Storico Prometheus non disponibile. Lo stato corrente resta visibile.';
       return;
     }
-    const series = data.series.filter(item => !node || item.metric.node_id === node).map(item => {
+    const filtered = data.series.filter(item => !node || item.metric.node_id === node);
+    if (heatmap) {
+      status.textContent = renderHeatmap(filtered, data.step) ? '' : 'Nessun campione nell’intervallo selezionato.';
+      return;
+    }
+    const series = filtered.map(item => {
       const id = item.metric.node_id;
       const points = [];
       let last = null;
@@ -185,7 +254,7 @@ async function refreshHistory(forced = false) {
   }
 }
 
-for (const id of ['metric', 'span', 'node']) byId(id).addEventListener('change', () => refreshHistory(true));
+for (const id of ['metric', 'span', 'node', 'history-view']) byId(id).addEventListener('change', () => refreshHistory(true));
 byId('detail-node').addEventListener('change', renderNodeDetails);
 window.addEventListener('resize', () => chart?.resize());
 byId('fullscreen').addEventListener('click', () => {
