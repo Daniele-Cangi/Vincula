@@ -136,6 +136,14 @@ la registrazione locale. Un esito negativo consente di inviare di
 nuovo gli stessi byte. La verifica resta nel registro della scrittura
 originale e la ripresa procede sullo stesso UUID.
 
+Dopo la pubblicazione, se il worker cade mentre manca la risposta
+alla pulizia, il successore interroga l'endpoint originale. Una lettura
+autenticata deve confermare la pulizia all'epoca immediatamente
+successiva, lo spazio rilasciato, lo stesso contenuto e lo stesso job.
+La verifica rimane associata alla chiamata originale. Se l'endpoint
+mostra ancora dati temporanei o non conferma quello stato, la chiamata
+resta in sospeso e la pulizia non viene ripetuta automaticamente.
+
 ## Limiti della prima versione
 
 Restano da implementare il recupero delle altre chiamate incerte,
