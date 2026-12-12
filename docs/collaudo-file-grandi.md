@@ -1,5 +1,99 @@
 # Collaudo del primo protocollo per file grandi
 
+## Ripresa da un altro PC con i profili MCP installati
+
+Il 12 dicembre un client MCP su ASUS TUF ha creato un trasferimento
+Lenovo → Kali di **67.109.121 byte**, con autorità su ASUS TUF e profili
+`full` già abilitati per il collaudo. Ha inviato due blocchi da 4 MiB e
+chiuso la sessione MCP. Per ripetere la prova, usare un file sintetico in
+una cartella di test già autorizzata, avviare con `start_large_transfer`
+e avanzare con `max_blocks=2` fino a due blocchi verificati. Dalla nuova
+origine, usare lo stesso UUID e la stessa autorità in `get_large_transfer`
+e nelle chiamate successive. Il primo avanzamento dalla nuova origine
+deve verificare due blocchi e riportare zero byte copiati.
+
+Il profilo installato del Lenovo ha ritrovato il trasferimento, ma OpenSSH
+è andato in timeout durante la lettura binaria dello stato di Kali. Il
+client MCP su Kali ha quindi ripreso lo stesso manifest e gli stessi
+endpoint. Ha ricontrollato gli 8 MiB iniziali senza ritrasmetterli, ha
+copiato i 58.720.513 byte rimanenti e ha atteso la pubblicazione. Il file
+ha restituito lo SHA-256
+`a41e1c184d9274baebd16cff88130a137c608ae2973578b6bdb036bb6f8e6d86`.
+Dopo `cleanup_large_transfer`, le prenotazioni erano a zero e l'hash del
+file finale era ancora lo stesso. Il collaudo ha poi rimosso le proprie
+cartelle sintetiche.
+
+Il confronto sul Lenovo ha isolato il tipo di file passato come stdin a
+OpenSSH. Due prove con il file temporaneo anonimo hanno superato il limite
+di osservazione di dieci secondi. Quattro prove con un file nominato nello
+stesso spool hanno ricevuto la risposta binaria in meno di un secondo.
+Il client Windows usa ora un file nominato, riaperto in sola lettura
+dentro una directory temporanea rimossa alla fine di ogni scambio.
+Dimensione del frame, timeout, chiavi SSH e autorizzazioni restano quelli
+del protocollo esistente.
+
+Il candidato Windows ha recuperato il secondo trasferimento dallo stesso
+checkpoint e ha verificato entrambi i blocchi, con zero byte ritrasmessi.
+L'avanzamento si è fermato alla prima scrittura di un blocco da 4 MiB.
+Il trace dello scambio binario indica timeout a 30 secondi e il destinatario
+ha conservato il checkpoint. Il riscontro sul socket Kali ha mostrato
+104.397 byte ricevuti, inclusi i dati del protocollo SSH, senza ulteriore
+progresso durante la finestra osservata. La correzione qualifica quindi
+lettura e verifica dal Lenovo. Il completamento della copia con il Lenovo
+come coordinatore resta da qualificare.
+
+Il Lenovo usa OpenSSH for Windows 9.5p2. Un secondo tentativo con timeout
+diagnostico di 70 secondi, limitato alla sessione isolata, ha riprodotto il
+blocco della scrittura. Le 23 prove di framing e trasporto passano su
+Ubuntu e sul Lenovo. Il candidato non è stato attivato nel profilo MCP
+abituale del Lenovo. Kali ha concluso anche il secondo trasferimento,
+con lo stesso SHA-256 atteso. I due collaudi hanno concluso il cleanup
+con zero byte prenotati e rimosso le proprie cartelle sintetiche.
+
+### Input asincrono per OpenSSH su Windows
+
+Un ricevitore Python via SSH ha riprodotto il blocco fuori da Vincula.
+Sul Lenovo, OpenSSH 9.5p2 e la versione portatile 10.4p1 Preview hanno
+consegnato un input da 32 KiB e si sono fermati esattamente a 102.400 byte
+per gli input da 256 KiB e 4 MiB verso Kali. OpenSSH 9.5p2 ha riprodotto
+il limite anche verso Ubuntu tramite Ethernet. Un test TCP diretto
+Lenovo → Kali ha consegnato gli stessi 4 MiB con SHA-256 verificato.
+La versione portatile, verificata con digest e firma Microsoft, è stata
+usata in una cartella temporanea. [Release Win32-OpenSSH](https://github.com/PowerShell/Win32-OpenSSH/releases/tag/10.4.0.0p1-Preview)
+
+OpenSSH per Windows usa `ReadFileEx` e un buffer di ingresso da 100 KiB.
+Con un handle aperto con `FILE_FLAG_OVERLAPPED`, lo stesso client di
+sistema ha consegnato e verificato tutti i 4 MiB sia su Kali sia su
+Ubuntu. Vincula apre ora il file di input in questa modalità su Windows,
+sempre in sola lettura. Il codice di framing, l'identità dei peer e le
+regole di accesso del protocollo restano invariati. [Implementazione Win32-OpenSSH](https://github.com/PowerShell/openssh-portable/blob/latestw_all/contrib/win32/win32compat/fileio.c)
+
+Il candidato Windows isolato ha poi completato un nuovo trasferimento
+Lenovo → Kali di 67.109.121 byte avviato da ASUS TUF. Dopo la chiusura
+della sessione Ubuntu, il Lenovo ha rilevato gli stessi UUID, verificato
+i due blocchi iniziali senza ritrasmetterli e consegnato i restanti
+58.720.513 byte. La fase di ripresa e pubblicazione ha richiesto 75,427
+secondi in questa singola prova. Kali ha verificato lo SHA-256 prima e
+dopo il cleanup. Entrambe le prenotazioni erano a zero e le cartelle
+sintetiche sono state rimosse. La suite di framing e trasporto passa
+24 test su Windows e 23 su Ubuntu, con il caso nativo Windows escluso
+su Ubuntu.
+
+Il profilo MCP abituale del Lenovo usa ora il client del commit
+`3d3909c`. Prima e dopo il cambio di profilo, una nuova sessione ha
+esposto 50 strumenti e letto campioni Core freschi dai tre nodi. Il
+catalogo e le generazioni dei tre worker erano identici. La sessione
+con il nuovo client ha riletto la ricevuta del trasferimento originale:
+stato completato, 67.109.121 byte verificati e zero byte prenotati.
+Il rilascio ha aggiornato il client Windows. La copia del modulo nel
+worker installato rimane quella precedente.
+
+Lo stesso profilo ha anche inviato a Ubuntu e Kali dati sintetici tramite
+`execute_process`. Una richiesta con 42.700 byte di input e circa 256 kB
+nel JSON, dovuti all'escaping, ha raggiunto entrambi i programmi. Tutti
+hanno restituito codice 0 e lo SHA-256 atteso. In questa prova il canale
+JSON ha superato la soglia osservata nel canale binario.
+
 ## Ripresa su Wi-Fi da Ubuntu a Kali
 
 Il candidato `747ba28` ha pubblicato un file sintetico di **67.108.885 byte**
