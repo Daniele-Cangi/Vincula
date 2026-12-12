@@ -13,9 +13,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+# The server loads its Core adapters from their installed paths during import.
+import server
 import node_registry
 import node_ssh
-import server
 import windows_native_status as native
 
 

@@ -297,9 +297,9 @@ def json_command(route, command, *, input_data=None, output_limit=256 * 1024, ti
         raise ValueError("SSH JSON timeout must be positive and no longer than the probe budget.")
     with ExitStack() as cleanup:
         output = cleanup.enter_context(TemporaryFile())
-        if WINDOWS and command == CORE_RPC_COMMAND and input_data is not None:
+        if WINDOWS and input_data is not None:
             # Windows OpenSSH 9.5 can deliver an empty input from the inherited
-            # file handle. Feed Core JSON through a pipe and keep output on disk.
+            # file handle. Pipe bounded JSON requests, including legacy frames.
             path = run(route, "ssh", ("-T",), (command,), output, timeout=timeout, input_bytes=input_data)
         else:
             source = None if input_data is None else cleanup.enter_context(packet_input(input_data, None, WINDOWS))
