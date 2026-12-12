@@ -209,10 +209,13 @@ class ConnectionPath:
     relay_node_id: str | None = None
 
 
-def run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
+def run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None, input_bytes=None):
     require_route(route, program, args)
+    if stdin is not None and input_bytes is not None:
+        raise ValueError("Choose exactly one SSH input source.")
     if route.relay is None:
-        _run(route, program, flags, args, stdout, timeout=timeout, cwd=cwd, stdin=stdin)
+        _run(route, program, flags, args, stdout, timeout=timeout, cwd=cwd, stdin=stdin,
+             input_bytes=input_bytes)
         return ConnectionPath("direct", route.network)
     deadline = monotonic() + timeout
     with select_core_route(route, deadline) as (selected, private_directory):
@@ -222,7 +225,7 @@ def run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
         if cwd is not None and private_directory is not None:
             raise ValueError("An SSH relay uses its own private working directory.")
         _run(selected, program, flags, args, stdout, timeout=remaining,
-             cwd=private_directory or cwd, stdin=stdin)
+             cwd=private_directory or cwd, stdin=stdin, input_bytes=input_bytes)
         if private_directory is not None:
             return ConnectionPath("relay", route.relay.connection.network, route.relay.node_id)
         return ConnectionPath("direct" if selected is route else "alternate", selected.network)
@@ -273,14 +276,16 @@ def select_core_route(route, deadline):
         yield replace(route, destination=relay.target.host, options=options), directory
 
 
-def _run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
+def _run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None, input_bytes=None):
     # Use regular files for Windows OpenSSH, which can leave a captured pipe open.
     with TemporaryFile() as stderr:
+        input_options = {"input": input_bytes} if input_bytes is not None else {
+            "stdin": stdin if stdin is not None else subprocess.DEVNULL
+        }
         subprocess.run([executable(program), *flags, *OPTIONS, *route.options, route.destination, *args],
-                       stdin=subprocess.DEVNULL if stdin is None else stdin,
                        stdout=stdout, stderr=stderr, cwd=cwd, env=environment(),
                        creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0,
-                       timeout=timeout, check=True)
+                       timeout=timeout, check=True, **input_options)
 
 
 def json_command(route, command, *, input_data=None, output_limit=256 * 1024, timeout=PROBE_TIMEOUT, on_path=None):
@@ -292,11 +297,14 @@ def json_command(route, command, *, input_data=None, output_limit=256 * 1024, ti
         raise ValueError("SSH JSON timeout must be positive and no longer than the probe budget.")
     with ExitStack() as cleanup:
         output = cleanup.enter_context(TemporaryFile())
-        source = None
-        if input_data is not None:
-            source = cleanup.enter_context(packet_input(input_data, None, WINDOWS))
-        flags = ("-T",) if source is not None else ("-nT",)
-        path = run(route, "ssh", flags, (command,), output, timeout=timeout, stdin=source)
+        if WINDOWS and command == CORE_RPC_COMMAND and input_data is not None:
+            # Windows OpenSSH 9.5 can deliver an empty input from the inherited
+            # file handle. Feed Core JSON through a pipe and keep output on disk.
+            path = run(route, "ssh", ("-T",), (command,), output, timeout=timeout, input_bytes=input_data)
+        else:
+            source = None if input_data is None else cleanup.enter_context(packet_input(input_data, None, WINDOWS))
+            flags = ("-T",) if source is not None else ("-nT",)
+            path = run(route, "ssh", flags, (command,), output, timeout=timeout, stdin=source)
         output.seek(0)
         raw = output.read(output_limit + 1)
         if len(raw) > output_limit:

@@ -190,6 +190,21 @@ class NativeStatusTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exceeds"):
                 node_ssh.json_command(None, "fixed", output_limit=16384, timeout=3)
 
+    def test_windows_core_json_uses_a_stdin_pipe_for_the_framed_request(self):
+        payload = b'00000016\n{"action":"node-info"}'
+
+        def run(route, program, flags, args, output, *, timeout, input_bytes):
+            self.assertEqual(flags, ("-T",))
+            self.assertEqual(args, (node_ssh.CORE_RPC_COMMAND,))
+            self.assertEqual(input_bytes, payload)
+            output.write(b'{"result":true}')
+
+        with patch.object(node_ssh, "WINDOWS", True), \
+                patch.object(node_ssh, "packet_input", side_effect=AssertionError("Must not use an inherited file")), \
+                patch.object(node_ssh, "run", side_effect=run):
+            self.assertEqual(node_ssh.json_command(None, node_ssh.CORE_RPC_COMMAND, input_data=payload),
+                             {"result": True})
+
 
 @unittest.skipUnless(sys.platform == "win32", "Read-only native Windows API")
 class NativeWindowsAPITests(unittest.TestCase):
