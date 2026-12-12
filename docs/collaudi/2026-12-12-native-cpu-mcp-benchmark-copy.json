@@ -1,0 +1,832 @@
+{
+  "date": "2026-12-12",
+  "mcp_release": "dc123ad68c0ab2057724d5f64701ec1be65c8c01",
+  "qualification": [
+    {
+      "result": "aborted",
+      "cause": "Windows PermissionError reading published input",
+      "job_id": "4de07358-c757-444f-9594-edf214e16e94",
+      "exit_code": 1,
+      "published_copies": [
+        {
+          "transfer_id": "9fda5271-684e-422d-8dda-4eafec893224",
+          "part": 1,
+          "state": "completed",
+          "elapsed_s": 7.472914040999967,
+          "label": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+          "bytes": 262144,
+          "sha256": "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7"
+        },
+        {
+          "transfer_id": "0852e686-11af-49d4-b8b3-27669113ab63",
+          "part": 2,
+          "state": "completed",
+          "elapsed_s": 4.580299617000037,
+          "label": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+          "bytes": 262144,
+          "sha256": "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+        }
+      ],
+      "fixtures_removed": true
+    },
+    {
+      "result": "aborted_before_next_case",
+      "cause": "Lenovo idle/fresh preflight failed",
+      "verified_cases": 4,
+      "fixtures_removed": true
+    }
+  ],
+  "schema_version": 1,
+  "setup": [
+    {
+      "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+      "job_id": "e0bdbb84-d26b-49a9-9284-df61bf3da6f6",
+      "expected_state_id": "b7aac8bb-b59f-819c-fa09-44b3c66abca9",
+      "label": "ASUS TUF",
+      "state": "completed",
+      "exit_code": 0,
+      "elapsed_s": 0.791300461999981
+    },
+    {
+      "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+      "job_id": "4a236f11-7e75-41a0-a896-84748502cdb3",
+      "expected_state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+      "label": "Lenovo",
+      "state": "completed",
+      "exit_code": 0,
+      "elapsed_s": 3.128065560000323
+    },
+    {
+      "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+      "job_id": "1cd8b2fc-793e-455b-9c2a-479528bd5b20",
+      "expected_state_id": "7f77a211-2359-0549-3560-482df866c916",
+      "label": "PC Kali",
+      "state": "completed",
+      "exit_code": 0,
+      "elapsed_s": 2.7534627889999683
+    }
+  ],
+  "cases": [
+    {
+      "mode": "D",
+      "jobs": [
+        {
+          "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+          "job_id": "3f500a85-7382-45d7-aefd-5e14da092046",
+          "expected_state_id": "b7aac8bb-b59f-819c-fa09-44b3c66abca9",
+          "label": "ASUS TUF",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 5.7964872470001865,
+          "result": {
+            "parts": [
+              {
+                "index": 0,
+                "start": 2,
+                "end": 1000000,
+                "passes": 2,
+                "primes": 78498
+              }
+            ],
+            "inputs": [
+              {
+                "index": 0,
+                "bytes": 262144,
+                "sha256": "2b9958ceac22d5844cb4f17cbb1c09e28d2d5d869ea6271e9fabacb83dde4a49"
+              }
+            ],
+            "read_s": 0.001589726000020164,
+            "compute_s": 5.2480925309996564,
+            "cpu_s": 5.244356275,
+            "worker_wall_s": 5.249926924000192,
+            "python": "3.14.4",
+            "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43"
+          }
+        },
+        {
+          "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+          "job_id": "5e330b4a-80ff-48b4-8d52-89ac2dd56c40",
+          "expected_state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+          "label": "Lenovo",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 12.359587387999909,
+          "result": {
+            "parts": [
+              {
+                "index": 1,
+                "start": 1000000,
+                "end": 2000000,
+                "passes": 2,
+                "primes": 70435
+              }
+            ],
+            "inputs": [
+              {
+                "index": 1,
+                "bytes": 262144,
+                "sha256": "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7"
+              }
+            ],
+            "read_s": 0.04624060000060126,
+            "compute_s": 8.6836897999965,
+            "cpu_s": 8.078125,
+            "worker_wall_s": 8.730201600003056,
+            "python": "3.14.7",
+            "platform": "Windows-11-10.0.26300-SP0"
+          }
+        },
+        {
+          "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+          "job_id": "54790c01-df24-4979-81dc-af84d955cd7c",
+          "expected_state_id": "7f77a211-2359-0549-3560-482df866c916",
+          "label": "PC Kali",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 16.921762299999955,
+          "result": {
+            "parts": [
+              {
+                "index": 2,
+                "start": 2000000,
+                "end": 3000000,
+                "passes": 2,
+                "primes": 67883
+              }
+            ],
+            "inputs": [
+              {
+                "index": 2,
+                "bytes": 262144,
+                "sha256": "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+              }
+            ],
+            "read_s": 0.0025380870001754374,
+            "compute_s": 14.837084570000115,
+            "cpu_s": 14.483145525,
+            "worker_wall_s": 14.84108531100037,
+            "python": "3.14.10",
+            "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43"
+          }
+        }
+      ],
+      "elapsed_s": 16.922870199000045,
+      "verified": true
+    },
+    {
+      "mode": "C",
+      "jobs": [
+        {
+          "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+          "job_id": "f67f44cf-b1b4-46c9-89e1-ac0f9457524e",
+          "expected_state_id": "b7aac8bb-b59f-819c-fa09-44b3c66abca9",
+          "label": "ASUS TUF",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 4.361366440999973,
+          "result": {
+            "parts": [
+              {
+                "index": 0,
+                "start": 2,
+                "end": 1000000,
+                "passes": 2,
+                "primes": 78498
+              }
+            ],
+            "inputs": [
+              {
+                "index": 0,
+                "bytes": 262144,
+                "sha256": "2b9958ceac22d5844cb4f17cbb1c09e28d2d5d869ea6271e9fabacb83dde4a49"
+              }
+            ],
+            "read_s": 0.0012677810000241152,
+            "compute_s": 3.872824467999635,
+            "cpu_s": 3.8741852249999997,
+            "worker_wall_s": 3.874314735000098,
+            "python": "3.14.4",
+            "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43"
+          }
+        },
+        {
+          "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+          "job_id": "1848328f-b5d4-43da-89e2-e931532c9c4e",
+          "expected_state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+          "label": "Lenovo",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 11.318084990999978,
+          "result": {
+            "parts": [
+              {
+                "index": 1,
+                "start": 1000000,
+                "end": 2000000,
+                "passes": 2,
+                "primes": 70435
+              }
+            ],
+            "inputs": [
+              {
+                "index": 1,
+                "bytes": 262144,
+                "sha256": "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7"
+              }
+            ],
+            "read_s": 0.03498070000205189,
+            "compute_s": 8.634623400001146,
+            "cpu_s": 8.03125,
+            "worker_wall_s": 8.670137699999032,
+            "python": "3.14.7",
+            "platform": "Windows-11-10.0.26300-SP0"
+          }
+        },
+        {
+          "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+          "job_id": "d7b478e0-313b-4261-99c3-cda25fb30040",
+          "expected_state_id": "7f77a211-2359-0549-3560-482df866c916",
+          "label": "PC Kali",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 16.92898336299959,
+          "result": {
+            "parts": [
+              {
+                "index": 2,
+                "start": 2000000,
+                "end": 3000000,
+                "passes": 2,
+                "primes": 67883
+              }
+            ],
+            "inputs": [
+              {
+                "index": 2,
+                "bytes": 262144,
+                "sha256": "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+              }
+            ],
+            "read_s": 0.0023469960001420986,
+            "compute_s": 14.243593168000189,
+            "cpu_s": 13.89078722,
+            "worker_wall_s": 14.247375587000079,
+            "python": "3.14.10",
+            "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43"
+          }
+        }
+      ],
+      "transfers": [
+        {
+          "transfer_id": "caaf16da-0dc7-4420-84fc-f3ef1279815a",
+          "part": 1,
+          "state": "completed",
+          "elapsed_s": 7.039624604999972,
+          "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+          "bytes": 262144,
+          "sha256": "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7"
+        },
+        {
+          "transfer_id": "7b1f3748-2f78-47f2-a508-e41ed2c3ea0c",
+          "part": 2,
+          "state": "completed",
+          "elapsed_s": 4.814726204999715,
+          "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+          "bytes": 262144,
+          "sha256": "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+        }
+      ],
+      "elapsed_s": 21.74441080600036,
+      "verified": true
+    },
+    {
+      "mode": "C",
+      "jobs": [
+        {
+          "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+          "job_id": "b175a0f8-4bbc-48e6-af78-97070016a496",
+          "expected_state_id": "b7aac8bb-b59f-819c-fa09-44b3c66abca9",
+          "label": "ASUS TUF",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 5.436792068999694,
+          "result": {
+            "parts": [
+              {
+                "index": 0,
+                "start": 2,
+                "end": 1000000,
+                "passes": 2,
+                "primes": 78498
+              }
+            ],
+            "inputs": [
+              {
+                "index": 0,
+                "bytes": 262144,
+                "sha256": "2b9958ceac22d5844cb4f17cbb1c09e28d2d5d869ea6271e9fabacb83dde4a49"
+              }
+            ],
+            "read_s": 0.0012106669996683195,
+            "compute_s": 4.5695544259997405,
+            "cpu_s": 4.570958462,
+            "worker_wall_s": 4.57100920799985,
+            "python": "3.14.4",
+            "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43"
+          }
+        },
+        {
+          "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+          "job_id": "5cc4356e-63d8-4033-8435-19bdf9154243",
+          "expected_state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+          "label": "Lenovo",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 11.265227742999741,
+          "result": {
+            "parts": [
+              {
+                "index": 1,
+                "start": 1000000,
+                "end": 2000000,
+                "passes": 2,
+                "primes": 70435
+              }
+            ],
+            "inputs": [
+              {
+                "index": 1,
+                "bytes": 262144,
+                "sha256": "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7"
+              }
+            ],
+            "read_s": 0.03886200000124518,
+            "compute_s": 8.784916600001452,
+            "cpu_s": 8.078125,
+            "worker_wall_s": 8.82398860000103,
+            "python": "3.14.7",
+            "platform": "Windows-11-10.0.26300-SP0"
+          }
+        },
+        {
+          "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+          "job_id": "b5d10b63-0095-4a8d-b2b8-1688a2bbaa73",
+          "expected_state_id": "7f77a211-2359-0549-3560-482df866c916",
+          "label": "PC Kali",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 17.564991659000043,
+          "result": {
+            "parts": [
+              {
+                "index": 2,
+                "start": 2000000,
+                "end": 3000000,
+                "passes": 2,
+                "primes": 67883
+              }
+            ],
+            "inputs": [
+              {
+                "index": 2,
+                "bytes": 262144,
+                "sha256": "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+              }
+            ],
+            "read_s": 0.0025711169996611716,
+            "compute_s": 15.489732795000236,
+            "cpu_s": 14.244666874,
+            "worker_wall_s": 15.493603243000052,
+            "python": "3.14.10",
+            "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43"
+          }
+        }
+      ],
+      "transfers": [
+        {
+          "transfer_id": "7d47ba0d-f58a-43ee-9c83-f05ea6fa872c",
+          "part": 1,
+          "state": "completed",
+          "elapsed_s": 6.774961484999949,
+          "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+          "bytes": 262144,
+          "sha256": "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7"
+        },
+        {
+          "transfer_id": "e0efa06c-fb6b-48b0-a157-e671dca45cd7",
+          "part": 2,
+          "state": "completed",
+          "elapsed_s": 4.607457673000226,
+          "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+          "bytes": 262144,
+          "sha256": "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+        }
+      ],
+      "elapsed_s": 22.17318399199985,
+      "verified": true
+    },
+    {
+      "mode": "D",
+      "jobs": [
+        {
+          "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+          "job_id": "835c5a85-09bf-491e-9364-19b1db1127e0",
+          "expected_state_id": "b7aac8bb-b59f-819c-fa09-44b3c66abca9",
+          "label": "ASUS TUF",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 5.467976166999961,
+          "result": {
+            "parts": [
+              {
+                "index": 0,
+                "start": 2,
+                "end": 1000000,
+                "passes": 2,
+                "primes": 78498
+              }
+            ],
+            "inputs": [
+              {
+                "index": 0,
+                "bytes": 262144,
+                "sha256": "2b9958ceac22d5844cb4f17cbb1c09e28d2d5d869ea6271e9fabacb83dde4a49"
+              }
+            ],
+            "read_s": 0.0013244439996924484,
+            "compute_s": 4.637182438999844,
+            "cpu_s": 4.637695742,
+            "worker_wall_s": 4.638823259999754,
+            "python": "3.14.4",
+            "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43"
+          }
+        },
+        {
+          "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+          "job_id": "66ec1748-77d3-4e2f-8ac9-cd2c2f03f7ce",
+          "expected_state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+          "label": "Lenovo",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 10.97308087700003,
+          "result": {
+            "parts": [
+              {
+                "index": 1,
+                "start": 1000000,
+                "end": 2000000,
+                "passes": 2,
+                "primes": 70435
+              }
+            ],
+            "inputs": [
+              {
+                "index": 1,
+                "bytes": 262144,
+                "sha256": "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7"
+              }
+            ],
+            "read_s": 0.0017092999987653457,
+            "compute_s": 8.721455500002776,
+            "cpu_s": 8.0625,
+            "worker_wall_s": 8.723414000000048,
+            "python": "3.14.7",
+            "platform": "Windows-11-10.0.26300-SP0"
+          }
+        },
+        {
+          "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+          "job_id": "040eb9de-6046-468d-86fa-0d0e682a9c78",
+          "expected_state_id": "7f77a211-2359-0549-3560-482df866c916",
+          "label": "PC Kali",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 10.910462600999836,
+          "result": {
+            "parts": [
+              {
+                "index": 2,
+                "start": 2000000,
+                "end": 3000000,
+                "passes": 2,
+                "primes": 67883
+              }
+            ],
+            "inputs": [
+              {
+                "index": 2,
+                "bytes": 262144,
+                "sha256": "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+              }
+            ],
+            "read_s": 0.0011810139999397506,
+            "compute_s": 9.36057579699991,
+            "cpu_s": 9.359786237,
+            "worker_wall_s": 9.362509021999813,
+            "python": "3.14.10",
+            "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43"
+          }
+        }
+      ],
+      "elapsed_s": 10.973975328000051,
+      "verified": true
+    },
+    {
+      "mode": "D",
+      "jobs": [
+        {
+          "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+          "job_id": "9eefc447-240c-49c3-8426-78925d224e32",
+          "expected_state_id": "b7aac8bb-b59f-819c-fa09-44b3c66abca9",
+          "label": "ASUS TUF",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 6.872147562000009,
+          "result": {
+            "parts": [
+              {
+                "index": 0,
+                "start": 2,
+                "end": 1000000,
+                "passes": 2,
+                "primes": 78498
+              }
+            ],
+            "inputs": [
+              {
+                "index": 0,
+                "bytes": 262144,
+                "sha256": "2b9958ceac22d5844cb4f17cbb1c09e28d2d5d869ea6271e9fabacb83dde4a49"
+              }
+            ],
+            "read_s": 0.0010575480000625248,
+            "compute_s": 6.061804849000055,
+            "cpu_s": 5.927496029,
+            "worker_wall_s": 6.0631287520000114,
+            "python": "3.14.4",
+            "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43"
+          }
+        },
+        {
+          "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+          "job_id": "406cf579-fe50-4548-b44a-9454b406ea71",
+          "expected_state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+          "label": "Lenovo",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 11.181059881000238,
+          "result": {
+            "parts": [
+              {
+                "index": 1,
+                "start": 1000000,
+                "end": 2000000,
+                "passes": 2,
+                "primes": 70435
+              }
+            ],
+            "inputs": [
+              {
+                "index": 1,
+                "bytes": 262144,
+                "sha256": "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7"
+              }
+            ],
+            "read_s": 0.0020428999996511266,
+            "compute_s": 8.808274800001527,
+            "cpu_s": 8.171875,
+            "worker_wall_s": 8.810599299999012,
+            "python": "3.14.7",
+            "platform": "Windows-11-10.0.26300-SP0"
+          }
+        },
+        {
+          "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+          "job_id": "145f8c54-8a87-49b1-a434-9d299dd4ac02",
+          "expected_state_id": "7f77a211-2359-0549-3560-482df866c916",
+          "label": "PC Kali",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 12.454985420999947,
+          "result": {
+            "parts": [
+              {
+                "index": 2,
+                "start": 2000000,
+                "end": 3000000,
+                "passes": 2,
+                "primes": 67883
+              }
+            ],
+            "inputs": [
+              {
+                "index": 2,
+                "bytes": 262144,
+                "sha256": "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+              }
+            ],
+            "read_s": 0.0011120029998892278,
+            "compute_s": 10.336041002000002,
+            "cpu_s": 10.324034305,
+            "worker_wall_s": 10.33787995800003,
+            "python": "3.14.10",
+            "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43"
+          }
+        }
+      ],
+      "elapsed_s": 12.45610317899991,
+      "verified": true
+    },
+    {
+      "mode": "C",
+      "jobs": [
+        {
+          "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+          "job_id": "14e7d0b5-0249-450e-8b7f-bd27a1de8259",
+          "expected_state_id": "b7aac8bb-b59f-819c-fa09-44b3c66abca9",
+          "label": "ASUS TUF",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 5.8039889089995995,
+          "result": {
+            "parts": [
+              {
+                "index": 0,
+                "start": 2,
+                "end": 1000000,
+                "passes": 2,
+                "primes": 78498
+              }
+            ],
+            "inputs": [
+              {
+                "index": 0,
+                "bytes": 262144,
+                "sha256": "2b9958ceac22d5844cb4f17cbb1c09e28d2d5d869ea6271e9fabacb83dde4a49"
+              }
+            ],
+            "read_s": 0.0011490450001474528,
+            "compute_s": 5.1406175689999145,
+            "cpu_s": 5.129238754,
+            "worker_wall_s": 5.1420454119997885,
+            "python": "3.14.4",
+            "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43"
+          }
+        },
+        {
+          "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+          "job_id": "19b5f4e2-7110-4eaf-a184-d19466eeadd1",
+          "expected_state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+          "label": "Lenovo",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 12.092936808999639,
+          "result": {
+            "parts": [
+              {
+                "index": 1,
+                "start": 1000000,
+                "end": 2000000,
+                "passes": 2,
+                "primes": 70435
+              }
+            ],
+            "inputs": [
+              {
+                "index": 1,
+                "bytes": 262144,
+                "sha256": "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7"
+              }
+            ],
+            "read_s": 0.04011589999572607,
+            "compute_s": 8.757122100003471,
+            "cpu_s": 8.125,
+            "worker_wall_s": 8.79750310000236,
+            "python": "3.14.7",
+            "platform": "Windows-11-10.0.26300-SP0"
+          }
+        },
+        {
+          "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+          "job_id": "ddd6c626-43c4-44f6-bcfa-4d2e030e4126",
+          "expected_state_id": "7f77a211-2359-0549-3560-482df866c916",
+          "label": "PC Kali",
+          "state": "completed",
+          "exit_code": 0,
+          "elapsed_s": 12.541003106000062,
+          "result": {
+            "parts": [
+              {
+                "index": 2,
+                "start": 2000000,
+                "end": 3000000,
+                "passes": 2,
+                "primes": 67883
+              }
+            ],
+            "inputs": [
+              {
+                "index": 2,
+                "bytes": 262144,
+                "sha256": "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+              }
+            ],
+            "read_s": 0.001239864999661222,
+            "compute_s": 10.888664862000041,
+            "cpu_s": 10.857947683,
+            "worker_wall_s": 10.89065448600013,
+            "python": "3.14.10",
+            "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43"
+          }
+        }
+      ],
+      "transfers": [
+        {
+          "transfer_id": "29ad3c0c-f27b-480b-8c70-586b18aa968b",
+          "part": 1,
+          "state": "completed",
+          "elapsed_s": 6.857178946999738,
+          "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+          "bytes": 262144,
+          "sha256": "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7"
+        },
+        {
+          "transfer_id": "8bdb8a66-f9fd-404b-8530-51b111313750",
+          "part": 2,
+          "state": "completed",
+          "elapsed_s": 3.5273028149999845,
+          "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+          "bytes": 262144,
+          "sha256": "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+        }
+      ],
+      "elapsed_s": 18.95094140099991,
+      "verified": true
+    }
+  ],
+  "cleanup": [
+    {
+      "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+      "job_id": "05e09586-cbc0-4e2f-acd6-c0cb5e6ea526",
+      "expected_state_id": "b7aac8bb-b59f-819c-fa09-44b3c66abca9",
+      "label": "ASUS TUF",
+      "state": "completed",
+      "exit_code": 0,
+      "elapsed_s": 0.7376228659995832
+    },
+    {
+      "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+      "job_id": "ae719d14-2761-40d5-880c-abdb78c7c939",
+      "expected_state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+      "label": "Lenovo",
+      "state": "completed",
+      "exit_code": 0,
+      "elapsed_s": 3.2317828440000085
+    },
+    {
+      "node_id": "12365c6d-f1c3-41ad-a4cb-458363b2fae5",
+      "job_id": "72f7e092-47d9-4109-88da-56032c68b46e",
+      "expected_state_id": "7f77a211-2359-0549-3560-482df866c916",
+      "label": "PC Kali",
+      "state": "completed",
+      "exit_code": 0,
+      "elapsed_s": 1.6463475619998462
+    }
+  ],
+  "admission": {
+    "0d97d16f-1624-4467-b834-f0592a4d29ab": {
+      "max_jobs": 1,
+      "cpu_millis": null,
+      "memory_bytes": null,
+      "gpus": null,
+      "legacy_defaults": null
+    },
+    "a197f389-14b2-4716-86a2-70314e2ee4e2": {
+      "max_jobs": 1,
+      "cpu_millis": null,
+      "memory_bytes": null,
+      "gpus": null,
+      "legacy_defaults": null
+    },
+    "12365c6d-f1c3-41ad-a4cb-458363b2fae5": {
+      "max_jobs": 1,
+      "cpu_millis": null,
+      "memory_bytes": null,
+      "gpus": null,
+      "legacy_defaults": null
+    }
+  },
+  "program_sha256": {
+    "benchmark_cpu.py": "014621b47f9d81a936190211fa722b5e38a601cc4a6c3f33c22aaca9c74a0033",
+    "benchmark_parallel.py": "0e7bb5fa2f5e72073743890e23c415b701b69111c4793e6a35ee41be31915237"
+  },
+  "input_sha256": [
+    "2b9958ceac22d5844cb4f17cbb1c09e28d2d5d869ea6271e9fabacb83dde4a49",
+    "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7",
+    "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+  ],
+  "medians_s": {
+    "D": 12.45610317899991,
+    "C": 21.74441080600036
+  }
+}
