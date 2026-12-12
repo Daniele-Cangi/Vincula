@@ -21,7 +21,7 @@ if ($History -and -not (Test-Path -LiteralPath $prometheus -PathType Leaf)) { th
 
 if ($Run) {
     $arguments = @('-IB', ('"{0}"' -f $script), '--core-agent', ('"{0}"' -f $CoreAgent),
-        '--assets', ('"{0}"' -f $assets))
+        '--assets', ('"{0}"' -f $assets), '--owner-pid', $PID)
     if ($History) { $arguments += '--history' }
     $process = Start-Process -FilePath $Python -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -WorkingDirectory $Runtime
     exit $process.ExitCode
