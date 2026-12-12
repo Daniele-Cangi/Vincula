@@ -17,6 +17,11 @@ quando il driver la espone per tutti i dispositivi rilevati. Un campo vuoto
 indica che il worker non fornisce la misura. Il tempo di risposta del Core
 include trasporto ed elaborazione della richiesta risorse. VRAM usata e
 tempo di risposta sono disponibili anche nello storico per nodo.
+La sezione Archiviazione mostra capacità e spazio libero del volume che
+contiene il database Core. Lo storico può tracciare lo spazio utilizzato.
+Il dato viaggia nella risposta risorse già usata dal Monitor. I worker
+precedenti possono ometterlo. Il volume è letto dopo la transazione
+del database e la misura non entra nelle decisioni di ammissione.
 
 ## Preparazione del pacchetto Windows
 

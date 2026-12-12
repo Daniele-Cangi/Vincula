@@ -9,6 +9,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -92,6 +93,17 @@ class ProcessMCPTests(unittest.IsolatedAsyncioTestCase):
         except OSError as error:
             stderr = repr(error)
         return {"worker_exit_code": self.worker.poll(), "worker_log": stderr}
+
+    async def test_core_resources_include_worker_volume_capacity(self):
+        params = StdioServerParameters(command=sys.executable,
+                                       args=[str(self.source.with_name("server.py"))], env=self.env)
+        async with Client(params, read_timeout_seconds=20) as client:
+            resources = await self.call(client, "get_node_resources")
+        storage = resources["core_storage"]
+        self.assertEqual(storage["total_bytes"], shutil.disk_usage(self.root).total)
+        self.assertGreaterEqual(storage["total_bytes"], storage["used_bytes"])
+        self.assertGreaterEqual(storage["total_bytes"], storage["free_bytes"])
+        self.assertNotIn(str(self.root), json.dumps(storage))
 
     async def call(self, client, tool, **values):
         reply = await client.call_tool(tool, dict(node_id=self.node, **values))

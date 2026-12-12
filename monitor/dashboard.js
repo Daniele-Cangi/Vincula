@@ -11,6 +11,7 @@ const historyUnits = {
   cpu: { scale: 1, unit: '%', max: 100 },
   memory: { scale: 2 ** 30, unit: ' GiB' },
   vram: { scale: 2 ** 30, unit: ' GiB' },
+  storage: { scale: 2 ** 30, unit: ' GiB' },
   rtt: { scale: 0.001, unit: ' ms' }
 };
 const chart = window.echarts?.init(byId('chart'), null, { renderer: 'canvas' });
@@ -52,8 +53,9 @@ function gpuRow(item) {
 }
 
 function networkRow(item) {
+  const capacity = item.storage == null ? '—' : bytes(item.storage.free_bytes) + ' / ' + bytes(item.storage.total_bytes);
   const latency = item.rtt == null ? '—' : Math.round(item.rtt * 1000).toLocaleString('it') + ' ms';
-  return tableRow([item.label, latency]);
+  return tableRow([item.label, capacity, latency]);
 }
 
 function render(snapshot) {

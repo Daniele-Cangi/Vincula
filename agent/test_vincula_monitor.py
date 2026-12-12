@@ -43,6 +43,7 @@ class MonitorTests(unittest.TestCase):
         state = SimpleNamespace(
             request_round_trip_seconds=0.1, job_counts={"running": 2},
             declared_consumption={"jobs": 3}, policy=SimpleNamespace(max_jobs=4),
+            core_storage=SimpleNamespace(model_dump=lambda: {"total_bytes": 2048, "free_bytes": 512, "used_bytes": 1024}),
             worker=SimpleNamespace(fresh=True, observation_fresh=True, observation=SimpleNamespace(
                 memory_total_bytes=1024, memory_available_bytes=512, observed_at=10, cpu_percent=0,
                 gpus=[SimpleNamespace(vram_total_bytes=8192, vram_available_bytes=6144)])),
@@ -50,6 +51,7 @@ class MonitorTests(unittest.TestCase):
         stale = SimpleNamespace(**vars(state))
         stale.worker = SimpleNamespace(**vars(state.worker))
         stale.worker.observation_fresh = False
+        stale.core_storage = None
         route = SimpleNamespace(configured=lambda: True)
         ids = ["fresh", "stale", "offline"]
         rows = [SimpleNamespace(node_id=node, label=node, family="linux", route=route) for node in ids]
@@ -77,6 +79,8 @@ class MonitorTests(unittest.TestCase):
         self.assertIn('vincula_node_gpu_observed_devices{node_id="fresh"} 1', lines)
         self.assertIn('vincula_node_vram_used_bytes{node_id="fresh"} 2048', lines)
         self.assertIn('vincula_node_core_round_trip_seconds{node_id="fresh"} 0.1', lines)
+        self.assertIn('vincula_node_core_storage_used_bytes{node_id="fresh"} 1024', lines)
+        self.assertFalse(any('core_storage' in line and 'node_id="stale"' in line for line in lines))
         self.assertIn('vincula_node_reachable{node_id="offline"} 0', lines)
         self.assertFalse(any("internal SSH detail" in line for line in lines))
         self.assertFalse(any('cpu_percent{node_id="stale"}' in line for line in lines))
@@ -84,7 +88,7 @@ class MonitorTests(unittest.TestCase):
         cache.publish(current)
         cache.publish([], error=True)
         aged = cache.read()
-        for field in ("cpu", "gpu", "rtt", "jobs", "reserved"):
+        for field in ("cpu", "gpu", "rtt", "storage", "jobs", "reserved"):
             self.assertIsNone(aged["nodes"][0][field])
         self.assertFalse(any("vram_" in line or "round_trip" in line for line in monitor.sample_lines(aged)))
 

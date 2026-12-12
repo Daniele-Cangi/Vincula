@@ -34,6 +34,7 @@ MEASUREMENTS = {
     "memory": "vincula_node_memory_used_bytes",
     "vram": "vincula_node_vram_used_bytes",
     "rtt": "vincula_node_core_round_trip_seconds",
+    "storage": "vincula_node_core_storage_used_bytes",
 }
 INTERVALS = {"15m": 900, "1h": 3600, "6h": 21600, "24h": 86400}
 SCRAPE_INSTANCE = "vincula-monitor"
@@ -67,7 +68,7 @@ class Snapshot:
             old = self.error or self.updated is None or time() - self.updated > self.interval * 2
             return {"updated_at": self.updated, "interval": self.interval, "collection_error": self.error,
                     "nodes": [{**node, "state": "stale", "cpu": None, "memory_total": None,
-                               "memory_used": None, "gpu": None, "rtt": None, "jobs": None,
+                               "memory_used": None, "gpu": None, "rtt": None, "storage": None, "jobs": None,
                                "reserved": None} if old and node["state"] in {"fresh", "worker_unavailable", "stale"}
                               else node for node in self.nodes]}
 
@@ -105,6 +106,7 @@ def resource_fields(status):
     worker = status.worker
     fields = {"rtt": status.request_round_trip_seconds, "jobs": status.job_counts,
               "reserved": status.declared_consumption.get("jobs"), "max_jobs": status.policy.max_jobs,
+              "storage": status.core_storage.model_dump() if status.core_storage else None,
               "state": "worker_unavailable"}
     if not worker or not worker.fresh:
         return fields
@@ -139,6 +141,8 @@ def sample_lines(snapshot):
             yield from hardware_sample_lines(row, label)
         if row.get("rtt") is not None:
             yield f"vincula_node_core_round_trip_seconds{{{label}}} {row['rtt']}"
+        for field, value in (row.get("storage") or {}).items():
+            yield f"vincula_node_core_storage_{field}{{{label}}} {value}"
         jobs = row.get("jobs")
         if row["state"] in {"fresh", "worker_unavailable"} and jobs is not None:
             for state in JOB_STATES:

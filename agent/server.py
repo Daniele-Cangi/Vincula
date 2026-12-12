@@ -654,6 +654,12 @@ class ResourceClaim(BaseModel):
     created: float
 
 
+class CoreStorage(BaseModel):
+    total_bytes: ResourceQuantity
+    used_bytes: ResourceQuantity
+    free_bytes: ResourceQuantity
+
+
 class NodeResources(BaseModel):
     node_id: NodeId
     os_family: Literal["linux", "windows"]
@@ -670,6 +676,7 @@ class NodeResources(BaseModel):
     admission_only: Literal[True]
     hard_limits_enforced: dict[str, Literal[False]]
     request_round_trip_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
+    core_storage: CoreStorage | None = None
 
 
 async def node_resources(node_id):

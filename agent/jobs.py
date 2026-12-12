@@ -476,8 +476,13 @@ def _dispatch_resources(payload):
     if payload:
         raise ValueError("Resource status is read-only and accepts no parameters.")
     with transaction() as db:
-        return dict(resource_policy.status(db), mode=mode(db),
-                    native_execution_enabled=direct_execution.support(db)["enabled"])
+        status = dict(resource_policy.status(db), mode=mode(db),
+                      native_execution_enabled=direct_execution.support(db)["enabled"])
+    try:
+        usage = shutil.disk_usage(ROOT)
+    except OSError:
+        return status
+    return {**status, "core_storage": {"total_bytes": usage.total, "used_bytes": usage.used, "free_bytes": usage.free}}
 
 
 def _dispatch_files(payload):
