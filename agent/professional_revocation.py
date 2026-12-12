@@ -176,6 +176,28 @@ def _reachable(route, entry, timeout):
         node_ssh.run(route, "ssh", ("-nT",), ("exit 0",), subprocess.DEVNULL, timeout=timeout)
 
 
+def _recovery_candidates(ssh, addresses):
+    if "alternate" not in ssh:
+        for host in addresses:
+            if host != ssh["host"]:
+                yield {**ssh, "host": host}
+        return
+
+    alternate = node_registry.alternate_ssh(ssh)
+    if addresses is None:
+        yield alternate
+        return
+
+    for route in (ssh, alternate):
+        # Discovery can readdress either Wi-Fi route. An explicitly bound route
+        # can only use its saved endpoint and its configured source.
+        if route.get("bind_address") is not None or route["network"].casefold() not in {"wi-fi", "wifi"}:
+            continue
+        for host in addresses:
+            if host != route["host"]:
+                yield {**route, "host": host}
+
+
 def _recover_unlinked(catalog, origin, entry, route, addresses, stopped):
     import node_enrollment
 
@@ -186,12 +208,9 @@ def _recover_unlinked(catalog, origin, entry, route, addresses, stopped):
     with TemporaryDirectory(prefix="vincula-desktop-route-") as directory:
         pin = Path(directory).resolve() / "known_hosts"
         pin.write_bytes(pin_content)
-        for address in addresses:
+        for ssh in _recovery_candidates(entry["ssh"], addresses):
             if stopped():
                 break
-            if address == route.destination:
-                continue
-            ssh = {**entry["ssh"], "host": address}
             candidate = node_registry.ssh_route({**ssh, "known_hosts_file": str(pin)}, node_ssh.EMPTY_CONFIG, entry["id"])
             try:
                 _reachable(candidate, entry, 3)
@@ -293,6 +312,19 @@ def reconnect(catalog, *, targets=None, stopped=lambda: False, sources=("presenc
             return "unreachable"
 
         recovered = dict(zip((entry["id"] for entry in linked), pool.map(recover_linked, linked)))
+        def recover(entry, addresses):
+            try:
+                return _recover_unlinked(catalog, document["local"], entry, _route(entry), addresses, cancelled)
+            except RECOVERABLE:
+                return "unreachable"
+
+        def recover_remaining(entries, addresses):
+            recovered.update(zip((entry["id"] for entry in entries), pool.map(
+                lambda entry: recover(entry, addresses), entries)))
+            return [entry for entry in remaining if recovered.get(entry["id"]) != "reconnected"]
+
+        alternates = [entry for entry in remaining if "alternate" in entry["ssh"]]
+        remaining = recover_remaining(alternates, None)
         checked = set()
         for source in sources:
             if not remaining or cancelled():
@@ -302,17 +334,8 @@ def reconnect(catalog, *, targets=None, stopped=lambda: False, sources=("presenc
             except (*RECOVERABLE, local_process.CleanupUnconfirmed):
                 continue
             checked.update(addresses)
-            if not addresses:
-                continue
-
-            def recover_unlinked(entry):
-                try:
-                    return _recover_unlinked(catalog, document["local"], entry, _route(entry), addresses, cancelled)
-                except RECOVERABLE:
-                    return "unreachable"
-
-            recovered.update(zip((entry["id"] for entry in remaining), pool.map(recover_unlinked, remaining)))
-            remaining = [entry for entry in remaining if recovered[entry["id"]] == "unreachable"]
+            if addresses:
+                remaining = recover_remaining(remaining, addresses)
     return [{"id": entry["id"], "label": entry["label"], "state": recovered.get(entry["id"], state)}
             for entry, state in zip(entries, states)]
 
@@ -325,8 +348,11 @@ def reconcile_wifi(catalog, stopped=lambda: False):
     targets = set()
     for entry in document["nodes"]:
         ssh = entry.get("ssh", {})
-        if ((ssh.get("network") or "").casefold() not in {"wi-fi", "wifi"}
-                or "discovery" in ssh or "bind_address" in ssh):
+        routes = [ssh, ssh["alternate"]] if "alternate" in ssh else [ssh]
+        if "discovery" in ssh or not any(
+            (route.get("network") or "").casefold() in {"wi-fi", "wifi"} and route.get("bind_address") is None
+            for route in routes
+        ):
             continue
         try:
             IPv4Address(ssh["host"])

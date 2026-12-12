@@ -153,6 +153,74 @@ class ProfessionalRevocationTests(TestCase):
         self.assertEqual(report["reconnect"][0]["state"], "reconnected")
         self.assertEqual(observed, ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"])
 
+    def authorized_alternate(self):
+        ssh, pin = self.unlinked_route()
+        ssh.update(network="Ethernet", bind_address="192.0.2.10",
+                   alternate={"network": "Wi-Fi", "host": "198.51.100.3", "port": 2222})
+        nodes.validate({"local": self.local["id"], "nodes": [self.local, self.entry]})
+        self.catalog.write_text(json.dumps({"local": self.local["id"], "nodes": [self.local, self.entry]}))
+        return ssh, pin
+
+    def test_approved_alternate_uses_same_pinned_peer_and_retains_bound_wired_route(self):
+        original, pin = self.authorized_alternate()
+        reachable = original["alternate"]["host"]
+        observed = []
+
+        def verify(route, *_args, **_kwargs):
+            self.assertEqual(route.required_files[1].read_bytes(), b"existing pin")
+            observed.append((route.destination, [opt for opt in route.options if opt.startswith("BindAddress=")]))
+            if route.destination != reachable:
+                raise TimeoutError("Route unavailable")
+
+        with patch.object(revocation, "_reconnect_addresses") as discovery, \
+                patch.object(revocation.node_ssh, "run", side_effect=verify):
+            report = nodes.execute({"action": "reconnect"}, self.catalog)
+            self.assertEqual(report["reconnect"][0]["state"], "reconnected")
+            active = report["registry"]["nodes"][1]["ssh"]
+            self.assertEqual(active, revocation.node_registry.alternate_ssh(original))
+            self.assertIn("port", active)
+            self.assertNotIn("bind_address", active)
+            reachable = original["host"]
+            report = nodes.execute({"action": "reconnect"}, self.catalog)
+            self.assertEqual(report["reconnect"][0]["state"], "reconnected")
+            self.assertEqual(report["registry"]["nodes"][1]["ssh"], original)
+        discovery.assert_not_called()
+        self.assertEqual(observed, [(original["host"], ["BindAddress=192.0.2.10"]),
+                                    (original["alternate"]["host"], []), (original["alternate"]["host"], []),
+                                    (original["host"], ["BindAddress=192.0.2.10"])])
+        self.assertEqual(pin.read_bytes(), b"existing pin")
+
+    def test_discovery_renumbers_only_the_authorized_wifi_leg(self):
+        ssh, _ = self.authorized_alternate()
+        new_host = "198.51.100.6"
+        observed = []
+
+        def verify(route, *_args, **_kwargs):
+            observed.append(route.destination)
+            if route.destination != new_host:
+                raise TimeoutError("Route unavailable")
+            self.assertEqual(route.network, "Wi-Fi")
+            self.assertNotIn("BindAddress=192.0.2.10", route.options)
+            self.assertIn("Port=2222", route.options)
+
+        with patch.object(revocation, "_reconnect_addresses", return_value=(new_host,)), \
+                patch.object(revocation.node_ssh, "run", side_effect=verify):
+            report = nodes.execute({"action": "reconnect"}, self.catalog)
+        self.assertEqual(observed, [ssh["host"], ssh["alternate"]["host"], new_host])
+        active = report["registry"]["nodes"][1]["ssh"]
+        self.assertEqual(active, {**revocation.node_registry.alternate_ssh(ssh), "host": new_host})
+
+    def test_wrong_host_does_not_replace_catalog_and_alternate_cannot_replace_the_pin(self):
+        ssh, _ = self.authorized_alternate()
+        with patch.object(revocation, "_reconnect_addresses", return_value=("198.51.100.6",)), \
+                patch.object(revocation.node_ssh, "run", side_effect=TimeoutError):
+            report = nodes.execute({"action": "reconnect"}, self.catalog)
+        self.assertEqual(report["reconnect"][0]["state"], "unreachable")
+        self.assertEqual(report["registry"]["nodes"][1]["ssh"], ssh)
+        ssh["alternate"]["known_hosts_file"] = ssh["known_hosts_file"]
+        with self.assertRaisesRegex(ValueError, "alternate SSH endpoint"):
+            nodes.validate({"local": self.local["id"], "nodes": [self.local, self.entry]})
+
     def test_core_reconciles_only_unbound_enrolled_wifi_without_active_arp(self):
         self.unlinked_route()
         ssh = self.entry["ssh"]

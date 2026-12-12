@@ -75,3 +75,23 @@ Il preflight inventaria localmente il binario Deskflow e l’esistenza dei file 
 L’anteprima restituisce sempre `launchable:false`, `preflight.ready:false` e `active:false`: salvare o visualizzare un layout non avvia il desktop. Il percorso separato **Avvia gruppo** integra [supervisore](desktop-supervisor.md), [coordinatore](desktop-coordinator.md), trasporto e motore gestito, con lease, pin e stop circoscritto. Richiede deployment desktop approvato, rete, sessione e consensi verificati; la connessione MCP da sola non basta. La [qualificazione multinodo](desktop-multinode-implementation.md) descrive sorgenti, installazioni e collaudi distinti. Il primo backend supporta Windows principale. Il salvataggio del layout non altera una condivisione legacy già attiva.
 
 L’instradamento delle altre schede verso il nodo selezionato rimane un incremento distinto.
+
+## Percorso SSH alternativo per un nodo già registrato
+
+Nel catalogo locale, una rotta SSH esplicita senza associazione Discovery
+può avere un oggetto `ssh.alternate` con `host`, `network`, la porta
+`port` se diversa da 22 e l'eventuale `bind_address`. I due percorsi
+devono avere etichette di rete diverse e raggiungere lo stesso servizio
+SSH con la stessa chiave host già verificata. L'identità client, il pin
+e l'eventuale identità dello stato Core sono condivisi.
+
+«Rileva e riconnetti nodi» e «Avvia gruppo» provano prima il percorso
+attuale, poi l'alternativo. Dopo una verifica SSH riuscita, il catalogo
+promuove il percorso funzionante e conserva l'altro. Se l'indirizzo Wi-Fi
+è cambiato, Discovery può fornire candidati per il percorso etichettato
+`Wi-Fi` senza un indirizzo sorgente fisso. Un percorso con un vincolo
+sull'indirizzo sorgente conserva quel vincolo.
+
+In questa fase il secondo percorso viene predisposto nel catalogo.
+Occorre che i servizi e le regole del nodo destinatario ammettano già
+il collegamento su entrambe le reti.

@@ -232,12 +232,31 @@ def discovery_link(data):
                          operator_path(data["python"]), operator_path(data["state_directory"]))
 
 
+ENDPOINT_FIELDS = {"host", "port", "bind_address", "network"}
+
+
+def alternate_ssh(data):
+    """Use the alternate endpoint with exactly the same SSH and Core identity."""
+    shared = {field: value for field, value in data.items() if field not in ENDPOINT_FIELDS | {"alternate"}}
+    previous = {field: value for field, value in data.items() if field in ENDPOINT_FIELDS}
+    return {**shared, **data["alternate"], "alternate": previous}
+
+
 def ssh_route(data, empty_config, node_id):
     if not isinstance(data, dict) or data.keys() - {
         "host", "user", "port", "identity_file", "identity_agent", "known_hosts_file", "bind_address", "network",
-        "core_state_id", "discovery",
+        "core_state_id", "discovery", "alternate",
     }:
         raise ValueError("Invalid SSH route fields.")
+    if "alternate" in data:
+        alternate = data["alternate"]
+        if ("discovery" in data or not isinstance(alternate, dict) or alternate.keys() - ENDPOINT_FIELDS
+                or not {"host", "network"} <= alternate.keys() or not isinstance(data.get("network"), str)
+                or not isinstance(alternate["network"], str) or not data["network"] or not alternate["network"]
+                or alternate["network"].strip().casefold() == data["network"].strip().casefold()):
+            raise ValueError("An alternate SSH endpoint requires a different explicitly named network and the same trust.")
+        candidate = alternate_ssh(data)
+        ssh_route({key: value for key, value in candidate.items() if key != "alternate"}, empty_config, node_id)
     host = host_address(data.get("host"))
     user, port = data.get("user"), data.get("port", 22)
     if not isinstance(user, str) or not ACCOUNT.fullmatch(user) or user.startswith("-"):
