@@ -9,7 +9,7 @@ checked before parsing/acceptance, not enforced as an OS disk-write quota.
 This protocol does not alter the legacy wire_framing transport's limits.
 """
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 import json
 import math
@@ -207,9 +207,16 @@ def remote_exchange(route, family, request, payload=None, *, check_cancelled=Non
         check_cancelled()
     packet = transport_packet(pack(request, b"" if payload is None else payload), family, core_bound=core_bound)
     # spool_dir is operator-local storage, never a path taken from request metadata.
-    with packet_input(packet, spool_dir, node_ssh.WINDOWS) as source, TemporaryFile(dir=spool_dir) as output:
+    with ExitStack() as cleanup:
+        if node_ssh.WINDOWS:
+            # Windows OpenSSH can lose bytes on an inherited input file handle.
+            # The complete frame is already bounded and resident in memory.
+            input_options = {"input_bytes": packet}
+        else:
+            input_options = {"stdin": cleanup.enter_context(packet_input(packet, spool_dir, node_ssh.WINDOWS))}
+        output = cleanup.enter_context(TemporaryFile(dir=spool_dir))
         try:
-            node_ssh.run(route, "ssh", ("-T",), (command,), output, timeout=BLOCK_TIMEOUT_SECONDS, stdin=source)
+            node_ssh.run(route, "ssh", ("-T",), (command,), output, timeout=BLOCK_TIMEOUT_SECONDS, **input_options)
         finally:
             if check_cancelled is not None:
                 check_cancelled()

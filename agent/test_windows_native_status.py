@@ -207,6 +207,15 @@ class NativeStatusTests(unittest.TestCase):
                              {"result": True})
 
 
+class TimedPipeTests(unittest.TestCase):
+    def test_pipe_deadline_also_bounds_a_child_that_never_reads_stdin(self):
+        argv = [sys.executable, "-IB", "-c", "import time; time.sleep(8)"]
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            node_ssh._run_with_timed_pipe(argv, b"x" * (4 * 1024 * 1024), 0.25, {})
+        self.assertLess(time.monotonic() - started, 5)
+
+
 @unittest.skipUnless(sys.platform == "win32", "Read-only native Windows API")
 class NativeWindowsAPITests(unittest.TestCase):
     def test_real_fallback_after_synthetic_powershell_timeout_reads_os_without_process(self):

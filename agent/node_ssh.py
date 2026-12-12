@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
+from threading import Thread
 from time import monotonic
 from typing import Literal
 from uuid import UUID, uuid4
@@ -23,6 +24,7 @@ from transfer_wire import packet_input
 WINDOWS = sys.platform == "win32"
 EMPTY_CONFIG = "NUL" if WINDOWS else "/dev/null"
 PROBE_TIMEOUT = 12
+MAX_PIPE_INPUT_BYTES = 512 * 1024
 CORE_RPC_COMMAND = "vincula-core-json-v1"
 CORE_WITHDRAW_COMMAND = "vincula-core-withdraw-v1"
 CORE_TRANSFER_COMMAND = "vincula-core-transfer-v1"
@@ -279,17 +281,50 @@ def select_core_route(route, deadline):
 def _run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None, input_bytes=None):
     # Use regular files for Windows OpenSSH, which can leave a captured pipe open.
     with TemporaryFile() as stderr:
+        command = [executable(program), *flags, *OPTIONS, *route.options, route.destination, *args]
+        options = dict(stdout=stdout, stderr=stderr, cwd=cwd, env=environment(),
+                       creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+        if WINDOWS and input_bytes is not None and sys.version_info < (3, 14):
+            _run_with_timed_pipe(command, input_bytes, timeout, options)
+            return
         input_options = {"input": input_bytes} if input_bytes is not None else {
             "stdin": stdin if stdin is not None else subprocess.DEVNULL
         }
-        subprocess.run([executable(program), *flags, *OPTIONS, *route.options, route.destination, *args],
-                       stdout=stdout, stderr=stderr, cwd=cwd, env=environment(),
-                       creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0,
-                       timeout=timeout, check=True, **input_options)
+        subprocess.run(command, timeout=timeout, check=True, **options, **input_options)
+
+
+def _run_with_timed_pipe(command, data, timeout, options):
+    # Older Windows Python writes to stdin before applying communicate's timeout.
+    # Keep the deadline on the SSH process even while its pipe is blocked.
+    with subprocess.Popen(command, stdin=subprocess.PIPE, **options) as process:
+        errors = []
+
+        def send():
+            try:
+                with process.stdin as source:
+                    source.write(data)
+            except BrokenPipeError:
+                pass
+            except OSError as error:
+                errors.append(error)
+
+        writer = Thread(target=send, daemon=True)
+        writer.start()
+        try:
+            code = process.wait(timeout=timeout)
+        except BaseException:
+            process.kill()
+            raise
+        finally:
+            writer.join()
+        if code:
+            raise subprocess.CalledProcessError(code, command)
+        if errors:
+            raise errors[0]
 
 
 def json_command(route, command, *, input_data=None, output_limit=256 * 1024, timeout=PROBE_TIMEOUT, on_path=None):
-    if input_data is not None and (not isinstance(input_data, bytes) or len(input_data) > 512 * 1024):
+    if input_data is not None and (not isinstance(input_data, bytes) or len(input_data) > MAX_PIPE_INPUT_BYTES):
         raise ValueError("SSH input exceeds the bounded journal transport.")
     if type(output_limit) is not int or not 1 <= output_limit <= 1024 * 1024:
         raise ValueError("Invalid SSH JSON output limit.")
