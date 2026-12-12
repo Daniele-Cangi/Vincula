@@ -15,6 +15,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
 from time import monotonic
+from typing import Literal
 from uuid import UUID, uuid4
 
 from transfer_wire import packet_input
@@ -201,10 +202,18 @@ def require_route(route, program, args):
         require_discovery_authorization(route.discovery)
 
 
+@dataclass(frozen=True)
+class ConnectionPath:
+    kind: Literal["direct", "alternate", "relay"]
+    network: str | None
+    relay_node_id: str | None = None
+
+
 def run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
     require_route(route, program, args)
     if route.relay is None:
-        return _run(route, program, flags, args, stdout, timeout=timeout, cwd=cwd, stdin=stdin)
+        _run(route, program, flags, args, stdout, timeout=timeout, cwd=cwd, stdin=stdin)
+        return ConnectionPath("direct", route.network)
     deadline = monotonic() + timeout
     with select_core_route(route, deadline) as (selected, private_directory):
         remaining = deadline - monotonic()
@@ -212,8 +221,11 @@ def run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
             raise subprocess.TimeoutExpired(program, timeout)
         if cwd is not None and private_directory is not None:
             raise ValueError("An SSH relay uses its own private working directory.")
-        return _run(selected, program, flags, args, stdout, timeout=remaining,
-                    cwd=private_directory or cwd, stdin=stdin)
+        _run(selected, program, flags, args, stdout, timeout=remaining,
+             cwd=private_directory or cwd, stdin=stdin)
+        if private_directory is not None:
+            return ConnectionPath("relay", route.relay.connection.network, route.relay.node_id)
+        return ConnectionPath("direct" if selected is route else "alternate", selected.network)
 
 
 def tcp_available(address, deadline):
@@ -271,7 +283,7 @@ def _run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
                        timeout=timeout, check=True)
 
 
-def json_command(route, command, *, input_data=None, output_limit=256 * 1024, timeout=PROBE_TIMEOUT):
+def json_command(route, command, *, input_data=None, output_limit=256 * 1024, timeout=PROBE_TIMEOUT, on_path=None):
     if input_data is not None and (not isinstance(input_data, bytes) or len(input_data) > 512 * 1024):
         raise ValueError("SSH input exceeds the bounded journal transport.")
     if type(output_limit) is not int or not 1 <= output_limit <= 1024 * 1024:
@@ -284,12 +296,15 @@ def json_command(route, command, *, input_data=None, output_limit=256 * 1024, ti
         if input_data is not None:
             source = cleanup.enter_context(packet_input(input_data, None, WINDOWS))
         flags = ("-T",) if source is not None else ("-nT",)
-        run(route, "ssh", flags, (command,), output, timeout=timeout, stdin=source)
+        path = run(route, "ssh", flags, (command,), output, timeout=timeout, stdin=source)
         output.seek(0)
         raw = output.read(output_limit + 1)
         if len(raw) > output_limit:
             raise ValueError("SSH JSON response exceeds its limit.")
-        return json.loads(raw)
+        result = json.loads(raw)
+        if on_path is not None:
+            on_path(path)
+        return result
 
 
 def bound_core_request(route, request):
@@ -298,17 +313,19 @@ def bound_core_request(route, request):
     return request
 
 
-def core_json(route, request, *, output_limit=256 * 1024):
+def core_json(route, request, *, output_limit=256 * 1024, on_path=None):
     import wire_framing
 
     request = bound_core_request(route, request)
     raw = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     packet = wire_framing.pack(raw, wire_framing.MAX_WIRE_BYTES)
-    return json_command(route, CORE_RPC_COMMAND, input_data=packet, output_limit=output_limit)
+    return json_command(route, CORE_RPC_COMMAND, input_data=packet, output_limit=output_limit, on_path=on_path)
 
 
-def core_node_info(route, node_id, family):
-    reply = core_json(route, {"action": "node-info"}, output_limit=4096)
+def core_node_info(route, node_id, family, *, on_path=None):
+    observed = []
+    opts = {"on_path": observed.append} if on_path is not None else {}
+    reply = core_json(route, {"action": "node-info"}, output_limit=4096, **opts)
     if not isinstance(reply, dict) or set(reply) != {"result"} or not isinstance(reply["result"], dict):
         raise ValueError("The destination did not return Core node information.")
     info = reply["result"]
@@ -316,6 +333,8 @@ def core_node_info(route, node_id, family):
             or info.get("node_id") != node_id or info.get("os_family") != family
             or info.get("state_id") != route.core_state_id):
         raise ValueError("The destination Core identity or protocol differs.")
+    if on_path is not None and observed:
+        on_path(observed[0])
     return info
 
 

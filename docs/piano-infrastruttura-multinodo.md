@@ -118,8 +118,12 @@ Il trasporto seleziona la rotta prima di inviare la richiesta Core, con
 un breve controllo TCP della rotta primaria e dell'alternativa diretta.
 L'autenticazione SSH avviene sulla rotta selezionata. Dopo l'invio il
 trasporto restituisce l'esito dell'unico tentativo al chiamante.
+`get_node_status` e `list_nodes` espongono `connection_path` dopo che il
+Core destinatario ha confermato la propria identità. Il campo distingue
+rotta diretta, alternativa e intermediario. In quest'ultimo caso
+riporta l'UUID del nodo intermedio, risolvibile nello stesso catalogo.
 Il provisioning dell'intermediario, la gestione di più candidati,
-l'indicazione del percorso in UI e MCP e i percorsi Desktop e dei
+l'indicazione del percorso nella GUI e i percorsi Desktop e dei
 trasferimenti che avviano OpenSSH separatamente richiedono ulteriori prove
 e integrazioni.
 

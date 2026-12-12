@@ -111,10 +111,15 @@ def check_core(folder, direct_port, target_port, relay_port, destination_key, re
     }
     route = node_registry.ssh_route(data, node_ssh.EMPTY_CONFIG, target_id)
     with TemporaryFile() as output:
-        node_ssh.run(route, "ssh", ("-nT",), (node_ssh.CORE_RPC_COMMAND,), output, timeout=7)
+        path = node_ssh.run(route, "ssh", ("-nT",), (node_ssh.CORE_RPC_COMMAND,), output, timeout=7)
         output.seek(0)
-        if output.read() != b"vincula":
+        if output.read() != b"vincula" or path.kind != "relay" or path.relay_node_id != relay_id:
             raise RuntimeError("The Core transport did not receive the destination reply.")
+    route = node_registry.ssh_route({**data, "port": target_port}, node_ssh.EMPTY_CONFIG, target_id)
+    with TemporaryFile() as output:
+        path = node_ssh.run(route, "ssh", ("-nT",), (node_ssh.CORE_RPC_COMMAND,), output, timeout=7)
+        if path.kind != "direct" or path.relay_node_id is not None:
+            raise RuntimeError("The Core transport did not return to the reachable direct route.")
 
 
 def check(sshd, folder):

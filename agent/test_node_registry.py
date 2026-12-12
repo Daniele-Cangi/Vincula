@@ -345,6 +345,29 @@ class ServiceRegistryTests(unittest.TestCase):
         probe.assert_called_once()
         sent.assert_called_once()
 
+    def test_inventory_exposes_the_relay_only_for_the_verified_destination(self):
+        topology = self.parse(self.relay_document())
+        node = topology.get(self.first)
+        for path in node.route.required_files:
+            path.touch()
+        observed_path = node_ssh.ConnectionPath("relay", "Wi-Fi", self.second)
+        result = {"node_id": self.first, "protocol_version": 1, "os_family": "windows",
+                  "state_id": self.spare, "worker": {"fresh": True, "protocol_version": 1}}
+
+        def core_reply(route, request, *, output_limit, on_path):
+            on_path(observed_path)
+            return {"result": result}
+
+        with patch.object(server, "local_node", return_value=self.local), \
+                patch.object(node_ssh, "core_json", side_effect=core_reply):
+            confirmed = server.node_status(node)
+            result["state_id"] = self.second
+            rejected = server.node_status(node)
+        self.assertEqual(confirmed.connection_path, observed_path)
+        self.assertEqual(confirmed.network, "Ethernet")
+        self.assertEqual(rejected.availability, "unavailable")
+        self.assertIsNone(rejected.connection_path)
+
     def test_optional_desktop_metadata_is_preserved_without_activating_it(self):
         document = deepcopy(self.document)
         document["desktop"] = {"primary": self.first, "clipboard": True,
