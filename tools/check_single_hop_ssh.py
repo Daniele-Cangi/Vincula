@@ -13,6 +13,12 @@ import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic, sleep
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
+
+import node_registry
+import node_ssh
+import ssh_relay_listener
+
 
 def listening_ports():
     with ExitStack() as stack:
@@ -55,7 +61,13 @@ def listener(sshd, folder, name, port, authorized_key, extra):
         "PermitTTY no\n"
         + extra,
     )
-    with (folder / f"{name}-log").open("w+") as log:
+    with running_listener(sshd, config, port):
+        yield public_key
+
+
+@contextmanager
+def running_listener(sshd, config, port):
+    with config.with_suffix(".log").open("w+") as log:
         with subprocess.Popen(
             [str(sshd), "-D", "-e", "-f", str(config)],
             stdin=subprocess.DEVNULL, stdout=log, stderr=log,
@@ -70,8 +82,8 @@ def listener(sshd, folder, name, port, authorized_key, extra):
                         sleep(0.05)
                 else:
                     log.seek(0)
-                    raise RuntimeError(f"{name} listener did not start: {log.read().strip()}")
-                yield public_key
+                    raise RuntimeError(f"Listener did not start: {log.read().strip()}")
+                yield
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -89,10 +101,6 @@ def ssh(config, *args):
 
 
 def check_core(folder, direct_port, target_port, relay_port, destination_key, relay_key):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
-    import node_registry
-    import node_ssh
-
     target_id = "00000000-0000-4000-8000-000000000001"
     relay_id = "00000000-0000-4000-8000-000000000002"
     core_id = "00000000-0000-4000-8000-000000000003"
@@ -125,13 +133,16 @@ def check_core(folder, direct_port, target_port, relay_port, destination_key, re
 def check(sshd, folder):
     destination_port, relay_port, unavailable_port = listening_ports()
     destination_key = key(folder / "destination-client")
-    relay_key = key(folder / "relay-client")
+    key(folder / "relay-client")
+    relay = ssh_relay_listener.prepare(
+        folder / "relay", sshd, folder / "relay-client.pub", bind="127.0.0.1",
+        port=relay_port, source="127.0.0.1", target="127.0.0.1", target_port=destination_port,
+    )
+    relay_host_key = f'ssh-ed25519 {relay["ssh_host_key"]["key"]}'
     with (
         listener(sshd, folder, "destination", destination_port, f"restrict {destination_key}",
                  "AllowTcpForwarding no\nForceCommand printf vincula\n") as destination_host_key,
-        listener(sshd, folder, "relay", relay_port, f"restrict,port-forwarding {relay_key}",
-                 f"MaxSessions 0\nAllowTcpForwarding local\nPermitOpen 127.0.0.1:{destination_port}\n")
-        as relay_host_key,
+        running_listener(sshd, Path(relay["config"]), relay_port),
     ):
         known = folder / "known_hosts"
         known.write_text(f"relay {relay_host_key}\ndestination {destination_host_key}\n")
@@ -161,6 +172,8 @@ def check(sshd, folder):
             raise RuntimeError("The relay unexpectedly accepted execution.")
         if ssh(config, "-W", f"127.0.0.1:{relay_port}", "relay").returncode == 0:
             raise RuntimeError("The relay unexpectedly accepted an unlisted port.")
+        if ssh(config, "-b", "127.0.0.2", "-W", f"127.0.0.1:{destination_port}", "relay").returncode == 0:
+            raise RuntimeError("The relay unexpectedly accepted an unauthorized source address.")
         check_core(folder, unavailable_port, destination_port, relay_port, destination_host_key, relay_host_key)
         known.write_text(f"relay {relay_host_key}\ndestination {relay_host_key}\n")
         mismatch = ssh(config, "-J", "relay", "destination", "printf vincula")

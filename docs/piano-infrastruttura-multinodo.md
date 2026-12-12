@@ -122,10 +122,11 @@ trasporto restituisce l'esito dell'unico tentativo al chiamante.
 Core destinatario ha confermato la propria identità. Il campo distingue
 rotta diretta, alternativa e intermediario. In quest'ultimo caso
 riporta l'UUID del nodo intermedio, risolvibile nello stesso catalogo.
-Il provisioning dell'intermediario, la gestione di più candidati,
-l'indicazione del percorso nella GUI e i percorsi Desktop e dei
-trasferimenti che avviano OpenSSH separatamente richiedono ulteriori prove
-e integrazioni.
+Il [preparatore del listener](ssh-relay-listener.md) genera la
+configurazione minima per Linux e la verifica con OpenSSH. La gestione di
+più candidati, l'attivazione come servizio, l'indicazione del percorso
+nella GUI e i percorsi Desktop e dei trasferimenti che avviano OpenSSH
+separatamente richiedono ulteriori prove e integrazioni.
 
 Per qualificare la migrazione sui tre PC, verificare prima le rotte
 dirette in LAN. Rendere poi indisponibile una sola tratta concordata e
