@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,6 +21,6 @@ class PrepareMonitorAssetsTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / "assets"
             path.write_bytes(b"unverified Monitor archive")
-            with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
-                with verified_archive(path, sha256(b"expected data").hexdigest()):
-                    self.fail("An unverified archive was made available.")
+            archive = verified_archive(path, sha256(b"expected data").hexdigest())
+            with ExitStack() as stack, self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+                stack.enter_context(archive)

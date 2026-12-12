@@ -97,6 +97,12 @@ era locale. Queste cifre misurano il payload applicativo. Il traffico
 effettivo include anche l'autenticazione SSH, la cifratura e i pacchetti
 di rete, che restano da misurare.
 
+Su Ubuntu la stessa dashboard è stata aperta in WebKitGTK 4.1 con un
+collector locale di prova. Il grafico ECharts ha mostrato i dati di
+esempio in millisecondi, insieme alla VRAM e ai campi mancanti del nodo
+irraggiungibile. La prova verifica la pagina condivisa. L'integrazione
+della scheda nella GUI Linux resta da completare.
+
 ## Sviluppo dopo il checkpoint
 
 Il piano completo mantiene sette aree per la dashboard:
