@@ -75,8 +75,12 @@ def hold_after_rpc(self, side, action, operation, **fields):
     if first_block:
         before_ack = home / "copy-unacknowledged-block-hold"
         before_send = home / "copy-unsent-block-hold"
+    if operation == "cleanup":
+        before_ack = home / ("copy-unacknowledged-" + side + "-cleanup-hold")
+        before_send = home / ("copy-unsent-" + side + "-cleanup-hold")
     rpc = self.client.rpc
-    if side == "destination" and action == "large-files" and (operation == "queue" or first_block) and (
+    intercepted = operation == "cleanup" or side == "destination" and (operation == "queue" or first_block)
+    if action == "large-files" and intercepted and (
             before_ack.exists() or before_send is not None and before_send.exists()):
         def park(gate):
             gate.with_suffix(".entered").touch()
@@ -416,7 +420,8 @@ class CopyNodeRuntimeTests(unittest.TestCase):
         (self.roots["authority"] / "worker.stop").touch()
         self.assertEqual(original.wait(timeout=15), 0)
         self.workers.remove(("authority", original))
-        if stage in {"block", "queue", "cleanup", "unacknowledged-queue", "unacknowledged-block", "unsent-block"}:
+        if stage in {"block", "queue", "cleanup", "unacknowledged-queue", "unacknowledged-block", "unsent-block",
+                     "unacknowledged-source-cleanup", "unsent-source-cleanup"}:
             with (self.roots["authority"] / "copy_flow.py").open("a", encoding="utf-8") as helper:
                 helper.write(COPY_ACK_BARRIERS)
         authority = self.start_worker("authority", barriers=True)
@@ -552,6 +557,66 @@ class CopyNodeRuntimeTests(unittest.TestCase):
             self.assertEqual({item["checkpoint"]["commit_job_id"] for item in archives}, {job_id})
         with closing(sqlite3.connect(self.roots["destination"] / "jobs.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT job_id FROM large_file_jobs WHERE kind='commit'").fetchall(), [(job_id,)])
+
+    def test_worker_crashes_observe_cleanup_on_both_endpoints_without_replaying(self):
+        authority, source_gate, copying, _ = self.start_small_copy_with_authority_barrier(
+            "unacknowledged-source-cleanup")
+        destination_gate = self.home / "copy-unacknowledged-destination-cleanup-hold"
+        destination_gate.touch()
+        state = jobs.copy_io_state
+        unsettled = []
+        for side, gate in (("source", source_gate), ("destination", destination_gate)):
+            self.wait(gate.with_suffix(".entered").exists)
+            with jobs.transaction() as db:
+                original = state.calls(db, copying)[-1]
+            self.assertEqual(original["descriptor"]["request"]["operation"], "cleanup")
+            self.assertEqual(original["descriptor"]["peer_node_id"], self.ids[side])
+            self.assertEqual(original["phase"], "possibly_sent")
+            self.assertEqual(original["results"], [])
+            observed = self.rpc(side, "status", request_id=self.endpoints[side]["id"],
+                                expected_state_id=self.states[side])
+            self.assertEqual(observed["state"], "cleaned")
+            self.assertEqual(observed["reserved_bytes"], 0)
+            unsettled.append((original["handle"], observed))
+            authority = self.restart_crashed_authority(authority, gate)
+        final = self.wait(lambda: self.finished(copying))
+        self.assertEqual(final["outcome"], "completed")
+        self.assertFalse(final["local_slot_held"])
+        target = self.homes["destination"] / "data/received.bin"
+        self.assertEqual(sha256(target.read_bytes()).hexdigest(), self.digest)
+        with jobs.transaction() as db:
+            calls = state.calls(db, copying)
+            cleanups = [call for call in calls if call["descriptor"]["request"]["operation"] == "cleanup"]
+            self.assertEqual([call["handle"] for call in cleanups], [handle for handle, _ in unsettled])
+            self.assertEqual([call["results"][0]["result"] for call in cleanups],
+                             [{"kind": "cleanup_observed", "result": value} for _, value in unsettled])
+            self.assertEqual(sum(call["descriptor"]["request"]["operation"] == "queue" for call in calls), 1)
+
+    def test_worker_crash_preserves_uncertainty_when_cleanup_did_not_execute(self):
+        authority, gate, copying, _ = self.start_small_copy_with_authority_barrier("unsent-source-cleanup")
+        state = jobs.copy_io_state
+        with jobs.transaction() as db:
+            original = state.calls(db, copying)
+        tail = original[-1]
+        self.assertEqual(tail["descriptor"]["request"]["operation"], "cleanup")
+        self.assertEqual(tail["phase"], "possibly_sent")
+        self.restart_crashed_authority(authority, gate)
+
+        def locally_closed():
+            with jobs.transaction() as db:
+                report = state.status(db, copying)
+            return report if report["local_finished"] else None
+
+        final = self.wait(locally_closed)
+        self.assertFalse(final["reconciled"])
+        self.assertFalse(final["local_slot_held"])
+        self.assertEqual(final["unresolved_calls"], 1)
+        with jobs.transaction() as db:
+            self.assertEqual(state.calls(db, copying), original)
+        source = self.rpc("source", "status", request_id=self.endpoints["source"]["id"],
+                          expected_state_id=self.states["source"])
+        self.assertNotEqual(source["state"], "cleaned")
+        self.assertGreater(source["reserved_bytes"], 0)
 
     def test_worker_crash_recovers_a_commit_after_the_receiver_accepted_it_without_an_ack(self):
         authority, gate, copying, _ = self.start_small_copy_with_authority_barrier("unacknowledged-queue")

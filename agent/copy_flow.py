@@ -393,6 +393,30 @@ class Flow:
         with self.runtime.transaction() as db:
             state.record_commit_observation(db, self.ticket, handle, value)
 
+    def observe_pending_cleanup(self):
+        pending = self.checkpoint.pending_cleanup
+        if pending is None:
+            return
+        handle, prior = pending
+        with self.runtime.transaction() as db:
+            descriptor = state.guard_pending_cleanup(db, self.ticket, handle)
+            side = next(side for side, endpoint in self.context["endpoints"].items()
+                        if endpoint["node_id"] == descriptor["peer_node_id"])
+            binding = state._current_binding(db, self.row, side)
+        original = descriptor["request"]
+        request = {"action": "large-files", "protocol_version": 2, "operation": "status",
+                   "request_id": original["request_id"], "expected_state_id": original["expected_state_id"]}
+        value, body = self.client.rpc(descriptor["peer_node_id"], request)
+        if body:
+            raise ValueError("A cleanup observation must be metadata only.")
+        self.endpoint(side, value)
+        if not self.original_job_done(side, value, required=True):
+            raise ValueError("The original endpoint job has not drained.")
+        with self.runtime.transaction() as db:
+            state.record_cleanup_observation(db, self.ticket, handle, value, prior)
+        self.checkpoint.cleaned[side] = value
+        self.bindings[side] = binding
+
     def observe_pending_block(self):
         handle = self.checkpoint.pending_block
         if handle is None:
@@ -417,6 +441,7 @@ def execute(runtime, ticket, client, *, pause=time.sleep):
     try:
         flow.observe_pending_commit()
         flow.observe_pending_block()
+        flow.observe_pending_cleanup()
         return flow.enroll() if flow.definition["purpose"] == "enrollment" else flow.copy()
     except BaseException as error:
         flow.fence(error)

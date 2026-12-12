@@ -1,0 +1,55 @@
+{
+  "date": "2026-12-12",
+  "scenario": "durable cleanup at both endpoints before acknowledgement, authority process forcibly stopped twice",
+  "runtime_revision": "542957287ec88bb0ad0da667b62b53a5d2b86335",
+  "receiver_release_manifest_sha256": "23ed966b74517b4a15fe55f9aab1e3354d7fab3cf4f4c1fd5419fa70beab905a",
+  "authority_and_source": "ASUS TUF Ubuntu, isolated worker and MCP",
+  "destination": "Kali, isolated worker and OpenSSH receiver",
+  "connection": "Wi-Fi, with the original authenticated SSH route retained for observing the fixture",
+  "observations": [
+    {
+      "phase": "cleanup_committed_without_reply",
+      "run_id": "1ef4b3d8-03d0-40c8-affe-aaeeeb7b38e0",
+      "side": "source",
+      "call": {
+        "run_id": "1ef4b3d8-03d0-40c8-affe-aaeeeb7b38e0",
+        "sequence": 23,
+        "descriptor_sha256": "d1255b2446169e5cdd4126f764ade8b1d01c0f0340afe7d1de79a1979159d037"
+      },
+      "worker_generation": "484595db-d99d-426b-a987-14ddb40b1eae"
+    },
+    {
+      "phase": "cleanup_committed_without_reply",
+      "run_id": "1ef4b3d8-03d0-40c8-affe-aaeeeb7b38e0",
+      "side": "destination",
+      "call": {
+        "run_id": "1ef4b3d8-03d0-40c8-affe-aaeeeb7b38e0",
+        "sequence": 32,
+        "descriptor_sha256": "e1133380f472b8eaeead5d7656ba8b46bf4ee75a85611f88536aefad4a520253"
+      },
+      "worker_generation": "a7d5af24-678a-4771-a742-67638406b361"
+    },
+    {
+      "phase": "recovered_original_cleanups",
+      "run_id": "1ef4b3d8-03d0-40c8-affe-aaeeeb7b38e0",
+      "successor_generations": [
+        "a7d5af24-678a-4771-a742-67638406b361",
+        "3a01553c-e6e8-4403-a1af-d8426f1500f6"
+      ],
+      "cleanup_count": 2,
+      "publish_count": 1
+    },
+    {
+      "phase": "autonomous_copy_verified",
+      "size": 4194325,
+      "sha256": "dba5186838c4fc4dfd974a5ea16fbd85229bfc155390ebf03985ba44b6806ddd",
+      "run_id": "1ef4b3d8-03d0-40c8-affe-aaeeeb7b38e0",
+      "blocks": 2,
+      "elapsed_s": 38.771,
+      "no_mcp_until_complete": true,
+      "reservations_released": true,
+      "io_slot_released": true,
+      "guardian_cleanup": "guardian-tree-quiescent"
+    }
+  ]
+}

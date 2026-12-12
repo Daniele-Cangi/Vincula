@@ -136,6 +136,14 @@ la registrazione locale. Un esito negativo consente di inviare di
 nuovo gli stessi byte. La verifica resta nel registro della scrittura
 originale e la ripresa procede sullo stesso UUID.
 
+Dopo la pubblicazione, se il worker cade mentre manca la risposta
+alla pulizia, il successore interroga l'endpoint originale. Una lettura
+autenticata deve confermare la pulizia all'epoca immediatamente
+successiva, lo spazio rilasciato, lo stesso contenuto e lo stesso job.
+La verifica rimane associata alla chiamata originale. Se l'endpoint
+mostra ancora dati temporanei o non conferma quello stato, la chiamata
+resta in sospeso e la pulizia non viene ripetuta automaticamente.
+
 ## Limiti della prima versione
 
 Restano da implementare il recupero delle altre chiamate incerte,
@@ -279,6 +287,25 @@ in sospeso. Una copia distinta ha poi usato lo slot I/O disponibile,
 ha pubblicato un altro file su Kali con lo SHA-256 atteso e ha
 completato la propria riconciliazione. Il file del primo run è
 rimasto assente.
+
+### Recupero della pulizia prima della ricezione delle risposte
+
+Il candidato `5429572` ha pubblicato **4.194.325 byte** da Ubuntu a
+Kali via OpenSSH su Wi-Fi. Il collaudo ha trattenuto prima la risposta
+alla pulizia su Ubuntu e poi quella su Kali. Prima di ogni arresto
+forzato del worker di prova su Ubuntu, il registro dell'endpoint
+confermava la cancellazione dei dati temporanei e il rilascio della
+prenotazione. Il registro dell'autorità aveva ancora la chiamata
+in sospeso.
+
+I due worker successori hanno collegato le letture di stato alle
+stesse chiamate del run `1ef4b3d8-03d0-40c8-affe-aaeeeb7b38e0`.
+Il registro contiene un solo job di pubblicazione e una sola
+richiesta di pulizia per endpoint. Il file su Kali ha lo SHA-256
+atteso. A fine prova risultavano liberi lo slot I/O locale e le
+prenotazioni di entrambi gli endpoint. La misura di **38,771
+secondi** include entrambi i riavvii del worker di prova.
+[Ricevuta del collaudo](collaudi/2026-12-12-physical-copy-cleanup-recovery.json).
 
 ## Qualificazione locale
 

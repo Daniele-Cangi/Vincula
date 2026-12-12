@@ -62,6 +62,7 @@ class CopyCheckpoint:
     cleaned: dict = field(default_factory=dict)
     pending_commit: dict | None = None
     pending_block: dict | None = None
+    pending_cleanup: tuple[dict, dict] | None = None
 
     def seal(self):
         data = {"sequence": self.sequence, "calls_sha256": self.calls_sha256}
@@ -71,6 +72,8 @@ class CopyCheckpoint:
             data["pending_commit"] = True
         if self.pending_block is not None:
             data["pending_block"] = True
+        if self.pending_cleanup is not None:
+            data["pending_cleanup"] = True
         return data
 
 
@@ -397,7 +400,7 @@ def _retired_reservation(row, generation, raw, pin):
         snapshot = document["checkpoint"]
         keys = {"sequence", "calls_sha256"}
         if isinstance(snapshot, dict):
-            keys.update(set(snapshot) & {"commit_job_id", "pending_commit", "pending_block"})
+            keys.update(set(snapshot) & {"commit_job_id", "pending_commit", "pending_block", "pending_cleanup"})
         _fields(snapshot, keys)
         _integer(snapshot["sequence"])
         _sha(snapshot["calls_sha256"])
@@ -407,6 +410,9 @@ def _retired_reservation(row, generation, raw, pin):
             raise ValueError("An uncertain commit checkpoint requires its derived identity.")
         if "pending_block" in snapshot and (snapshot["pending_block"] is not True or "commit_job_id" in snapshot):
             raise ValueError("An uncertain block checkpoint must precede the commit.")
+        if "pending_cleanup" in snapshot and (snapshot["pending_cleanup"] is not True
+                or "commit_job_id" not in snapshot or "pending_commit" in snapshot):
+            raise ValueError("An uncertain cleanup must follow the original commit.")
         expected = dict(claim, kind="copy-io-cleanup", protocol_version=1,
                         intent_sha256=ticket["intent_sha256"], proof="guardian-tree-quiescent")
         if canonical(document["cleanup"]) != canonical(expected):
@@ -847,6 +853,38 @@ def guard_pending_block(db, ticket, handle):
     return _descriptor(db, row, handle["sequence"], descriptor)
 
 
+def guard_pending_cleanup(db, ticket, handle):
+    row = guard_poll(db, ticket)
+    descriptor, phase = _call(db, handle)
+    request = descriptor["request"]
+    if (handle["run_id"] != row["run_id"] or phase != "possibly_sent"
+            or (request["action"], request["operation"]) != ("large-files", "cleanup")):
+        raise ValueError("Observe only the original unsettled endpoint cleanup.")
+    return _descriptor(db, row, handle["sequence"], descriptor)
+
+
+def cleanup_matches(descriptor, observation, *, prior=None):
+    request = descriptor["request"]
+    if (not isinstance(observation, dict) or observation.get("id") != request["request_id"]
+            or type(observation.get("version")) is not int or observation["version"] != 2
+            or observation.get("state") != "cleaned"
+            or type(observation.get("reserved_bytes")) is not int or observation["reserved_bytes"] != 0
+            or type(observation.get("epoch")) is not int or observation["epoch"] != request["epoch"] + 1):
+        return False
+    if prior is None:
+        return True
+    immutable = ("spec", "request_sha256", "header", "receipt", "job")
+    return (isinstance(prior, dict) and prior.get("epoch") == request["epoch"]
+            and all(key in prior and key in observation and prior[key] == observation[key] for key in immutable))
+
+
+def record_cleanup_observation(db, ticket, handle, observation, prior):
+    descriptor = guard_pending_cleanup(db, ticket, handle)
+    if not cleanup_matches(descriptor, observation, prior=prior):
+        raise ValueError("The endpoint did not confirm the original cleanup.")
+    _record_recovery_observation(db, handle, "cleanup_observed", observation)
+
+
 def observed_block_present(descriptor, observation):
     request = descriptor["request"]
     _fields(observation, {"block", "valid"})
@@ -960,6 +998,7 @@ def _copy_checkpoint(db, row):
     endpoints = row["definition"]["runtime_context"]["endpoints"]
     sides = {endpoint["node_id"]: side for side, endpoint in endpoints.items()}
     queued, publication, destination_status = False, None, None
+    latest_status = {}
     while page := calls(db, row["run_id"], checkpoint.sequence):
         for item in page:
             descriptor, results = item["descriptor"], item["results"]
@@ -971,19 +1010,24 @@ def _copy_checkpoint(db, row):
             pending_commit = unsettled and correlated is not None
             pending_block = (unsettled and (action, operation) == ("large-files", "block-write")
                              and destination_status is not None and destination_status.get("block_checkpoint_probe") is True)
+            pending_cleanup = unsettled and (action, operation) == ("large-files", "cleanup")
             result = results[0]["result"] if len(results) == 1 else {}
             kind = result.get("kind")
             acknowledged = item["phase"] == "recorded" and (kind == "ack"
                 or kind == "commit_observed" and correlated is not None
-                or kind == "block_observed" and (action, operation) == ("large-files", "block-write"))
+                or kind == "block_observed" and (action, operation) == ("large-files", "block-write")
+                or kind == "cleanup_observed" and (action, operation) == ("large-files", "cleanup"))
             if (item["handle"]["sequence"] != checkpoint.sequence + 1
-                    or not (acknowledged or pending_commit or pending_block)
+                    or not (acknowledged or pending_commit or pending_block or pending_cleanup)
                     or checkpoint.pending_commit is not None or checkpoint.pending_block is not None
+                    or checkpoint.pending_cleanup is not None
                     or side is None or descriptor["peer_state_id"] != endpoints[side]["state_id"]
                     or not (action == "copy-binding" and operation == "status"
                             or action == "large-files" and operation in allowed)):
                 raise ValueError("A copy checkpoint requires acknowledged calls in the original endpoint scope.")
             actual = result.get("result")
+            if (action, operation) == ("large-files", "status"):
+                latest_status[side] = actual
             if action == "large-files" and operation == "status" and side == "destination":
                 if not isinstance(actual, dict) or actual.get("id") != endpoints[side]["endpoint_id"]:
                     raise ValueError("The destination observation belongs to another request.")
@@ -1020,13 +1064,18 @@ def _copy_checkpoint(db, row):
                     if correlated not in {None, checkpoint.commit_job_id}:
                         raise ValueError("The acknowledged identity differs from the original correlated commit.")
             elif operation == "cleanup":
-                if (publication is None or side in checkpoint.cleaned or not isinstance(actual, dict)
-                        or actual.get("id") != endpoints[side]["endpoint_id"] or actual.get("state") != "cleaned"
-                        or type(actual.get("reserved_bytes")) is not int or actual["reserved_bytes"] != 0
-                        or actual.get("epoch") != request["epoch"] + 1
+                if publication is None or side in checkpoint.cleaned:
+                    raise ValueError("The checkpoint lacks the original post-publication cleanup.")
+                prior = latest_status.get(side, {})
+                if pending_cleanup:
+                    if not isinstance(prior, dict) or prior.get("epoch") != request["epoch"]:
+                        raise ValueError("The uncertain cleanup lacks its exact pre-cleanup endpoint status.")
+                    checkpoint.pending_cleanup = (item["handle"], prior)
+                elif (not cleanup_matches(descriptor, actual, prior=prior if kind == "cleanup_observed" else None)
                         or side == "destination" and actual.get("receipt") != publication):
-                    raise ValueError("The checkpoint lacks the original post-publication cleanup acknowledgment.")
-                checkpoint.cleaned[side] = actual
+                    raise ValueError("The checkpoint lacks the original cleanup evidence.")
+                else:
+                    checkpoint.cleaned[side] = actual
             elif operation != "status" and queued:
                 raise ValueError("The checkpoint cannot contain new data effects after commit.")
             elif operation in {"verify-block", "block-write"}:

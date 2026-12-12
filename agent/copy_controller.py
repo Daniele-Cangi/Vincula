@@ -200,7 +200,7 @@ def _authenticated_result(db, row, result):
             offset = call["handle"]["sequence"]
             record = call["results"][0]["result"] if len(call["results"]) == 1 else {}
             kind = record.get("kind")
-            if call["phase"] != "recorded" or kind not in {"ack", "commit_observed", "block_observed"}:
+            if call["phase"] != "recorded" or kind not in {"ack", "commit_observed", "block_observed", "cleanup_observed"}:
                 raise ValueError("Only fully acknowledged original calls can complete a flow.")
             descriptor, actual = call["descriptor"], record["result"]
             side = next((side for side in state.SIDES if context[side]["node_id"] == descriptor["peer_node_id"]), None)
@@ -212,6 +212,11 @@ def _authenticated_result(db, row, result):
                 raise ValueError("A commit observation cannot replace another call acknowledgment.")
             if kind == "block_observed" and (action, operation) != ("large-files", "block-write"):
                 raise ValueError("A block observation cannot replace another call acknowledgment.")
+            if kind == "cleanup_observed":
+                prior = latest_status.get(side, (None, {}))[1]
+                if ((action, operation) != ("large-files", "cleanup")
+                        or not state.cleanup_matches(descriptor, actual, prior=prior)):
+                    raise ValueError("A cleanup observation must prove the original endpoint transition.")
             if action == "copy-binding" and operation == "status":
                 latest_binding[side] = (offset, actual)
             elif action == "copy-binding" and operation == "bind":
