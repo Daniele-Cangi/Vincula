@@ -9,6 +9,7 @@ and kill-on-close JobObject pattern. Only the dedicated guardian owns descendant
 """
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 import ctypes
 import json
@@ -17,12 +18,13 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event, Lock, Thread
 import time
 from uuid import uuid4
 
 CLEANUP_SECONDS = 3.0
+BATCH_LIMIT = 4
 _uncertain = Event()
 _uncertain_owner = None
 _scope_lock = Lock()
@@ -109,6 +111,22 @@ def capture(command, *, timeout, max_output):
     """
     with _scope_lock:
         return _capture(command, timeout=timeout, max_output=max_output)
+
+
+def capture_many(commands, *, timeout, max_output):
+    """Run a batch of independent queries under the same process-tree guardian."""
+    if not 1 <= len(commands) <= BATCH_LIMIT:
+        raise ValueError("Invalid local CLI batch size.")
+    with TemporaryDirectory(prefix="vincula-cli-batch-") as directory:
+        path = Path(directory) / "queries.json"
+        path.write_text(json.dumps({"commands": commands, "timeout": timeout, "maximum": max_output}),
+                        encoding="utf-8")
+        raw = capture([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--batch", str(path)],
+                      timeout=timeout + 2, max_output=len(commands) * (max_output * 2 + 16))
+    result = json.loads(raw)
+    if not isinstance(result, list) or len(result) != len(commands):
+        raise ValueError("Invalid local CLI batch receipt.")
+    return [None if value is None else base64.b64decode(value, validate=True) for value in result]
 
 
 def _capture(command, *, timeout, max_output):
@@ -274,6 +292,37 @@ def _read_output(process, maximum, output, overflow, errors):
         errors.append(error)
 
 
+def _batch(path):
+    request = json.loads(path.read_text(encoding="utf-8"))
+    commands = request["commands"]
+    if not 1 <= len(commands) <= BATCH_LIMIT:
+        raise ValueError("Invalid local CLI batch size.")
+
+    def run(command):
+        # All children inherit the batch's existing guardian containment.
+        options = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+        try:
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, close_fds=True, **options)
+        except OSError:
+            return None
+        output, overflow, errors = bytearray(), Event(), []
+        reader = Thread(target=_read_output, args=(process, request["maximum"], output, overflow, errors), daemon=True)
+        reader.start()
+        try:
+            code = process.wait(timeout=request["timeout"])
+        except subprocess.TimeoutExpired:
+            process.kill()
+            return None
+        reader.join(timeout=0.5)
+        if code or reader.is_alive() or overflow.is_set() or errors:
+            return None
+        return base64.b64encode(output).decode("ascii")
+
+    with ThreadPoolExecutor(max_workers=BATCH_LIMIT) as pool:
+        return list(pool.map(run, commands))
+
+
 def _finish_capture(group, process, reader, reader_started):
     deadline = time.monotonic() + CLEANUP_SECONDS
     try:
@@ -333,6 +382,9 @@ def _guardian(parent):
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--batch":
+        print(json.dumps(_batch(Path(sys.argv[2])), separators=(",", ":")), flush=True)
+        return 0
     if len(sys.argv) == 2 and sys.argv[1] == '--launch' and sys.platform == 'win32':
         # Runs inside its already assigned JobObject; stdout is the provider pipe.
         program = subprocess.Popen(json.load(sys.stdin), stdin=subprocess.DEVNULL, close_fds=True,

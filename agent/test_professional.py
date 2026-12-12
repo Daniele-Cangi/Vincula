@@ -99,22 +99,31 @@ class ProfessionalTests(TestCase):
                      "endpoint": {"address": "192.168.10.3"},
                      "authorization": "not_associated"}
 
-        def discovery_call(command, **options):
-            if command == "interfaces":
-                return interface_rows
-            self.assertEqual(command, "discover")
-            self.assertEqual(options["timeout"], "3")
-            if options["interface"] == "Ethernet":
-                raise ValueError("Interface unavailable")
-            self.assertEqual(options["interface"], "Wi-Fi")
-            return {"schema_version": 1, "candidates": [candidate]}
+        def discover_links(names):
+            self.assertEqual(names, ["Wi-Fi", "Ethernet"])
+            return [{"schema_version": 1, "candidates": [candidate]}, None]
 
         from types import SimpleNamespace
-        result = nearby_devices(SimpleNamespace(call=discovery_call))
+        result = nearby_devices(SimpleNamespace(call=lambda _: interface_rows, discover_links=discover_links))
         self.assertEqual(result, {"inspected": 1, "failed": ["Ethernet"], "addresses": ["192.168.10.3"], "devices": [{
             "name": "Kali", "instance": candidate["instance"], "network": "Wi-Fi",
             "bind": "192.168.10.2", "compatible": True,
         }]})
+
+    def test_batch_runs_two_queries_at_the_same_time_and_keeps_partial_results(self):
+        source = ("from pathlib import Path; import sys, time\n"
+                  "mine, other = map(Path, sys.argv[1:]); mine.touch()\n"
+                  "end = time.monotonic() + 3\n"
+                  "while not other.exists() and time.monotonic() < end: time.sleep(0.02)\n"
+                  "assert other.exists(); print(mine.name)")
+        with TemporaryDirectory() as directory:
+            left, right = (str(Path(directory) / name) for name in ("left", "right"))
+            commands = [[sys.executable, "-IB", "-c", source, left, right],
+                        [sys.executable, "-IB", "-c", source, right, left],
+                        [sys.executable, "-IB", "-c", "raise SystemExit(4)"],
+                        [sys.executable, "-IB", "-c", "print('x' * 500)"]]
+            outputs = local_process.capture_many(commands, timeout=5, max_output=200)
+        self.assertEqual([item.strip() if item else None for item in outputs], [b"left", b"right", None, None])
 
     def test_windows_frontend_provider_starts_without_a_console(self):
         argv = ["python.exe", "-I", "-m", "vincula_discovery", "core-nodes"]

@@ -65,18 +65,18 @@ def selectable_networks(discovery):
 def nearby_devices(discovery, *, stopped=lambda: False):
     """Browse the local IPv4 links using the provider's Vincula-only service probe."""
     devices, inspected, failed, addresses = [], 0, [], set()
-    for link in selectable_networks(discovery):
+    links = [link for link in selectable_networks(discovery) if not IPv4Address(link["address"]).is_link_local]
+    responses = []
+    for offset in range(0, len(links), local_process.BATCH_LIMIT):
         if stopped():
             break
-        if IPv4Address(link["address"]).is_link_local:
-            continue
-        try:
-            result = discovery.call("discover", interface=link["name"], timeout="3")
-            candidates = result.get("candidates")
-            professional.require(type(result.get("schema_version")) is int and result["schema_version"] == 1
-                                 and isinstance(candidates, list) and len(candidates) <= 128,
-                                 "Risposta Discovery non valida.")
-        except (OSError, ValueError, KeyError, TypeError):
+        batch = links[offset:offset + local_process.BATCH_LIMIT]
+        results = discovery.discover_links([link["name"] for link in batch])
+        responses.extend(zip(batch, results, strict=True))
+    for link, result in responses:
+        candidates = result.get("candidates") if isinstance(result, dict) else None
+        if (not isinstance(candidates, list) or len(candidates) > 128
+                or type(result.get("schema_version")) is not int or result["schema_version"] != 1):
             failed.append(link["name"])
             continue
         inspected += 1
