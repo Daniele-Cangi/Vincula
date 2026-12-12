@@ -1,26 +1,31 @@
 # Listener SSH utente su Wi-Fi approvato
 
-`agent/wifi_ssh_listener.py` riconcilia la sola istanza OpenSSH utente che
-accetta Kali. Usa i profili NetworkManager già approvati e le interfacce
-note del peer. Verifica prima un vicino o un indirizzo già noto con ARP
-mirato e usa la ricerca ARP di Discovery sul profilo approvato quando
-serve. Conserva le chiavi ed25519 autorizzate e sostituisce il solo
-indirizzo sorgente. In assenza di un peer verificato o di un profilo
-univoco, prepara un listener di loopback con il file delle chiavi vuoto.
+`agent/wifi_ssh_listener.py` riconcilia la sola istanza OpenSSH utente
+dedicata al Wi-Fi. Usa i profili NetworkManager già approvati e le
+interfacce note dei computer autorizzati. Verifica prima un vicino o
+un indirizzo già noto con ARP mirato. Se serve, condivide una sola
+ricerca ARP di Discovery tra i peer del profilo attivo.
 
-Usare l'interprete dell'installazione di Discovery, con accesso ad ARP
-tramite l'`arping` di iputils già installato. Il criterio JSON privato
-contiene `profiles` e `peer_macs` come elenchi, `service` come nome
-dell'unità utente e `sshd`, `config` e `keys` come percorsi assoluti. Il
-file `keys` è la copia dedicata delle chiavi di Kali, con le restrizioni
-`from=` già presenti. Va conservato insieme alla configurazione SSH e al
-criterio in una directory privata dell'account. Il listener Ethernet
-mantiene la propria unità e i propri file.
+Il criterio JSON privato mantiene `profiles` come elenco di UUID
+NetworkManager, `service` come nome dell'unità utente e `sshd` e
+`config` come percorsi assoluti. Con più computer, `peers` contiene
+un oggetto con `macs` e il percorso assoluto `keys` per ogni PC.
+Ogni file contiene solo le chiavi pubbliche di quel computer, con
+le restrizioni `from=` già presenti. Un indirizzo assegnato a due
+peer viene escluso. Le chiavi dei peer assenti non sono pubblicate.
+Se nessun peer viene verificato, il listener rimane su loopback.
+
+Il formato esistente con `peer_macs` e `keys` continua a valere per
+un solo peer. I file chiave, la configurazione SSH e il criterio
+restano nella stessa directory privata dell'account. Il listener
+Ethernet conserva la propria unità e i propri file. Usare l'interprete
+di Discovery e l'`arping` di iputils già installato.
 
 Eseguire `wifi_ssh_listener.py --policy PERCORSO_ASSOLUTO` per verificare
 la configurazione effettiva. Per attivare l'aggiornamento periodico, usare
 un'unità utente `Type=oneshot` che esegue lo stesso comando con `--apply`,
-con `TimeoutStartSec=55`. Il timer di collaudo usa `OnStartupSec=10s`,
+con `TimeoutStartSec=55` per un peer o `125` per più peer. Il timer
+di collaudo usa `OnStartupSec=10s`,
 `OnUnitInactiveSec=25s` e `AccuracySec=3s`. Avviare il timer con
 `systemctl --user enable --now NOME.timer` sotto lo stesso account del
 listener. Il programma valida l'istanza OpenSSH prima di pubblicare le

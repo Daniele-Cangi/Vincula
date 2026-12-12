@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import json
 import sys
 import unittest
 
@@ -46,7 +47,7 @@ class WiFiListenerTests(unittest.TestCase):
             self.assertIsNone(listener.address_for(None, [PEER]))
             scan.assert_not_called()
         self.assertEqual(listener.render_keys(SOURCE, None), b"")
-        config = listener.render_config(CONFIG, listener.LOOPBACK, None, Path("/tmp/denied"), "owner")
+        config = listener.render_config(CONFIG, listener.LOOPBACK, (), Path("/tmp/denied"), "owner")
         self.assertIn(b"listenaddress 127.0.0.1\n", config)
         self.assertIn(b"allowusers owner@127.0.0.1\n", config)
         self.assertIn(b"PasswordAuthentication no\n", config)
@@ -67,7 +68,7 @@ class WiFiListenerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             listener.render_keys(SOURCE.replace(b",restrict", b',from="192.0.2.8"'), None)
         with self.assertRaises(ValueError):
-            listener.render_config(CONFIG + b"ListenAddress 0.0.0.0\n", listener.LOOPBACK, None, Path("/tmp/denied"), "owner")
+            listener.render_config(CONFIG + b"ListenAddress 0.0.0.0\n", listener.LOOPBACK, (), Path("/tmp/denied"), "owner")
 
     def test_sshd_validation_matches_directive_names_without_changing_values(self):
         config = Path("/tmp/sshd_config")
@@ -89,13 +90,58 @@ allowtcpforwarding no
 allowstreamlocalforwarding no
 allowagentforwarding no
 """
-        args = (policy, config, key_file, IPv4Address(SCOPE["bind"]), IPv4Address("192.0.2.3"), "Owner")
+        args = (policy, config, key_file, IPv4Address(SCOPE["bind"]), (IPv4Address("192.0.2.3"),), "Owner")
         with patch.object(listener, "command", side_effect=[effective, ""]) as command:
             self.assertEqual(listener.validate_sshd(*args), 2222)
             self.assertEqual(command.call_args.args, ("/usr/sbin/sshd", "-t", "-f", str(config)))
         with patch.object(listener, "command", return_value=effective.replace("/tmp/VinculaKeys", "/tmp/vinculakeys")):
             with self.assertRaisesRegex(ValueError, "effective OpenSSH listener"):
                 listener.validate_sshd(*args)
+
+    def test_two_paired_peers_share_one_scan_and_keep_separate_key_sources(self):
+        second_mac = "02:22:33:44:55:66"
+        second_source = SOURCE.replace(b"YWJj", b"ZGVm")
+        devices = [{"address": "192.0.2.8", "mac": PEER}, {"address": "192.0.2.9", "mac": second_mac}]
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            config, first, second = (root / name for name in ("config", "first.keys", "second.keys"))
+            for path, content in ((config, CONFIG), (first, SOURCE), (second, second_source)):
+                listener.staged_file(root, content).replace(path)
+            policy = {"config": config, "profiles": ["approved"], "service": "test.service",
+                      "peers": [{"keys": first, "macs": [PEER]}, {"keys": second, "macs": [second_mac]}]}
+            with patch.object(listener, "verify_service"), patch.object(listener, "select_scope", return_value=SCOPE), \
+                    patch.object(listener, "command", return_value="[]"), patch.object(listener, "verify_neighbor", return_value=False), \
+                    patch.object(listener, "active_arp", return_value={"status": "complete", "devices": devices}) as scan, \
+                    patch.object(listener, "validate_sshd", return_value=2222), patch.object(listener, "reload_listener"):
+                self.assertEqual(listener.reconcile(policy, True)["peers"], ["192.0.2.8", "192.0.2.9"])
+            scan.assert_called_once()
+            self.assertIn(b"allowusers", config.read_bytes())
+            self.assertIn(b"@192.0.2.8", config.read_bytes())
+            self.assertIn(b"@192.0.2.9", config.read_bytes())
+            generated, = root.glob("config.keys-*")
+            self.assertEqual(generated.read_bytes(), SOURCE.replace(b"192.0.2.3", b"192.0.2.8")
+                             + second_source.replace(b"192.0.2.3", b"192.0.2.9"))
+
+    def test_shared_address_does_not_admit_either_peer(self):
+        first, second = Path("/tmp/first"), Path("/tmp/second")
+        policy = {"peers": [{"keys": first, "macs": [PEER]}, {"keys": second, "macs": ["02:22:33:44:55:66"]}]}
+        with patch.object(listener, "address_for", return_value=IPv4Address("192.0.2.8")):
+            self.assertEqual(listener.resolve_peers(policy, SCOPE, {first: SOURCE, second: SOURCE}), (None, None))
+
+    def test_load_policy_rejects_reuse_of_an_interface_or_key_file(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            path = root / "policy.json"
+            common = {"profiles": ["00000000-0000-4000-8000-000000000001"], "service": "test.service",
+                      "sshd": "/usr/sbin/sshd", "config": str(root / "config")}
+            first = {"macs": [PEER], "keys": str(root / "first.keys")}
+            second = {"macs": ["02:22:33:44:55:66"], "keys": str(root / "second.keys")}
+            for wrong in ({**second, "macs": first["macs"]}, {**second, "keys": first["keys"]}):
+                listener.staged_file(root, json.dumps({**common, "peers": [first, wrong]}).encode()).replace(path)
+                with self.assertRaises(ValueError):
+                    listener.load_policy(path)
+            listener.staged_file(root, json.dumps({**common, "peer_macs": first["macs"], "keys": first["keys"]}).encode()).replace(path)
+            self.assertTrue(listener.load_policy(path)["legacy"])
 
     def test_failed_reload_does_not_record_the_generation_as_applied(self):
         with TemporaryDirectory() as work:
@@ -104,8 +150,8 @@ allowagentforwarding no
             keys = root / "source.keys"
             listener.staged_file(root, CONFIG).replace(config)
             listener.staged_file(root, SOURCE).replace(keys)
-            policy = {"config": config, "keys": keys, "profiles": ["approved"], "peer_macs": [PEER],
-                      "service": "test-sshd.service"}
+            policy = {"config": config, "profiles": ["approved"], "peers": [{"keys": keys, "macs": [PEER]}],
+                      "service": "test-sshd.service", "legacy": True}
             with patch.object(listener, "verify_service"), patch.object(listener, "select_scope", return_value=SCOPE), \
                     patch.object(listener, "address_for", return_value=IPv4Address("192.0.2.9")), \
                     patch.object(listener, "socket_inode", return_value="old"), \
