@@ -1063,11 +1063,12 @@ class InvitationEditor(Gtk.Window):
 
 
 class DesktopEditor(Gtk.Window):
-    def __init__(self, owner, node_id=None):
+    def __init__(self, owner, node_id=None, draft=None):
         super().__init__(title="Configura gruppo di schermi")
         self.owner = owner
         registry = owner.nodes_snapshot["registry"]
         self.revision = owner.nodes_snapshot["revision"]
+        self.saved_profile = registry.get("desktop")
         self.saving = False
         self.members = []
         self.adjusting = False
@@ -1091,7 +1092,7 @@ class DesktopEditor(Gtk.Window):
                       "Ogni PC rappresenta il suo desktop logico. Il salvataggio non avvia la condivisione.", "muted")
         guide.set_line_wrap(True)
         add(body, guide)
-        profile = registry.get("desktop")
+        profile = draft if draft is not None else self.saved_profile
         if profile is None:
             local = registry["local"]
             profile = {"primary": local, "clipboard": True, "members": [{"node_id": local, "x": 0, "y": 0}]}
@@ -1761,7 +1762,7 @@ class DockWindow(Gtk.ApplicationWindow):
 
     def edit_selected_desktop(self, *_args):
         selected = self.selected_node()
-        self.edit_desktop(selected["id"] if selected is not None else None)
+        self.configure_desktop_group(node_id=selected["id"] if selected is not None else None)
 
     def edit_desktop(self, node_id=None):
         if self.close_pending:
@@ -1775,12 +1776,31 @@ class DockWindow(Gtk.ApplicationWindow):
         if node_id is not None and not any(node["id"] == node_id for node in self.nodes_snapshot["registry"]["nodes"]):
             self.nodes_status.set_text("Il nodo non è più nel catalogo.")
             return
-        if self.desktop_editor is not None:
-            self.desktop_editor.present()
-            if node_id is not None:
-                self.desktop_editor.include_node(node_id)
-            return
-        self.desktop_editor = DesktopEditor(self, node_id)
+        draft = None
+        editor = self.desktop_editor
+        if editor is not None:
+            editor.present()
+            if editor.revision == self.nodes_snapshot["revision"]:
+                if node_id is not None:
+                    editor.include_node(node_id)
+                return
+            registry = self.nodes_snapshot["registry"]
+            if editor.saving:
+                return
+            if editor.saved_profile != registry.get("desktop"):
+                editor.message.set_text("Il layout è cambiato. Riaprilo per caricare la disposizione salvata.")
+                return
+            try:
+                draft = editor.profile()
+            except ValueError as error:
+                editor.message.set_text(str(error))
+                return
+            available = {node["id"] for node in registry["nodes"]}
+            if draft["primary"] not in available or any(member["node_id"] not in available for member in draft["members"]):
+                editor.message.set_text("Un membro della bozza è stato rimosso. Riapri il layout con il catalogo aggiornato.")
+                return
+            editor.destroy()
+        self.desktop_editor = DesktopEditor(self, node_id, draft)
         self.desktop_editor.show_all()
 
     def configure_desktop_group(self, *_args, node_id=None):
@@ -1790,10 +1810,6 @@ class DockWindow(Gtk.ApplicationWindow):
             return
         if self.nodes_busy:
             return
-        if self.desktop_editor is not None:
-            self.edit_desktop(node_id)
-            return
-
         def loaded(reply):
             if self.close_pending:
                 return
