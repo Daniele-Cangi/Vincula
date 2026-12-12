@@ -117,6 +117,7 @@ jobs:
               -OutputAssembly $output
             [void][Reflection.AssemblyName]::GetAssemblyName($output)
             Write-Output 'Windows desktop application compiled successfully.'
+            .\tools\check-windows-monitor-endpoint.ps1 -Application $output
           } finally {
             Remove-Item -LiteralPath $build -Recurse -Force
           }

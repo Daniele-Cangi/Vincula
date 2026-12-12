@@ -816,14 +816,15 @@ internal static class NodeCatalog
         catch (UnauthorizedAccessException) { return false; }
     }
 
-    internal static string ReadPublicText(string path, int limit, bool hostKey = false)
+    internal static string ReadPublicText(string path, int limit, bool hostKey = false,
+        FileShare sharing = FileShare.Read)
     {
         if (hostKey && !String.Equals(Path.GetExtension(path), ".pub", StringComparison.OrdinalIgnoreCase))
             throw new IOException("Seleziona esclusivamente la chiave host pubblica con estensione .pub.");
         FileAttributes attributes = File.GetAttributes(path);
         if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device)) != 0)
             throw new IOException("Seleziona un file pubblico regolare, senza collegamenti.");
-        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, sharing))
         {
             if (stream.Length > limit)
                 throw new IOException("Il file pubblico supera il limite di " + (limit / 1024) + " KiB.");
@@ -1040,6 +1041,8 @@ internal sealed class DockWindow : Form
     private TabPage monitorPage;
     private Panel monitorPanel;
     private Label monitorStatus;
+    private bool monitorBusy;
+    private bool monitorReloadPending;
     private Control monitorView;
     private Uri monitorOrigin;
     private FormWindowState? monitorPreviousWindowState;
@@ -1371,7 +1374,7 @@ internal sealed class DockWindow : Form
             if (tabs.SelectedTab == nodesPage && !nodesLoaded && !nodesBusy)
                 StartCatalog(new Dictionary<string, object> { { "action", "list" } });
             if (tabs.SelectedTab == monitorPage && monitorView == null)
-                OpenMonitor();
+                OpenMonitor(false);
         };
         layout.Controls.Add(tabs, 0, 1);
 
@@ -1403,7 +1406,7 @@ internal sealed class DockWindow : Form
         controls.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
         monitorStatus = new Label { ForeColor = Muted, AutoSize = true, Padding = new Padding(6, 8, 0, 0) };
-        toolbar.Controls.Add(ActionButton("Ricarica", OpenMonitor, false));
+        toolbar.Controls.Add(ActionButton("Ricarica", delegate { OpenMonitor(true); }, false));
         toolbar.Controls.Add(monitorStatus);
         monitorPanel = new Panel { Dock = DockStyle.Fill, BackColor = Inset };
         controls.Controls.Add(toolbar, 0, 0);
@@ -1415,28 +1418,91 @@ internal sealed class DockWindow : Form
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr LoadLibraryEx(string file, IntPtr reserved, uint flags);
 
-    private async void OpenMonitor()
+    private static Uri ReadMonitorUrl(string endpoint)
     {
-        if (monitorStatus.Text == "Apertura del monitor…")
-            return;
         try
         {
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string endpoint = Path.Combine(home, "Vincula-Monitor", "endpoint.json");
-            if (!File.Exists(endpoint))
-            {
-                monitorStatus.Text = "Monitoraggio locale da attivare sul Lenovo.";
-                return;
-            }
-            if (new FileInfo(endpoint).Length > 4096)
-                throw new IOException("Configurazione del monitor non valida.");
-            var settings = NodeCatalog.Map(new JavaScriptSerializer().DeserializeObject(File.ReadAllText(endpoint)));
+            // The collector publishes this file atomically. Use a single bounded read.
+            string raw = NodeCatalog.ReadPublicText(endpoint, 4096, sharing: FileShare.Read | FileShare.Delete);
+            var settings = new JavaScriptSerializer { RecursionLimit = 8 }.DeserializeObject(raw) as Dictionary<string, object>;
+            if (settings == null) return null;
             int port;
             string token = NodeCatalog.Text(settings, "token");
             if (!Int32.TryParse(NodeCatalog.Text(settings, "port"), out port) || port < 1024 || port > 65535
                     || !Regex.IsMatch(token, "\\A[A-Za-z0-9_-]{43}\\z"))
-                throw new IOException("Configurazione del monitor non valida.");
-            var origin = new Uri("http://127.0.0.1:" + port + "/");
+                return null;
+            return new UriBuilder("http", "127.0.0.1", port) { Fragment = "token=" + token }.Uri;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private static Uri ReadyMonitorUrl(string endpoint)
+    {
+        var url = ReadMonitorUrl(endpoint);
+        if (url == null) return null;
+        var request = (HttpWebRequest)WebRequest.Create(new Uri(url, "/api/snapshot"));
+        request.AllowAutoRedirect = false;
+        request.Proxy = null;
+        request.Timeout = 1200;
+        request.Headers[HttpRequestHeader.Authorization] = "Bearer " + url.Fragment.Substring("#token=".Length);
+        try
+        {
+            using (var response = (HttpWebResponse)request.GetResponse())
+                return response.StatusCode == HttpStatusCode.OK ? url : null;
+        }
+        catch (WebException problem)
+        {
+            if (problem.Response != null) problem.Response.Dispose();
+            return null;
+        }
+    }
+
+    private static bool StartMonitorTask()
+    {
+        var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"),
+            "/Run /TN \"\\Vincula Monitor\"") { UseShellExecute = false, CreateNoWindow = true };
+        using (var launch = Process.Start(info))
+        {
+            if (launch.WaitForExit(5000)) return launch.ExitCode == 0;
+            try { launch.Kill(); } catch (InvalidOperationException) { }
+            return false;
+        }
+    }
+
+    private async void OpenMonitor(bool startIfNeeded)
+    {
+        if (monitorBusy)
+        {
+            monitorReloadPending |= startIfNeeded;
+            return;
+        }
+        monitorBusy = true;
+        try
+        {
+            monitorStatus.Text = "Verifica del monitor…";
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string endpoint = Path.Combine(home, "Vincula-Monitor", "endpoint.json");
+            var url = await Task.Run(() => ReadyMonitorUrl(endpoint));
+            if (IsDisposed) return;
+            if (url == null && startIfNeeded)
+            {
+                monitorStatus.Text = "Avvio del monitor…";
+                if (!await Task.Run((Func<bool>)StartMonitorTask))
+                    throw new IOException("Impossibile avviare l’attività locale Vincula Monitor.");
+                var elapsed = Stopwatch.StartNew();
+                while (url == null && !IsDisposed && elapsed.ElapsedMilliseconds < 12000)
+                {
+                    await Task.Delay(350);
+                    url = await Task.Run(() => ReadyMonitorUrl(endpoint));
+                }
+            }
+            if (IsDisposed) return;
+            if (url == null)
+                throw new IOException(startIfNeeded ? "Il monitor è in avvio. Premi Ricarica per verificare di nuovo."
+                    : "Monitor non raggiungibile. Premi Ricarica per avviarlo.");
             if (monitorView == null)
             {
                 monitorStatus.Text = "Apertura del monitor…";
@@ -1469,13 +1535,13 @@ internal sealed class DockWindow : Form
                 fullscreen.AddEventHandler(web, Delegate.CreateDelegate(fullscreen.EventHandlerType, this,
                     GetType().GetMethod("MonitorFullScreenChanged", BindingFlags.NonPublic | BindingFlags.Instance)));
             }
-            monitorOrigin = origin;
-            var url = new UriBuilder(origin) { Fragment = "token=" + token };
-            monitorView.GetType().GetProperty("Source").SetValue(monitorView, url.Uri, null);
+            monitorOrigin = new Uri(url, "/");
+            monitorView.GetType().GetProperty("Source").SetValue(monitorView, url, null);
             monitorStatus.Text = "Dati raccolti dal Lenovo";
         }
         catch (Exception problem)
         {
+            if (IsDisposed) return;
             if (monitorView != null)
             {
                 monitorView.Dispose();
@@ -1483,6 +1549,15 @@ internal sealed class DockWindow : Form
             }
             monitorStatus.Text = problem is IOException ? problem.Message
                 : "Impossibile inizializzare WebView2. Verifica il runtime installato.";
+        }
+        finally
+        {
+            monitorBusy = false;
+            if (monitorReloadPending)
+            {
+                monitorReloadPending = false;
+                if (!startIfNeeded && !IsDisposed) OpenMonitor(true);
+            }
         }
     }
 
