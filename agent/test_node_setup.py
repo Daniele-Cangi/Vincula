@@ -98,6 +98,51 @@ class NodeSetupTests(unittest.TestCase):
                     self.assertEqual(result["stages"]["worker"], {"state": "unverified"})
                     self.assertEqual(result["node_check"]["checks"]["policy"]["mode"], "ask")
 
+    def test_shared_setup_registers_sole_advertised_alternate_without_rewriting_pins(self):
+        path = self.paths[0]
+        alternate = {"host": "198.51.100.44", "user": "worker", "network": "Wi-Fi", "port": 2222}
+        with patch.object(node_probe, "_probe", return_value=self.observed()):
+            first = self.apply(self.plan())
+            original = nodes.selected_node(first["registry"], self.ids[3])["ssh"]
+            pin = Path(original["known_hosts_file"])
+            pin_before = pin.read_bytes(), pin.stat().st_ino
+            self.invitation["endpoints"].append(alternate)
+            plan_before = path.read_bytes()
+            planned = self.plan()
+            self.assertEqual(planned["alternate_network"], "Wi-Fi")
+            self.assertEqual(path.read_bytes(), plan_before)
+            result = self.apply(planned)
+            route = nodes.selected_node(result["registry"], self.ids[3])["ssh"]
+            self.assertEqual(route, {**original, "alternate": {
+                key: value for key, value in alternate.items() if key != "user"}})
+            self.assertEqual((pin.read_bytes(), pin.stat().st_ino), pin_before)
+            # A connectivity recovery may promote the Wi-Fi endpoint.
+            document = deepcopy(result["registry"])
+            selected = nodes.selected_node(document, self.ids[3])
+            selected["ssh"] = enrollment.node_registry.alternate_ssh(route)
+            swapped = nodes.save(path, document)
+            replayed = self.apply(planned)
+            self.assertEqual(replayed["revision"], swapped["revision"])
+            self.assertEqual(replayed["registry"], swapped["registry"])
+
+    def test_registration_respects_source_bind_and_leaves_ambiguous_alternates_unselected(self):
+        alternatives = [{"host": "198.51.100.44", "user": "worker", "network": "Wi-Fi", "port": 22},
+                        {"host": "198.51.100.55", "user": "worker", "network": "Wi-Fi", "port": 2222}]
+        for index, extras in enumerate((alternatives, alternatives[:1])):
+            path = self.paths[index]
+            with self.subTest(path=path), patch.object(node_probe, "_probe", return_value=self.observed()):
+                invitation = deepcopy(self.invitation)
+                invitation["endpoints"].extend(extras)
+                overrides = {}
+                if index == 1:
+                    overrides["local_connection"] = {"identity_file": str(path.parent / "controller.pub"),
+                                                     "bind_address": "192.0.2.45"}
+                result = self.apply(self.plan(path, invitation=invitation, **overrides), path)
+                route = nodes.selected_node(result["registry"], self.ids[3])["ssh"]
+                self.assertNotIn("alternate", route)
+                if index == 1:
+                    self.assertEqual(route["bind_address"], "192.0.2.45")
+
     def test_stale_plan_cannot_publish_pin_or_overwrite_other_edits(self):
         planned = self.plan()
         nodes.execute({"action": "update", "node_id": self.ids[0], "changes": {"label": "Another edit"}}, self.paths[0])

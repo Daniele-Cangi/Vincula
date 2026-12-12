@@ -254,14 +254,32 @@ def _check_import_parameters(invitation, expected_revision, expected_fingerprint
         raise ValueError("Select one advertised endpoint by its index.")
 
 
+def advertised_alternate(endpoints, selected):
+    network = selected["network"].strip().casefold()
+    if not network:
+        return None
+    candidates = {(endpoint["host"], endpoint["port"], endpoint["network"])
+                  for endpoint in endpoints if endpoint["user"] == selected["user"]
+                  and endpoint["host"] != selected["host"] and endpoint["network"].strip()
+                  and endpoint["network"].strip().casefold() != network}
+    if len(candidates) != 1:
+        return None
+    host, port, network = candidates.pop()
+    return {"host": host, "port": port, "network": network}
+
+
 def invitation_entry(path, invitation, endpoint_index, local_connection, *, core_state_id=None, discovery_node_id=None,
                      discovery=None):
     """Derive the origin-local entry and the exact invitation host pin."""
     node_id = invitation["node"]["id"]
     pin = path.parent / "enrollment-known-hosts" / (node_id + ".known_hosts")
-    entry = {**invitation["node"], "aliases": [],
-             "ssh": {**invitation["endpoints"][endpoint_index], **_connection(local_connection),
-                     "known_hosts_file": str(pin)}}
+    selected = invitation["endpoints"][endpoint_index]
+    ssh = {**selected, **_connection(local_connection), "known_hosts_file": str(pin)}
+    if discovery is None and "bind_address" not in ssh:
+        alternate = advertised_alternate(invitation["endpoints"], selected)
+        if alternate is not None:
+            ssh["alternate"] = alternate
+    entry = {**invitation["node"], "aliases": [], "ssh": ssh}
     if core_state_id is not None:
         entry["ssh"]["core_state_id"] = core_state_id
         entry["aliases"].append("discovery-" + UUID(discovery_node_id).hex)
@@ -271,13 +289,32 @@ def invitation_entry(path, invitation, endpoint_index, local_connection, *, core
     return entry, pin, content
 
 
+def stage_invitation_entry(candidate, entry):
+    """Update an in-memory catalog copy while preserving its existing SSH identity."""
+    existing = next((node for node in candidate["nodes"] if node["id"] == entry["id"]), None)
+    if existing is None:
+        candidate["nodes"].append(entry)
+        return "added"
+    if existing == entry:
+        return "existing"
+    ssh = entry["ssh"]
+    if "alternate" in ssh:
+        if existing == {**entry, "ssh": node_registry.alternate_ssh(ssh)}:
+            return "existing"
+        if existing == {**entry, "ssh": {key: value for key, value in ssh.items() if key != "alternate"}}:
+            existing["ssh"] = ssh
+            return "upgraded"
+    raise EnrollmentConflict("This node UUID already has different metadata or a different local route.")
+
+
 def import_invitation(path, document, *, expected_revision, expected_fingerprint, endpoint_index, local_connection,
                       core_state_id=None, discovery_node_id=None, discovery=None):
     """Publish one verified pin and route, preserving local CAS and identity.
 
     An old revision is accepted only when both the saved node and pin already
-    exactly match this request. Key or route changes require a separate explicit
-    operator workflow; enrollment never silently rotates an existing identity.
+    match this request, including a previously promoted alternate. Adding the
+    advertised alternate to a saved route requires a current revision and the
+    existing, unchanged host pin.
     """
     invitation = validate_invitation(document)
     _check_import_parameters(invitation, expected_revision, expected_fingerprint, endpoint_index)
@@ -293,20 +330,17 @@ def import_invitation(path, document, *, expected_revision, expected_fingerprint
         candidate = deepcopy(before["registry"])
         if candidate["local"] == node_id:
             raise EnrollmentConflict("An invitation cannot replace this computer's local identity.")
-        existing = next((node for node in candidate["nodes"] if node["id"] == node_id), None)
-        if existing is not None and existing != entry:
-            raise EnrollmentConflict("This node UUID already has different metadata or a different local route.")
+        stage = stage_invitation_entry(candidate, entry)
         _check_pin_directory(pin.parent, missing_ok=True)
         previous_pin = _pin_bytes(pin)
         if previous_pin is not None and previous_pin != content:
             raise EnrollmentConflict("This node UUID already has a different host-key pin.")
-        if existing == entry and previous_pin == content:
+        if stage == "existing" and previous_pin == content:
             return _registered(before, node_id)
-        if existing is not None:
+        if stage != "added" and previous_pin is None:
             raise EnrollmentConflict("The registered node's host-key pin is missing. Restore its verified pin explicitly.")
         if expected_revision != before["revision"]:
             raise EnrollmentConflict("The node registry changed. Reload it before importing this invitation.")
-        candidate["nodes"].append(entry)
         nodes.validate(candidate)
         ownership = None
         try:

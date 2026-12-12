@@ -109,6 +109,21 @@ python3 -S agent/nodes.py < richiesta-import.json
 
 `endpoint_index` seleziona un endpoint dell’invito partendo da zero. `local_connection` ammette soltanto `identity_file`, l’eventuale `identity_agent` e l’eventuale `bind_address`. I percorsi devono essere assoluti e propri dell’origine; non sono trasferiti dall’invito. `identity_agent` è attualmente supportato solo per un controller Linux con identità `.pub` e socket locale esplicito. La registrazione non legge il contenuto della chiave privata e non richiede che il collegamento sia già funzionante.
 
+Con un invito SSH senza associazione Discovery, un solo endpoint
+alternativo su un'altra rete e con lo stesso account viene conservato
+nel catalogo. Le app mostrano la rete alternativa nella scheda Nodi.
+Il collegamento alternativo usa la stessa chiave host e la stessa
+identità client e viene verificato prima di essere promosso.
+Una configurazione con indirizzo sorgente fisso conserva il solo
+endpoint selezionato. Se gli endpoint alternativi compatibili sono
+più di uno, la registrazione conserva la scelta esplicita dell'operatore.
+
+Un nodo già importato con la stessa rotta e lo stesso pin può acquisire
+l'alternativa preparando e confermando il piano sul catalogo aggiornato.
+Una ripetizione del piano dopo una promozione già riuscita conserva
+l'endpoint attivo.
+
+
 Un successo restituisce lo snapshot del registro con `revision` e `registry`, più `node_id`, `state: registered`, le tre verifiche `unchecked` e `next_steps`. Gli errori CLI distinguono `invalid_request`, `conflict` e `io_error`.
 
 ### Verificare il nodo registrato
