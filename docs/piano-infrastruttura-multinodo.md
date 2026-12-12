@@ -72,6 +72,48 @@ l’ingresso JSON dedicato e il [pacchetto con Discovery e Mobile](professional-
 | 5. Calcolo distribuito | L’anteprima usa risorse correnti e campioni di copia e fissa lo stato dei destinatari per l’invio. Sulla triade ha scelto Ubuntu con i dati da copiare e il Lenovo con i dati già presenti. Tre prove con due worker isolati hanno verificato il flusso di scelta, copia e verifica del risultato via MCP. Resta il confronto con il parallelo locale su carichi rappresentativi e sui tre PC. [Anteprima e collaudo](resource-scheduling.md#collaudo-end-to-end-della-scelta). |
 | 6. Desktop e rilascio | Verificare la stabilità prolungata del gruppo Windows–Ubuntu–Kali e i consensi Wayland. Collaudare su un quarto PC reale appena disponibile e completare la distribuzione firmata prevista dal pacchetto Mobile. |
 
+### Continuità del collegamento tramite un nodo associato
+
+Quando una rotta diretta diventa indisponibile, Vincula deve provare prima
+gli altri endpoint autorizzati del destinatario. Se nessuno risponde,
+può usare un solo intermediario abilitato dall'operatore per quel
+destinatario. Fra più intermediari autorizzati, il controller prova quelli
+raggiungibili in ordine di preferenza configurato. La UI e MCP mostrano il
+destinatario e, quando usato, il nome del nodo intermedio.
+
+Il primo incremento riguarda il canale di controllo SSH. Il client
+autentica l'intermediario e il destinatario con i rispettivi pin host.
+L'intermediario può inoltrare solo verso l'endpoint SSH autorizzato e non
+accetta sessioni shell. Il destinatario verifica la chiave dell'origine e
+applica la propria policy Ask o Full. Se la chiave host cambia o
+l'autorizzazione viene negata, l'operazione si ferma e segnala il problema.
+[OpenSSH ProxyJump](https://man.openbsd.org/ssh_config#ProxyJump) ·
+[OpenSSH PermitOpen](https://man.openbsd.org/sshd_config#PermitOpen) ·
+[OpenSSH MaxSessions](https://man.openbsd.org/sshd_config#MaxSessions)
+
+In caso di risposta persa durante un invio, il controller verifica lo
+stato sul destinatario con l'UUID originale prima di decidere se ritentare.
+Quando una rotta diretta torna disponibile, le nuove operazioni la
+preferiscono. Una sessione attiva conserva il proprio percorso fino a un
+errore o alla chiusura. Mouse, tastiera e appunti dipendono anche dal
+canale dati Deskflow, che richiede un collaudo distinto.
+
+Il [precontrollo OpenSSH](../tools/check_single_hop_ssh.py) usa due listener
+isolati sulla sola interfaccia di loopback e chiavi temporanee. Verifica
+l'accesso diretto e tramite intermediario, il rifiuto della shell e di
+una porta non autorizzata sull'intermediario e il rifiuto di pin host
+errati su entrambi i nodi. Sul TUF la prova è passata con il server OpenSSH
+già disponibile nel pacchetto Linux Dock. La selezione automatica e la
+pubblicazione dello stato del percorso restano da integrare nel Core.
+
+Per qualificare la migrazione sui tre PC, verificare prima le rotte
+dirette in LAN. Rendere poi indisponibile una sola tratta concordata e
+verificare che un'origine raggiunga il destinatario tramite il terzo PC
+usando lo stesso UUID e la stessa policy. Ripristinare la tratta e
+verificare il ritorno automatico alla rotta diretta per il lavoro
+successivo. Il passaggio dei tre PC alla LAN si concorda con
+l'operatore dopo la preparazione dei candidati.
+
 ### Vincula Monitor
 
 Il primo checkpoint aggiunge «Monitoraggio» in WinForms sul Lenovo. Raccoglie
