@@ -30,6 +30,8 @@ PAGE_FILES = {
 MEASUREMENTS = {
     "cpu": "vincula_node_cpu_percent",
     "memory": "vincula_node_memory_used_bytes",
+    "vram": "vincula_node_vram_used_bytes",
+    "rtt": "vincula_node_core_round_trip_seconds",
 }
 INTERVALS = {"15m": 900, "1h": 3600, "6h": 21600, "24h": 86400}
 SCRAPE_INSTANCE = "vincula-monitor"
@@ -55,8 +57,21 @@ class Snapshot:
         with self.lock:
             old = self.error or self.updated is None or time() - self.updated > self.interval * 2
             return {"updated_at": self.updated, "interval": self.interval, "collection_error": self.error,
-                    "nodes": [{**node, "state": "stale", "cpu": None, "memory_used": None}
-                              if old and node["state"] == "fresh" else node for node in self.nodes]}
+                    "nodes": [{**node, "state": "stale", "cpu": None, "memory_total": None,
+                               "memory_used": None, "gpu": None, "rtt": None, "jobs": None,
+                               "reserved": None} if old and node["state"] in {"fresh", "worker_unavailable", "stale"}
+                              else node for node in self.nodes]}
+
+
+def gpu_summary(devices):
+    if devices is None:
+        return None
+    result = {"observed_devices": len(devices), "vram_total": None, "vram_used": None}
+    if devices and all(device.vram_total_bytes is not None and device.vram_available_bytes is not None
+                       for device in devices):
+        result["vram_total"] = sum(device.vram_total_bytes for device in devices)
+        result["vram_used"] = result["vram_total"] - sum(device.vram_available_bytes for device in devices)
+    return result
 
 
 async def collect(core):
@@ -83,6 +98,7 @@ async def collect(core):
                 ram = sample.memory_total_bytes
                 available = sample.memory_available_bytes
                 row.update(state="fresh", observed_at=sample.observed_at, cpu=sample.cpu_percent,
+                           gpu=gpu_summary(sample.gpus),
                            memory_total=ram, memory_used=ram - available
                            if ram is not None and available is not None else None)
         return row
@@ -112,6 +128,14 @@ def sample_lines(snapshot):
                                 ("memory_total_bytes", row.get("memory_total"))):
                 if value is not None:
                     yield f"vincula_node_{name}{{{label}}} {value}"
+            gpu = row.get("gpu")
+            if gpu is not None:
+                yield f"vincula_node_gpu_observed_devices{{{label}}} {gpu['observed_devices']}"
+                for name in ("vram_used", "vram_total"):
+                    if gpu[name] is not None:
+                        yield f"vincula_node_{name}_bytes{{{label}}} {gpu[name]}"
+        if row.get("rtt") is not None:
+            yield f"vincula_node_core_round_trip_seconds{{{label}}} {row['rtt']}"
         if row["state"] in {"fresh", "worker_unavailable"}:
             for state in JOB_STATES:
                 if "jobs" in row:

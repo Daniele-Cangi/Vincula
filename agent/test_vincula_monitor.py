@@ -32,7 +32,8 @@ class MonitorTests(unittest.TestCase):
             request_round_trip_seconds=0.1, job_counts={"running": 2},
             declared_consumption={"jobs": 3}, policy=SimpleNamespace(max_jobs=4),
             worker=SimpleNamespace(fresh=True, observation_fresh=True, observation=SimpleNamespace(
-                memory_total_bytes=1024, memory_available_bytes=512, observed_at=10, cpu_percent=0)),
+                memory_total_bytes=1024, memory_available_bytes=512, observed_at=10, cpu_percent=0,
+                gpus=[SimpleNamespace(vram_total_bytes=8192, vram_available_bytes=6144)])),
         )
         stale = SimpleNamespace(**vars(state))
         stale.worker = SimpleNamespace(**vars(state.worker))
@@ -61,13 +62,29 @@ class MonitorTests(unittest.TestCase):
         lines = list(monitor.sample_lines({"nodes": current}))
         self.assertIn('vincula_node_cpu_percent{node_id="fresh"} 0', lines)
         self.assertIn('vincula_node_memory_used_bytes{node_id="fresh"} 512', lines)
+        self.assertIn('vincula_node_gpu_observed_devices{node_id="fresh"} 1', lines)
+        self.assertIn('vincula_node_vram_used_bytes{node_id="fresh"} 2048', lines)
+        self.assertIn('vincula_node_core_round_trip_seconds{node_id="fresh"} 0.1', lines)
         self.assertIn('vincula_node_reachable{node_id="offline"} 0', lines)
         self.assertFalse(any("internal SSH detail" in line for line in lines))
         self.assertFalse(any('cpu_percent{node_id="stale"}' in line for line in lines))
         cache = monitor.Snapshot(15)
         cache.publish(current)
         cache.publish([], error=True)
-        self.assertIsNone(cache.read()["nodes"][0]["cpu"])
+        aged = cache.read()
+        for field in ("cpu", "gpu", "rtt", "jobs", "reserved"):
+            self.assertIsNone(aged["nodes"][0][field])
+        self.assertFalse(any("vram_" in line or "round_trip" in line for line in monitor.sample_lines(aged)))
+
+    def test_missing_gpu_memory_keeps_a_device_count_without_fake_vram(self):
+        self.assertIsNone(monitor.gpu_summary(None))
+        self.assertEqual(monitor.gpu_summary([]), {"observed_devices": 0, "vram_total": None, "vram_used": None})
+        devices = [SimpleNamespace(vram_total_bytes=8192, vram_available_bytes=4096),
+                   SimpleNamespace(vram_total_bytes=None, vram_available_bytes=None)]
+        gpu = monitor.gpu_summary(devices)
+        self.assertEqual(gpu, {"observed_devices": 2, "vram_total": None, "vram_used": None})
+        self.assertEqual(list(monitor.sample_lines({"nodes": [{"id": "test", "state": "fresh", "gpu": gpu}]}))[-1],
+                         'vincula_node_gpu_observed_devices{node_id="test"} 2')
 
     def test_snapshot_uses_bearer_and_remains_available_without_history(self):
         state = monitor.Snapshot(15)

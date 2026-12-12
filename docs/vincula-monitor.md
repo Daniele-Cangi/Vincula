@@ -12,6 +12,12 @@ freschezza del worker, stato dei job e slot prenotati. I conteggi dei job
 sono istantanee. Una misura mancante o obsoleta non viene esportata come
 zero. Lo scheduler mantiene le proprie osservazioni, soglie e decisioni.
 
+La scheda GPU mostra i dispositivi rilevati dal worker e la VRAM aggregata
+quando il driver la espone per tutti i dispositivi rilevati. Un campo vuoto
+indica che il worker non fornisce la misura. Il tempo di risposta del Core
+include trasporto ed elaborazione della richiesta risorse. VRAM usata e
+tempo di risposta sono disponibili anche nello storico per nodo.
+
 ## Preparazione del pacchetto Windows
 
 Preparare localmente gli archivi upstream di [ECharts 6.1.0](https://www.npmjs.com/package/echarts/v/6.1.0),
@@ -71,6 +77,11 @@ Il collector di collaudo è stato riattivato con l'attività Windows.
 Un calcolo SHA-256 inviato a Kali via MCP è terminato con codice 0.
 Il collector sul Lenovo ha campionato il passaggio da zero a un job in
 esecuzione e il successivo incremento del contatore dei job completati.
+
+In un ciclo di raccolta della nuova build dal Lenovo, tutti e tre i PC
+hanno fornito il tempo di risposta. Il worker ASUS TUF ha rilevato una GPU
+con 6 GiB di VRAM. I worker di Lenovo e Kali non esponevano la misura della
+VRAM durante la prova. Il collector pilota è rimasto attivo durante il test.
 
 ## Sviluppo dopo il checkpoint
 

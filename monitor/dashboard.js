@@ -7,6 +7,12 @@ const states = {
   fresh: 'Aggiornato', stale: 'Dato obsoleto', unreachable: 'Irraggiungibile',
   not_configured: 'Da configurare', worker_unavailable: 'Worker non disponibile'
 };
+const historyUnits = {
+  cpu: { scale: 1, unit: '%', max: 100 },
+  memory: { scale: 2 ** 30, unit: ' GiB' },
+  vram: { scale: 2 ** 30, unit: ' GiB' },
+  rtt: { scale: 0.001, unit: ' ms' }
+};
 const chart = window.echarts?.init(byId('chart'), null, { renderer: 'canvas' });
 let historyRequest = 0;
 let historyBusy = false;
@@ -23,17 +29,31 @@ function bytes(value) {
   return value == null ? '—' : new Intl.NumberFormat('it', { maximumFractionDigits: 1 }).format(value / 2 ** 30) + ' GiB';
 }
 
-function rowFor(item) {
+function tableRow(values, state) {
   const row = document.createElement('tr');
-  const date = item.observed_at ? new Date(item.observed_at * 1000).toLocaleTimeString('it-IT') : '—';
-  const values = [item.label, states[item.state] || 'Sconosciuto',
-    item.cpu == null ? '—' : item.cpu.toLocaleString('it') + '%', bytes(item.memory_used), date];
   for (const [index, value] of values.entries()) {
     const cell = row.insertCell();
     cell.textContent = value;
-    if (index === 1) cell.dataset.state = item.state;
+    if (index === 1 && state) cell.dataset.state = state;
   }
   return row;
+}
+
+function rowFor(item) {
+  const date = item.observed_at ? new Date(item.observed_at * 1000).toLocaleTimeString('it-IT') : '—';
+  return tableRow([item.label, states[item.state] || 'Sconosciuto',
+    item.cpu == null ? '—' : item.cpu.toLocaleString('it') + '%', bytes(item.memory_used), date], item.state);
+}
+
+function gpuRow(item) {
+  const gpu = item.gpu;
+  const vram = gpu?.vram_total == null ? '—' : bytes(gpu.vram_used) + ' / ' + bytes(gpu.vram_total);
+  return tableRow([item.label, gpu?.observed_devices ?? '—', vram]);
+}
+
+function networkRow(item) {
+  const latency = item.rtt == null ? '—' : Math.round(item.rtt * 1000).toLocaleString('it') + ' ms';
+  return tableRow([item.label, latency]);
 }
 
 function render(snapshot) {
@@ -47,6 +67,8 @@ function render(snapshot) {
   byId('reserved').textContent = sampled.length
     ? sampled.reduce((sum, node) => sum + (node.reserved ?? 0), 0) : '—';
   byId('nodes').replaceChildren(...rows.map(rowFor));
+  byId('gpu-nodes').replaceChildren(...rows.map(gpuRow));
+  byId('network-nodes').replaceChildren(...rows.map(networkRow));
   byId('refresh').textContent = snapshot.collection_error ? 'Raccolta temporaneamente indisponibile'
     : snapshot.updated_at ? 'Ultima lettura ' + new Date(snapshot.updated_at * 1000).toLocaleTimeString('it-IT')
       : 'Attendo i dati dal Core…';
@@ -71,6 +93,7 @@ async function refreshHistory(forced = false) {
   historyBusy = true;
   const version = ++historyRequest;
   const metric = byId('metric').value;
+  const { scale, unit, max } = historyUnits[metric];
   const span = byId('span').value;
   const node = byId('node').value;
   const status = byId('history-status');
@@ -93,7 +116,7 @@ async function refreshHistory(forced = false) {
         if (last !== null && timestamp - last > data.step * 1.5)
           points.push([(last + data.step) * 1000, null]);
         points.push([timestamp * 1000,
-          Number.isFinite(number) ? number / (metric === 'memory' ? 2 ** 30 : 1) : null]);
+          Number.isFinite(number) ? number / scale : null]);
         last = timestamp;
       }
       return { name: labels.get(id) || id, type: 'line', showSymbol: false, connectNulls: false,
@@ -107,8 +130,8 @@ async function refreshHistory(forced = false) {
       legend: { show: series.length > 1, textStyle: { color: '#b8c8d8' } },
       grid: { top: 35, bottom: 30, left: 52, right: 24 },
       xAxis: { type: 'time', axisLabel: { color: '#9eb1c5' }, axisLine: { lineStyle: { color: '#405367' } } },
-      yAxis: { type: 'value', min: 0, max: metric === 'cpu' ? 100 : null,
-        axisLabel: { color: '#9eb1c5', formatter: metric === 'cpu' ? '{value}%' : '{value} GiB' },
+      yAxis: { type: 'value', min: 0, max,
+        axisLabel: { color: '#9eb1c5', formatter: '{value}' + unit },
         splitLine: { lineStyle: { color: '#2a3848' } } },
       series
     }, { notMerge: true });

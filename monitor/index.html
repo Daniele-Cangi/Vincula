@@ -32,11 +32,31 @@
         </table>
       </div>
     </section>
+    <div class="detail-panels">
+      <section class="panel">
+        <h2>GPU e acceleratori</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Nodo</th><th>GPU rilevate</th><th>VRAM usata / totale</th></tr></thead>
+            <tbody id="gpu-nodes"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="panel">
+        <h2>Rete</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Nodo</th><th>Tempo di risposta del Core</th></tr></thead>
+            <tbody id="network-nodes"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
     <section class="panel history">
       <div class="panel-head">
         <h2>Storico</h2>
         <div class="filters">
-          <label>Metrica <select id="metric"><option value="cpu">CPU</option><option value="memory">RAM</option></select></label>
+          <label>Metrica <select id="metric"><option value="cpu">CPU</option><option value="memory">RAM</option><option value="vram">VRAM</option><option value="rtt">Risposta del Core</option></select></label>
           <label>Intervallo <select id="span"><option value="15m">15 minuti</option><option value="1h" selected>1 ora</option><option value="6h">6 ore</option><option value="24h">24 ore</option></select></label>
           <label>Nodo <select id="node"><option value="">Tutti</option></select></label>
         </div>
