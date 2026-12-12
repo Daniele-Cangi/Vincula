@@ -9,7 +9,8 @@ from getpass import getuser
 from pathlib import Path
 import socket
 import subprocess
-from tempfile import TemporaryDirectory
+import sys
+from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic, sleep
 
 
@@ -87,13 +88,42 @@ def ssh(config, *args):
     )
 
 
+def check_core(folder, direct_port, target_port, relay_port, destination_key, relay_key):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
+    import node_registry
+    import node_ssh
+
+    target_id = "00000000-0000-4000-8000-000000000001"
+    relay_id = "00000000-0000-4000-8000-000000000002"
+    core_id = "00000000-0000-4000-8000-000000000003"
+    known = folder / "core_known_hosts"
+    known.write_text(f"vincula-{target_id} {destination_key}\nvincula-{relay_id} {relay_key}\n")
+    data = {
+        "host": "127.0.0.1", "port": direct_port, "bind_address": "127.0.0.2", "user": getuser(),
+        "identity_file": str(folder / "destination-client"), "known_hosts_file": str(known),
+        "core_state_id": core_id,
+        "relay": {
+            "node_id": relay_id,
+            "ssh": {"host": "127.0.0.1", "port": relay_port, "user": getuser(),
+                    "identity_file": str(folder / "relay-client"), "known_hosts_file": str(known)},
+            "target": {"host": "127.0.0.1", "port": target_port},
+        },
+    }
+    route = node_registry.ssh_route(data, node_ssh.EMPTY_CONFIG, target_id)
+    with TemporaryFile() as output:
+        node_ssh.run(route, "ssh", ("-nT",), (node_ssh.CORE_RPC_COMMAND,), output, timeout=7)
+        output.seek(0)
+        if output.read() != b"vincula":
+            raise RuntimeError("The Core transport did not receive the destination reply.")
+
+
 def check(sshd, folder):
     destination_port, relay_port, unavailable_port = listening_ports()
     destination_key = key(folder / "destination-client")
     relay_key = key(folder / "relay-client")
     with (
         listener(sshd, folder, "destination", destination_port, f"restrict {destination_key}",
-                 "AllowTcpForwarding no\n") as destination_host_key,
+                 "AllowTcpForwarding no\nForceCommand printf vincula\n") as destination_host_key,
         listener(sshd, folder, "relay", relay_port, f"restrict,port-forwarding {relay_key}",
                  f"MaxSessions 0\nAllowTcpForwarding local\nPermitOpen 127.0.0.1:{destination_port}\n")
         as relay_host_key,
@@ -126,6 +156,7 @@ def check(sshd, folder):
             raise RuntimeError("The relay unexpectedly accepted execution.")
         if ssh(config, "-W", f"127.0.0.1:{relay_port}", "relay").returncode == 0:
             raise RuntimeError("The relay unexpectedly accepted an unlisted port.")
+        check_core(folder, unavailable_port, destination_port, relay_port, destination_host_key, relay_host_key)
         known.write_text(f"relay {relay_host_key}\ndestination {relay_host_key}\n")
         mismatch = ssh(config, "-J", "relay", "destination", "printf vincula")
         if mismatch.returncode == 0 or mismatch.stdout:

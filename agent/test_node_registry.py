@@ -23,6 +23,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 import capability_workflow
 import jobs
 import node_registry
+import node_ssh
 import nodes
 import server
 
@@ -298,6 +299,51 @@ class ServiceRegistryTests(unittest.TestCase):
             document = deepcopy(self.document)
             document["nodes"][1]["ssh"].update(change)
             with self.subTest(change=change), self.assertRaises(ValueError): self.parse(document)
+
+    def relay_document(self):
+        document = deepcopy(self.document)
+        document["nodes"][1]["ssh"].update(
+            core_state_id=self.spare,
+            alternate={"host": "192.0.2.32", "port": 22, "network": "Wi-Fi"},
+            relay={"node_id": self.second, "ssh": self.route("192.0.2.40", 2222, "Wi-Fi"),
+                   "target": {"host": "192.0.2.33", "port": 22}},
+        )
+        return document
+
+    def test_single_hop_must_name_a_different_registered_remote_node(self):
+        document = self.relay_document()
+        self.assertEqual(self.parse(document).get(self.first).route.relay.node_id, self.second)
+        for relay_id in (self.local, self.first, "peer-b", str(uuid4())):
+            with self.subTest(relay_id=relay_id), self.assertRaises(ValueError):
+                document["nodes"][1]["ssh"]["relay"]["node_id"] = relay_id
+                self.parse(document)
+        document["nodes"][1]["ssh"]["relay"]["node_id"] = self.second
+        document["nodes"][1]["ssh"].pop("core_state_id")
+        with self.assertRaisesRegex(ValueError, "fixed Core destination"):
+            self.parse(document)
+
+    def test_core_prefers_direct_then_alternate_without_using_the_relay(self):
+        route = self.parse(self.relay_document()).get(self.first).route
+        for path in route.required_files:
+            path.touch()
+        for replies, selected in (([True], route), ([False, True], route.alternate)):
+            with self.subTest(replies=replies), \
+                    patch.object(node_ssh, "tcp_available", side_effect=replies) as probe, \
+                    patch.object(node_ssh, "_run") as sent:
+                node_ssh.run(route, "ssh", ("-T",), (node_ssh.CORE_RPC_COMMAND,), None, timeout=5)
+                self.assertEqual(probe.call_count, len(replies))
+                self.assertIs(sent.call_args.args[0], selected)
+
+    def test_fixed_core_never_replays_a_failed_ssh_request_on_another_route(self):
+        route = self.parse(self.relay_document()).get(self.first).route
+        for path in route.required_files:
+            path.touch()
+        with patch.object(node_ssh, "tcp_available", return_value=True) as probe, \
+                patch.object(node_ssh, "_run", side_effect=subprocess.CalledProcessError(255, "ssh")) as sent:
+            with self.assertRaises(subprocess.CalledProcessError):
+                node_ssh.run(route, "ssh", ("-T",), (node_ssh.CORE_RPC_COMMAND,), None, timeout=5)
+        probe.assert_called_once()
+        sent.assert_called_once()
 
     def test_optional_desktop_metadata_is_preserved_without_activating_it(self):
         document = deepcopy(self.document)

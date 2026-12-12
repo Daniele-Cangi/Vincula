@@ -103,8 +103,25 @@ isolati sulla sola interfaccia di loopback e chiavi temporanee. Verifica
 l'accesso diretto e tramite intermediario, il rifiuto della shell e di
 una porta non autorizzata sull'intermediario e il rifiuto di pin host
 errati su entrambi i nodi. Sul TUF la prova è passata con il server OpenSSH
-già disponibile nel pacchetto Linux Dock. La selezione automatica e la
-pubblicazione dello stato del percorso restano da integrare nel Core.
+già disponibile nel pacchetto Linux Dock. La stessa prova esercita
+il trasporto Core configurato con una rotta diretta indisponibile.
+
+Il primo incremento del Core accetta `ssh.relay` nel catalogo locale di
+una rotta con `core_state_id`. La configurazione è facoltativa e usa un
+intermediario per destinatario. `node_id` identifica un altro nodo remoto
+registrato. `ssh` descrive il login dedicato verso l'intermediario,
+con la propria chiave e il proprio file delle chiavi host. `target`
+contiene l'IPv4 e la porta SSH del destinatario come visti
+dall'intermediario. Gli indirizzi di questo incremento sono IPv4.
+
+Il trasporto seleziona la rotta prima di inviare la richiesta Core, con
+un breve controllo TCP della rotta primaria e dell'alternativa diretta.
+L'autenticazione SSH avviene sulla rotta selezionata. Dopo l'invio il
+trasporto restituisce l'esito dell'unico tentativo al chiamante.
+Il provisioning dell'intermediario, la gestione di più candidati,
+l'indicazione del percorso in UI e MCP e i percorsi Desktop e dei
+trasferimenti che avviano OpenSSH separatamente richiedono ulteriori prove
+e integrazioni.
 
 Per qualificare la migrazione sui tre PC, verificare prima le rotte
 dirette in LAN. Rendere poi indisponibile una sola tratta concordata e

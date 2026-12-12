@@ -5,14 +5,16 @@
 
 import base64
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile, TemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
+from time import monotonic
 from uuid import UUID, uuid4
 
 from transfer_wire import packet_input
@@ -201,7 +203,62 @@ def require_route(route, program, args):
 
 def run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
     require_route(route, program, args)
-    _run(route, program, flags, args, stdout, timeout=timeout, cwd=cwd, stdin=stdin)
+    if route.relay is None:
+        return _run(route, program, flags, args, stdout, timeout=timeout, cwd=cwd, stdin=stdin)
+    deadline = monotonic() + timeout
+    with select_core_route(route, deadline) as (selected, private_directory):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(program, timeout)
+        if cwd is not None and private_directory is not None:
+            raise ValueError("An SSH relay uses its own private working directory.")
+        return _run(selected, program, flags, args, stdout, timeout=remaining,
+                    cwd=private_directory or cwd, stdin=stdin)
+
+
+def tcp_available(address, deadline):
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        return False
+    source = (address.bind_address, 0) if address.bind_address else None
+    try:
+        with socket.create_connection((address.host, address.port), min(remaining, 1.0), source):
+            return True
+    except OSError:
+        return False
+
+
+@contextmanager
+def select_core_route(route, deadline):
+    # Select before sending the request. A failed SSH authentication or an
+    # uncertain reply never replays the operation on another path.
+    for candidate in (route, route.alternate):
+        if candidate is not None and tcp_available(candidate.address, deadline):
+            yield candidate, None
+            return
+    relay = route.relay
+    if not relay.connection.configured():
+        raise ValueError("The authorized SSH relay has no local credentials or host pin.")
+    alias = f"vincula-hop-{relay.node_id}"
+    lines = [f"Host {alias}", f"    HostName {relay.connection.destination}"]
+    lines += [f"    {option}" for option in OPTIONS[1::2]]
+    for flag, value in zip(relay.connection.options[2::2], relay.connection.options[3::2], strict=True):
+        if flag == "-i":
+            value = f'IdentityFile="{Path(value).as_posix()}"'
+        lines.append(f"    {value}")
+
+    with TemporaryDirectory(prefix="vincula-ssh-relay-") as directory:
+        config = Path(directory) / "ssh_config"
+        config.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        # A local interface bind is meaningful for the direct leg only. The
+        # intermediate opens the destination TCP connection on its own network.
+        original = route.options[2:-2] if route.address.bind_address else route.options[2:]
+        # OpenSSH constructs a child command for ProxyJump. A fixed relative
+        # filename avoids putting a temporary path into that command.
+        options = ("-F", config.name, "-J", alias, *(
+            f"Port={relay.target.port}" if option.startswith("Port=") else option for option in original
+        ))
+        yield replace(route, destination=relay.target.host, options=options), directory
 
 
 def _run(route, program, flags, args, stdout, *, timeout, cwd=None, stdin=None):
