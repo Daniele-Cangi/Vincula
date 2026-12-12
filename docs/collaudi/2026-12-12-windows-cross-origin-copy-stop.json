@@ -1,0 +1,90 @@
+{
+  "date": "2026-12-12",
+  "scenario": "cross-origin stop with a stored destination block and an unresolved acknowledgement",
+  "transport": {
+    "mcp_client": "Lenovo (Windows)",
+    "authority_and_source": "ASUS TUF (Ubuntu), isolated OpenSSH and Core",
+    "destination": "Kali, isolated OpenSSH and Core",
+    "client_to_authority": "Ethernet",
+    "source_to_destination": "Wi-Fi"
+  },
+  "fixture_release_manifest_sha256": "cd8575e4e381361b18aaa229b7ac56ef1b98ab76e96951c4d8523f119147296e",
+  "observations": [
+    {
+      "phase": "queued",
+      "purpose": "enrollment",
+      "unresolved": 0
+    },
+    {
+      "phase": "running",
+      "purpose": "enrollment",
+      "unresolved": 1
+    },
+    {
+      "phase": "finished",
+      "purpose": "enrollment",
+      "unresolved": 0
+    },
+    {
+      "phase": "mcp_disconnected",
+      "run_id": "57aae19a-95ef-4a7d-87c9-48c92fc68aa7",
+      "copy_state": "running",
+      "transfer_id": "4cfefb44-bc86-4376-bdfb-f954fffc9aae"
+    },
+    {
+      "phase": "verified_block_without_reply",
+      "index": 0,
+      "bytes": 4194304,
+      "calls": 11
+    },
+    {
+      "phase": "windows_stop_verified",
+      "response": {
+        "run_id": "57aae19a-95ef-4a7d-87c9-48c92fc68aa7",
+        "windows_receipt_identical": true,
+        "phase": "running",
+        "different_authority_history_rejected": true,
+        "verified_live_fixture": true,
+        "wrong_epoch_rejected": true,
+        "accepted": {
+          "version": 1,
+          "run_id": "57aae19a-95ef-4a7d-87c9-48c92fc68aa7",
+          "controller_id": "87216bb9-7172-54fa-933c-07166cc45778",
+          "purpose": "copy",
+          "controller_epoch": 1,
+          "authority_state_id": "cbbe8013-7ffe-6720-f390-c867723edde4",
+          "context_sha256": "0ceb378babe6ab1d31555290f6ac8f79abecf1d864beba22ae33edc14ebb6726",
+          "phase": "stopping",
+          "stop_reason": "stop",
+          "local_slot_held": true,
+          "launch_possible": true,
+          "unresolved_calls": 1,
+          "local_finished": false,
+          "outcome": null,
+          "reconciled": false
+        },
+        "final": {
+          "version": 1,
+          "run_id": "57aae19a-95ef-4a7d-87c9-48c92fc68aa7",
+          "controller_id": "87216bb9-7172-54fa-933c-07166cc45778",
+          "purpose": "copy",
+          "controller_epoch": 1,
+          "authority_state_id": "cbbe8013-7ffe-6720-f390-c867723edde4",
+          "context_sha256": "0ceb378babe6ab1d31555290f6ac8f79abecf1d864beba22ae33edc14ebb6726",
+          "phase": "finished",
+          "stop_reason": "stop",
+          "local_slot_held": false,
+          "launch_possible": true,
+          "unresolved_calls": 1,
+          "local_finished": true,
+          "outcome": "cancelled",
+          "reconciled": false
+        }
+      },
+      "writes": [
+        0
+      ],
+      "destination_not_published": true
+    }
+  ]
+}

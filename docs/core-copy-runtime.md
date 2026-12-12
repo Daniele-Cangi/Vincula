@@ -142,9 +142,11 @@ Restano da implementare il recupero delle altre chiamate incerte,
 l'elezione di una nuova autorità, il rate limiter, le
 garanzie di banda e i limiti OS rigidi di CPU/RAM. Le prenotazioni remote
 dei run incerti restano in attesa di riconciliazione.
-La migrazione fra origini fisiche e il rollout sui PC reali richiedono un
-collaudo separato. Le prove locali con trasporto sostitutivo non certificano
-OpenSSH, le credenziali di servizio o la rete Wi-Fi.
+Lo Stop da un'altra origine fisica è stato collaudato con worker
+isolati sui tre PC. Il rollout della copia autonoma sui servizi
+operativi richiede una verifica separata. Le prove locali
+con trasporto sostitutivo non certificano OpenSSH, le credenziali di
+servizio o la rete Wi-Fi.
 
 ## Collaudo fisico da Ubuntu a Kali
 
@@ -224,6 +226,50 @@ inclusi l'avvio dei due worker successori e la ripresa dopo la pulizia
 del sorgente. Le prenotazioni sono state liberate e una nuova
 sessione MCP ha riletto il run originale. La prova in cui il blocco
 era assente è stata verificata con worker Linux isolati.
+
+### Ricevuta dopo il crash, letta dal Lenovo
+
+Il 12 dicembre un client MCP sul Lenovo ha letto via Ethernet il run
+`049e9d1e-4c42-47f8-b095-781b8fc17cc3` dal Core di prova su Ubuntu.
+Il ricevente OpenSSH temporaneo consentiva soltanto la lettura di
+quel run. Usava una copia SQLite della cronologia del collaudo fisico,
+dopo che i due worker successori avevano completato la ripresa. La
+risposta coincideva con quella locale del Core e indicava lo stato
+`finished`. Una richiesta con un diverso UUID di cronologia è stata
+rifiutata. L'identità SSH di prova e il listener sono stati rimossi
+al termine. Questo controllo qualifica il recupero della ricevuta
+da un altro PC, con il run già concluso.
+
+Una prova successiva ha avviato una nuova copia autonoma da Ubuntu
+verso Kali, sempre con worker isolati. Dopo la chiusura del client
+MCP di Ubuntu, il Lenovo ha letto il run
+`26fd4a31-fe4b-4c2f-9f61-54ef554f60d9` ancora in esecuzione.
+Dopo due arresti forzati del solo worker di prova, il Lenovo ha
+riletto lo stesso run, concluso e riconciliato. Kali ha pubblicato
+4.194.325 byte con lo SHA-256 atteso. Il registro conserva un solo
+job di pubblicazione, due recuperi e una sola scrittura per blocco.
+Lo slot I/O, le prenotazioni e le risorse del collaudo sono stati
+rilasciati. La prova misura la lettura del run attivo da un altro
+computer e il recupero del worker dell'autorità su Ubuntu.
+
+### Stop dal Lenovo durante una copia autonoma
+
+Il Lenovo ha usato il suo server MCP per fermare il run
+`57aae19a-95ef-4a7d-87c9-48c92fc68aa7` su un Core isolato di Ubuntu
+raggiunto via Ethernet. Il client originario era già chiuso. Kali aveva
+salvato il primo blocco da 4 MiB via Wi-Fi mentre il collaudo tratteneva
+la risposta. Il Lenovo ha letto il run attivo, ha verificato il rifiuto
+di un UUID di cronologia e di un'epoca del controller diversi, poi ha
+inviato lo Stop con gli identificativi originali.
+
+La risposta è passata da `stopping` a `finished` con esito `cancelled`
+e slot I/O locale libero. Il registro contiene una sola scrittura per
+il blocco 0. Su Kali il file finale risultava assente e il registro
+mostrava zero job di pubblicazione. La chiamata al ricevente rimaneva
+in sospeso e il run risultava ancora da riconciliare. A prova terminata
+sono stati rimossi il ricevente isolato, il listener e l'identità
+temporanea del Lenovo.
+[Ricevuta del collaudo](collaudi/2026-12-12-windows-cross-origin-copy-stop.json).
 
 ## Qualificazione locale
 
