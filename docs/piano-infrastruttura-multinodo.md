@@ -54,11 +54,14 @@ disponibile. Discovery e Mobile sono consultati in sola lettura. I collaudi
 sui servizi attivi rispettano i lavori in corso e gli eventuali riavvii
 si concordano con l’operatore.
 
-L’ultima base collaudata su Ubuntu, Windows e Kali espone 40 strumenti MCP.
-Le nove combinazioni origine–destinazione hanno eseguito programmi nativi.
-La PR #52 aggiunge l’ingresso JSON dedicato e la PR #53 il pacchetto con
-Discovery e Mobile. [Collaudo sui tre PC](collaudo-core27-mcp40-20261202.md),
-[pacchetto Mobile](professional-mobile-package.md).
+Il [collaudo del 12 dicembre su VM](professional-discovery.md#installazione-da-main-e-riavvio-del-quarto-nodo-virtuale)
+ha verificato l’installazione da main, l’associazione Full da due sessioni
+MCP già aperte e il recupero del risultato dopo il riavvio senza login.
+
+Il [collaudo dei profili MCP allineati](collaudo-rollout-core.md#profili-mcp-allineati-il-12-dicembre-2026)
+ha verificato 50 strumenti su Ubuntu, Windows e Kali, nove esecuzioni
+native e 27 riletture dei risultati. Le PR #52 e #53 avevano introdotto
+l’ingresso JSON dedicato e il [pacchetto con Discovery e Mobile](professional-mobile-package.md).
 
 | Priorità | Lavoro e criterio di completamento |
 | --- | --- |

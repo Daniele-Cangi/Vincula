@@ -175,9 +175,9 @@ class ManagedProtocolTests(unittest.TestCase):
         self.assertTrue(tracker.report()["ready"])
         clock.now += 0.5
         request = tracker.request()
-        lost = dict(snapshot(expected, request["challenge"], 2), peers=[])
+        lost = dict(snapshot(expected, request["challenge"], 2), peers=[], reason="private engine text")
         self.assertFalse(tracker.accept(lost))
-        self.assertIsNotNone(tracker.report()["failure"])
+        self.assertEqual(tracker.report()["failure"], "engine_peer_unavailable:" + expected["primary"])
         with self.assertRaises(ValueError):
             tracker.request()
 
@@ -200,6 +200,24 @@ class ManagedProtocolTests(unittest.TestCase):
         clock.now += managed.SNAPSHOT_TIMEOUT
         self.assertFalse(tracker.report()["ready"])
         self.assertIsNotNone(tracker.report()["failure"])
+
+    def test_native_revocation_reports_peer_loss_and_portal_closure_separately(self):
+        for primary, reason, failure in (
+            (False, "authenticated_peer_disconnected", "engine_peer_unavailable"),
+            (True, "authenticated_peer_disconnected", "engine_peer_unavailable"),
+            (False, "portal_session_closed", "engine_portal_closed"),
+            (False, "unrecognized engine detail", "engine_revoked"),
+        ):
+            with self.subTest(primary=primary, reason=reason):
+                expected = managed.bootstrap(configuration(primary=primary), "a" * 64)
+                tracker = managed.SnapshotTracker(expected, Clock())
+                self.assertTrue(tracker.accept(snapshot(expected, tracker.request()["challenge"])))
+                lost = dict(snapshot(expected, tracker.request()["challenge"], 2), revoked=True,
+                            reason=reason, peers=[], input_ready=False, clipboard_ready=False)
+                self.assertFalse(tracker.accept(lost))
+                if reason == "authenticated_peer_disconnected" and not primary:
+                    failure += ":" + expected["primary"]
+                self.assertEqual(tracker.report()["failure"], failure)
 
 
 if __name__ == "__main__":
