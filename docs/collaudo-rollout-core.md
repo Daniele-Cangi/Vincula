@@ -150,3 +150,15 @@ Il precontrollo conferma il canale di controllo. La prova del canale
 Deskflow, del consenso Wayland e dell'uso di mouse e appunti resta aperta.
 Al nuovo controllo, Windows non rilevava ancora l'adattatore Ethernet
 USB della docking.
+
+Il controllo del firewall sul Lenovo ha trovato attiva la precedente
+attività Wi-Fi, dedicata a Kali. Le regole attive osservate sui porti SSH
+e Deskflow non includevano l'indirizzo Wi-Fi del TUF. L'anteprima della
+nuova policy ha prodotto quattro regole per i due peer. La transizione
+dalla precedente attività resta da applicare con autorizzazione
+amministrativa locale.
+
+Il task Core `Vincula Agent Worker` era fermo. È stato avviato tramite
+Utilità di pianificazione e una nuova esecuzione via MCP ha restituito
+il testo atteso. L'applicazione Desktop e il task Core usano cicli di
+vita indipendenti.
