@@ -2,15 +2,19 @@
 
 const byId = id => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get('token');
-const labels = new Map();
+let nodesById = new Map();
 const states = {
   fresh: 'Aggiornato', stale: 'Dato obsoleto', unreachable: 'Irraggiungibile',
   not_configured: 'Da configurare', worker_unavailable: 'Worker non disponibile'
 };
+const platforms = { linux: 'Linux', windows: 'Windows', android: 'Android' };
+const accessModes = { ask: 'Ask · Su approvazione', full: 'Full · Accesso completo' };
 const historyUnits = {
   cpu: { scale: 1, unit: '%', max: 100 },
   memory: { scale: 2 ** 30, unit: ' GiB' },
   vram: { scale: 2 ** 30, unit: ' GiB' },
+  storage: { scale: 2 ** 30, unit: ' GiB' },
+  reserved: { scale: 1, unit: '' },
   rtt: { scale: 0.001, unit: ' ms' }
 };
 const chart = window.echarts?.init(byId('chart'), null, { renderer: 'canvas' });
@@ -40,9 +44,9 @@ function tableRow(values, state) {
 }
 
 function rowFor(item) {
-  const date = item.observed_at ? new Date(item.observed_at * 1000).toLocaleTimeString('it-IT') : '—';
   return tableRow([item.label, states[item.state] || 'Sconosciuto',
-    item.cpu == null ? '—' : item.cpu.toLocaleString('it') + '%', bytes(item.memory_used), date], item.state);
+    item.cpu == null ? '—' : item.cpu.toLocaleString('it') + '%',
+    bytes(item.memory_used), observationTime(item.observed_at)], item.state);
 }
 
 function gpuRow(item) {
@@ -52,8 +56,43 @@ function gpuRow(item) {
 }
 
 function networkRow(item) {
+  const capacity = item.storage == null ? '—' : bytes(item.storage.free_bytes) + ' / ' + bytes(item.storage.total_bytes);
   const latency = item.rtt == null ? '—' : Math.round(item.rtt * 1000).toLocaleString('it') + ' ms';
-  return tableRow([item.label, latency]);
+  return tableRow([item.label, capacity, latency]);
+}
+
+function workloadRow(item) {
+  const jobs = item.jobs;
+  const pending = jobs == null ? '—' : (jobs.pending ?? 0) + (jobs.queued ?? 0);
+  const count = key => jobs == null ? '—' : jobs[key] ?? 0;
+  const slots = item.reserved == null ? '—' : item.reserved + ' / ' + item.max_jobs;
+  const cpu = item.reserved_cpu_millis == null ? '—'
+    : (item.reserved_cpu_millis / 1000).toLocaleString('it') + ' CPU';
+  return tableRow([item.label, pending, count('running'), count('completed'), count('failed'),
+    slots, cpu, bytes(item.reserved_memory_bytes)]);
+}
+
+function observationTime(timestamp) {
+  return timestamp == null ? '—' : new Date(timestamp * 1000).toLocaleTimeString('it-IT');
+}
+
+function renderNodeDetails() {
+  const node = nodesById.get(byId('detail-node').value) ?? {};
+  const workerStates = { true: 'Disponibile', false: 'Non disponibile' };
+  const executionStates = { true: 'Abilitata', false: 'Disabilitata' };
+  byId('detail-system').textContent = platforms[node.os] ?? '—';
+  byId('detail-sample').textContent = states[node.state] ?? '—';
+  byId('detail-observed').textContent = observationTime(node.observed_at);
+  byId('detail-worker').textContent = workerStates[node.worker_fresh] ?? '—';
+  byId('detail-mode').textContent = accessModes[node.access_mode] ?? '—';
+  byId('detail-native').textContent = executionStates[node.native_execution] ?? '—';
+}
+
+function replaceNodes(select, rows, includeAll) {
+  const selection = select.value;
+  const first = includeAll ? [new Option('Tutti', '')] : [];
+  select.replaceChildren(...first, ...rows.map(row => new Option(row.label, row.id)));
+  if (nodesById.has(selection)) select.value = selection;
 }
 
 function render(snapshot) {
@@ -61,24 +100,26 @@ function render(snapshot) {
   const accessible = rows.filter(node => !['unreachable', 'not_configured'].includes(node.state));
   byId('reachable').textContent = rows.length ? accessible.length + ' / ' + rows.length : '—';
   byId('ready').textContent = rows.length ? rows.filter(node => node.state === 'fresh').length : '—';
-  const sampled = rows.filter(node => node.state === 'fresh' || node.state === 'worker_unavailable');
+  const sampled = rows.filter(node => node.jobs != null);
   byId('jobs').textContent = sampled.length
     ? sampled.reduce((sum, node) => sum + (node.jobs?.running ?? 0), 0) : '—';
-  byId('reserved').textContent = sampled.length
-    ? sampled.reduce((sum, node) => sum + (node.reserved ?? 0), 0) : '—';
+  byId('reserved').textContent = sampled.length && sampled.every(node => node.reserved != null)
+    ? sampled.reduce((sum, node) => sum + node.reserved, 0) : '—';
   byId('nodes').replaceChildren(...rows.map(rowFor));
   byId('gpu-nodes').replaceChildren(...rows.map(gpuRow));
   byId('network-nodes').replaceChildren(...rows.map(networkRow));
+  byId('workload-nodes').replaceChildren(...rows.map(workloadRow));
   let freshness = 'Attendo i dati dal Core…';
   if (snapshot.collection_error) freshness = 'Raccolta temporaneamente indisponibile';
   else if (snapshot.updated_at) freshness = 'Ultima lettura ' + new Date(snapshot.updated_at * 1000).toLocaleTimeString('it-IT');
   byId('refresh').textContent = freshness;
-  const select = byId('node');
-  const selection = select.value;
-  labels.clear();
-  for (const row of rows) labels.set(row.id, row.label);
-  select.replaceChildren(new Option('Tutti', ''), ...rows.map(row => new Option(row.label, row.id)));
-  select.value = labels.has(selection) ? selection : '';
+  const catalogChanged = rows.length !== nodesById.size || rows.some(row => nodesById.get(row.id)?.label !== row.label);
+  nodesById = new Map(rows.map(row => [row.id, row]));
+  if (catalogChanged) {
+    replaceNodes(byId('node'), rows, true);
+    replaceNodes(byId('detail-node'), rows, false);
+  }
+  renderNodeDetails();
 }
 
 async function refreshCurrent() {
@@ -120,7 +161,7 @@ async function refreshHistory(forced = false) {
           Number.isFinite(number) ? number / scale : null]);
         last = timestamp;
       }
-      return { name: labels.get(id) || id, type: 'line', showSymbol: false, connectNulls: false,
+      return { name: nodesById.get(id)?.label || id, type: 'line', showSymbol: false, connectNulls: false,
         data: points };
     });
     status.textContent = series.length ? '' : 'Nessun campione nell’intervallo selezionato.';
@@ -145,6 +186,7 @@ async function refreshHistory(forced = false) {
 }
 
 for (const id of ['metric', 'span', 'node']) byId(id).addEventListener('change', () => refreshHistory(true));
+byId('detail-node').addEventListener('change', renderNodeDetails);
 window.addEventListener('resize', () => chart?.resize());
 byId('fullscreen').addEventListener('click', () => {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});

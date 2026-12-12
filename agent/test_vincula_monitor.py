@@ -61,7 +61,10 @@ class MonitorTests(unittest.TestCase):
     def test_reads_existing_core_once_and_distinguishes_zero_stale_and_unreachable(self):
         state = SimpleNamespace(
             request_round_trip_seconds=0.1, job_counts={"running": 2},
-            declared_consumption={"jobs": 3}, policy=SimpleNamespace(max_jobs=4),
+            mode="full", native_execution_enabled=True,
+            declared_consumption={"jobs": 3, "cpu_millis": 1250, "memory_bytes": 2048},
+            policy=SimpleNamespace(max_jobs=4),
+            core_storage=SimpleNamespace(model_dump=lambda: {"total_bytes": 2048, "free_bytes": 512, "used_bytes": 1024}),
             worker=SimpleNamespace(fresh=True, observation_fresh=True, observation=SimpleNamespace(
                 memory_total_bytes=1024, memory_available_bytes=512, observed_at=10, cpu_percent=0,
                 gpus=[SimpleNamespace(vram_total_bytes=8192, vram_available_bytes=6144)])),
@@ -69,6 +72,7 @@ class MonitorTests(unittest.TestCase):
         stale = SimpleNamespace(**vars(state))
         stale.worker = SimpleNamespace(**vars(state.worker))
         stale.worker.observation_fresh = False
+        stale.core_storage = None
         route = SimpleNamespace(configured=lambda: True)
         ids = ["fresh", "stale", "offline"]
         rows = [SimpleNamespace(node_id=node, label=node, family="linux", route=route) for node in ids]
@@ -90,12 +94,22 @@ class MonitorTests(unittest.TestCase):
         current = asyncio.run(monitor.collect(core))
         self.assertCountEqual(seen, ids)
         self.assertEqual([row["state"] for row in current], ["fresh", "stale", "unreachable"])
+        self.assertEqual(current[0]["access_mode"], "full")
+        self.assertTrue(current[0]["native_execution"])
+        self.assertTrue(current[1]["worker_fresh"])
+        self.assertNotIn("worker_fresh", current[2])
         lines = list(monitor.sample_lines({"nodes": current}))
         self.assertIn('vincula_node_cpu_percent{node_id="fresh"} 0', lines)
         self.assertIn('vincula_node_memory_used_bytes{node_id="fresh"} 512', lines)
         self.assertIn('vincula_node_gpu_observed_devices{node_id="fresh"} 1', lines)
         self.assertIn('vincula_node_vram_used_bytes{node_id="fresh"} 2048', lines)
         self.assertIn('vincula_node_core_round_trip_seconds{node_id="fresh"} 0.1', lines)
+        self.assertIn('vincula_node_core_storage_used_bytes{node_id="fresh"} 1024', lines)
+        self.assertIn('vincula_node_reserved_jobs{node_id="fresh"} 3', lines)
+        self.assertIn('vincula_node_reserved_cpu_millis{node_id="fresh"} 1250', lines)
+        self.assertIn('vincula_node_reserved_memory_bytes{node_id="fresh"} 2048', lines)
+        self.assertIn('vincula_job_count{node_id="stale",state="queued"} 0', lines)
+        self.assertFalse(any('core_storage' in line and 'node_id="stale"' in line for line in lines))
         self.assertIn('vincula_node_reachable{node_id="offline"} 0', lines)
         self.assertFalse(any("internal SSH detail" in line for line in lines))
         self.assertFalse(any('cpu_percent{node_id="stale"}' in line for line in lines))
@@ -103,9 +117,11 @@ class MonitorTests(unittest.TestCase):
         cache.publish(current)
         cache.publish([], error=True)
         aged = cache.read()
-        for field in ("cpu", "gpu", "rtt", "jobs", "reserved"):
+        for field in ("cpu", "gpu", "rtt", "storage", "jobs", "reserved", "worker_fresh",
+                      "access_mode", "native_execution"):
             self.assertIsNone(aged["nodes"][0][field])
-        self.assertFalse(any("vram_" in line or "round_trip" in line for line in monitor.sample_lines(aged)))
+        self.assertFalse(any("vram_" in line or "round_trip" in line or "reserved_" in line
+                             for line in monitor.sample_lines(aged)))
 
     def test_missing_gpu_memory_keeps_a_device_count_without_fake_vram(self):
         self.assertIsNone(monitor.gpu_summary(None))

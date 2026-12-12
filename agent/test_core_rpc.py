@@ -294,6 +294,19 @@ class CoreRuntimeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "state changed"):
                     jobs._desktop_state_matches(state_id)
 
+    def test_resource_status_survives_disk_error_during_a_worker_write(self):
+        with TemporaryDirectory(prefix="vincula-core-resource-read-") as directory:
+            root = Path(directory).resolve() / "jobs"
+            with patch.multiple(jobs, ROOT=root, DATABASE=root / "jobs.sqlite3"):
+                jobs.initialize()
+                before = jobs.dispatch("resources")
+                with jobs.transaction() as writer, patch.object(jobs.shutil, "disk_usage", side_effect=OSError):
+                    writer.execute("UPDATE resource_identity SET state_id = ? WHERE id = 1", (str(uuid4()),))
+                    during = jobs.dispatch("resources")
+                self.assertEqual(during["state_id"], before["state_id"])
+                self.assertEqual(during["policy_revision"], before["policy_revision"])
+                self.assertNotIn("core_storage", during)
+
     def test_native_reads_use_the_committed_snapshot_during_a_worker_write(self):
         with TemporaryDirectory(prefix="vincula-process-reader-") as directory:
             root = Path(directory).resolve() / "jobs"

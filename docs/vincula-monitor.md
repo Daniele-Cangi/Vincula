@@ -17,6 +17,20 @@ quando il driver la espone per tutti i dispositivi rilevati. Un campo vuoto
 indica che il worker non fornisce la misura. Il tempo di risposta del Core
 include trasporto ed elaborazione della richiesta risorse. VRAM usata e
 tempo di risposta sono disponibili anche nello storico per nodo.
+La sezione Archiviazione mostra capacità e spazio libero del volume che
+contiene il database Core. Lo storico può tracciare lo spazio utilizzato.
+Il dato viaggia nella risposta risorse già usata dal Monitor. I worker
+precedenti possono ometterlo. Il volume è letto dopo la transazione
+del database e la misura non entra nelle decisioni di ammissione.
+La sezione Calcolo distribuito mostra i lavori in attesa, in esecuzione,
+completati e falliti per nodo, oltre a slot, CPU e memoria prenotati.
+Le prenotazioni sono dichiarazioni registrate dallo scheduler. L’utilizzo
+effettivo delle risorse è mostrato nelle sezioni dedicate. Lo storico
+può tracciare il numero di slot prenotati per nodo.
+Il dettaglio del nodo mostra anche il sistema operativo, la freschezza
+del campione, la disponibilità del worker e le modalità Ask o Full
+osservate. Il pannello permette di consultare queste informazioni
+senza cambiare le autorizzazioni.
 
 ## Preparazione del pacchetto Windows
 
