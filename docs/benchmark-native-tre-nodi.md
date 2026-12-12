@@ -1,5 +1,93 @@
 # Riprodurre il benchmark CPU nativo a tre nodi
 
+## Esecuzione automatica da MCP
+
+`tools/benchmark_mcp.py` usa il profilo `vincula` già configurato. Con
+l'interprete Python 3.11 o successivo che contiene l'SDK MCP si può
+eseguire il protocollo completo con questo comando.
+
+```sh
+python3 tools/benchmark_mcp.py --nodes ubuntu windows kali --report report-cpu.json
+```
+
+Il primo nodo è quello del confronto seriale e parallelo locale. Gli
+altri due completano la ripartizione. Il programma controlla che i worker
+siano disponibili e liberi, prepara gli input in cartelle temporanee,
+esegue i tre ordini documentati e verifica hash e conteggi dei primi. I
+dati vengono generati sui destinatari prima dei casi misurati. Il report
+conserva i job, i tempi osservati dal coordinatore e dai processi e gli
+esiti della pulizia. Dopo una campagna riuscita rimuove soltanto le proprie
+cartelle. In caso di errore conserva le ricevute raccolte e i dati di prova
+per poter verificare l'esito dei job originali. L'opzione `--rounds 1`
+esegue un controllo breve della procedura.
+
+Per misurare il costo della copia nello stesso carico, aggiungere
+`--copy-roots` con tre voci `ALIAS=PERCORSO_ASSOLUTO` nell'ordine dei
+nodi. Ogni voce indica un'autorizzazione file esistente e la relativa
+cartella sul nodo. La prova alterna tre casi con input già disponibili e
+tre con copia durante il benchmark. Nei casi con copia, il primo nodo
+conserva la propria parte e inoltra le altre due ai destinatari, per
+512 KiB complessivi. I due trasferimenti possono procedere in parallelo.
+Ogni destinatario inizia a calcolare dopo la pubblicazione verificata
+della propria parte. Le cartelle di destinazione sono nuove per ogni
+caso con copia. Il report distingue le durate delle singole copie e
+quella totale vista dal coordinatore.
+
+Su Windows la preparazione consente l'accesso esplicito al SID
+dell'account di esecuzione nella sola cartella temporanea del benchmark.
+Le copie pubblicate via SSH ereditano l'accesso anche quando il processo
+che pubblica usa il token elevato dello stesso account. La cartella
+autorizzata e le autorizzazioni degli altri file restano invariate.
+
+Nel primo tentativo del 12 dicembre il Lenovo ha confermato la copia e
+il relativo SHA-256, ma il worker ha ricevuto `PermissionError` aprendo
+il file. La preparazione della cartella temporanea ha risolto questo
+caso di collaudo. La [correzione candidata alla pubblicazione](https://github.com/Daniele-Cangi/Vincula/pull/61)
+è stata poi verificata sul Lenovo con un'altra cartella e senza aggiungere
+un'autorizzazione al SID nella DACL.
+Prima di ciascun caso il runner attende una conferma recente e l'assenza
+di lavori sui worker. Esaurita l'attesa, conserva le ricevute e termina.
+
+### Misura sui tre PC dell'11 dicembre
+
+Il profilo MCP `dc123ad` ha completato nove casi, con tutti gli hash e
+i conteggi dei primi verificati. L'ammissione è rimasta a un lavoro per
+nodo. Il report contiene 21 ricevute, di cui tre per la preparazione,
+quindici per i casi misurati e tre per la pulizia.
+
+| Modalità | Durata mediana dal coordinatore |
+| --- | ---: |
+| Seriale su Ubuntu | 28,63 s |
+| Parallelo su Ubuntu | 13,03 s |
+| Distribuito su Ubuntu, Lenovo e Kali | 11,41 s |
+
+Con i dati già presenti sui nodi, il distribuito ha ridotto il tempo del
+12,43% rispetto al parallelo locale e del 60,14% rispetto al seriale. Kali
+ha restituito per ultimo il proprio risultato in tutti e tre i casi
+distribuiti. Le durate includono invio e raccolta dei risultati attraverso
+MCP e riguardano il carico CPU fisso su questa rete.
+[Ricevute e misure dei singoli casi](collaudi/2026-12-11-native-cpu-mcp-benchmark.json).
+
+### Misura con copia del 12 dicembre
+
+| Modalità distribuita | Durata mediana dal coordinatore |
+| --- | ---: |
+| Input già presenti | 12,46 s |
+| Copia di due parti da 256 KiB | 21,74 s |
+
+La copia ha aggiunto 9,29 s tra le due mediane, circa il 75% del tempo
+senza copia. I tre invii al Lenovo hanno richiesto 6,77–7,04 s e quelli
+a Kali 3,53–4,81 s, dalla richiesta alla pubblicazione. Mentre le copie
+procedevano, Ubuntu poteva già calcolare la parte locale. I sei casi,
+le sei copie e la pulizia delle tre cartelle sono stati verificati.
+Il report conserva anche i due tentativi di qualifica interrotti prima
+del completamento. Le mediane usano i sei casi di una sola campagna
+completa. La misura riguarda 512 KiB di input logici per caso con copia e
+comprende le operazioni MCP e di pubblicazione.
+[Ricevute delle prove con copia](collaudi/2026-12-12-native-cpu-mcp-benchmark-copy.json).
+
+## Protocollo di riferimento
+
 Il confronto misura la stessa attività in tre modalità: seriale su Ubuntu (S),
 parallela sul solo Ubuntu (L), distribuita fra Ubuntu, Windows e Kali (D).
 Il riferimento è il [resoconto del collaudo](collaudo-benchmark-nativo.md), con
@@ -8,8 +96,8 @@ La modalità L è essenziale: un vantaggio rispetto a un solo processo seriale
 non dimostra un vantaggio rispetto alle risorse locali usate in parallelo.
 
 `tools/benchmark_parallel.py` estrae il meccanismo del wrapper inline usato nel
-collaudo per facilitarne la riproduzione. **Questo helper pubblico non è stato
-usato nel collaudo già concluso.** Non include client MCP, credenziali, scoperta
+collaudo del 29 novembre per facilitarne la riproduzione. L'helper pubblico
+è stato aggiunto dopo quella prova. Non include client MCP, credenziali, scoperta
 dei nodi o nuove registrazioni di comandi. I nodi e i percorsi di esecuzione
 restano quelli scelti dall'operatore tramite le normali API Vincula.
 
