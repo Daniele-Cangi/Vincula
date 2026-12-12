@@ -115,7 +115,18 @@ Kali→Lenovo durante questa prova.
 Una prova avviata sul Lenovo via MCP ha autenticato il TUF attraverso
 il listener Wi-Fi, con la chiave e il pin host già usati sul collegamento
 Ethernet. Un comando di prova ha restituito il testo atteso e codice zero.
-La prova ha usato opzioni SSH temporanee, senza aggiornare il catalogo.
+La prima prova ha usato opzioni SSH temporanee. Sul Lenovo è stato
+poi preparato il supporto Desktop con le rotte alternative e ne sono
+stati verificati il manifesto e le impronte dei 16 moduli.
+
+Su una copia del catalogo, la voce legacy del TUF è stata convertita in
+una rotta esplicita con lo stesso account, la stessa chiave del client e
+la chiave host consensualmente registrata per Ethernet. Con il cavo
+indisponibile, il codice di riconnessione ha restituito `reconnected`,
+ha promosso il percorso Wi-Fi dopo autenticazione e ha conservato
+Ethernet come alternativa. Il catalogo in uso e il file originale
+delle chiavi host sono rimasti invariati. Il supporto preparato
+non è stato attivato sull'app in uso.
 
 Per qualificare il recupero restano da verificare la prima esecuzione
 dell'attività Windows, l'autenticazione SSH TUF→Lenovo e l'avvio del gruppo
