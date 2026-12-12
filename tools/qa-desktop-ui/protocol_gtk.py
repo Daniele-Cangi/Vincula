@@ -99,6 +99,41 @@ with tempfile.TemporaryDirectory(prefix='vincula-managed-protocol-qa-') as temp:
             w.destroy()
             results.append('legacy sharing preserved, explicit stop requested')
 
+            w = owner()
+            w.edit_desktop()
+            draft = w.desktop_editor
+            draft.clipboard.set_active(False)
+            draft.members[0][3].set_text("1")
+            fourth = '44444444-4444-4444-8444-444444444444'
+            new_node = {'id': fourth, 'label': 'Quarto PC', 'family': 'linux'}
+            updated = {**registry, 'nodes': registry['nodes'] + [new_node]}
+            snapshot = {'ok': True, 'revision': '1' * 64, 'registry': updated}
+
+            def read_catalog(payload, success):
+                assert payload == {'action': 'list'}
+                w.nodes_snapshot = snapshot
+                success(snapshot)
+
+            with patch.object(w, 'catalog_request', side_effect=read_catalog) as request:
+                w.configure_desktop_group(node_id=fourth)
+            assert request.call_count == 1
+            reopened = w.desktop_editor
+            profile = reopened.profile()
+            assert reopened is not draft and reopened.revision == snapshot['revision']
+            assert profile['primary'] == ids[1] and not profile['clipboard']
+            assert next(item for item in profile['members'] if item['node_id'] == ids[0])['y'] == 1
+            assert fourth in {item['node_id'] for item in profile['members']}
+            assert reopened.screen_choice.get_active_id() == fourth
+
+            snapshot = {**snapshot, 'revision': '2' * 64,
+                        'registry': {**updated, 'desktop': {**registry['desktop'], 'clipboard': False}}}
+            with patch.object(w, 'catalog_request', side_effect=read_catalog):
+                w.configure_desktop_group(node_id=fourth)
+            assert w.desktop_editor is reopened and reopened.revision == '1' * 64
+            assert 'cambiato' in reopened.message.get_text()
+            w.destroy()
+            results.append('newly associated screen uses the latest catalog and preserves a valid layout draft')
+
             nodes, marker = script(base / 'pending', 'pending')
             w = owner()
             with patch.object(gui.node_catalog, 'runtime_script', return_value=nodes):

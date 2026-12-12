@@ -1534,7 +1534,7 @@ internal sealed class DockWindow : Form
         desktopActions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         nodeDesktop = ActionButton("Layout desktop e prerequisiti", () => {
             var selected = SelectedNode();
-            EditDesktop(selected == null ? null : NodeCatalog.Text(selected, "id"));
+            ConfigureDesktopGroupFor(selected == null ? null : NodeCatalog.Text(selected, "id"));
         }, false);
         nodeDesktop.Anchor = AnchorStyles.Left;
         desktopActions.Controls.Add(nodeDesktop, 0, 0);
@@ -1870,14 +1870,22 @@ internal sealed class DockWindow : Form
             nodesStatus.Text = "Il nodo non è più nel catalogo.";
             return;
         }
+        Dictionary<string, object> draft = null;
         if (desktopEditor != null)
         {
             desktopEditor.Activate();
-            if (nodeId != null)
-                desktopEditor.IncludeNode(nodeId);
-            return;
+            if (desktopEditor.MatchesRevision(nodesSnapshot["revision"]))
+            {
+                if (nodeId != null)
+                    desktopEditor.IncludeNode(nodeId);
+                return;
+            }
+            draft = desktopEditor.DraftFor(NodeCatalog.Map(nodesSnapshot["registry"]));
+            if (draft == null)
+                return;
+            desktopEditor.Close();
         }
-        desktopEditor = new DesktopEditor(this, nodeId);
+        desktopEditor = new DesktopEditor(this, nodeId, draft);
         desktopEditor.FormClosed += delegate { desktopEditor = null; };
         desktopEditor.Show(this);
     }
@@ -1897,11 +1905,6 @@ internal sealed class DockWindow : Form
         }
         if (nodesBusy)
             return;
-        if (desktopEditor != null)
-        {
-            EditDesktop(nodeId);
-            return;
-        }
         StartCatalog(new Dictionary<string, object> { { "action", "list" } }, received: reply => {
             if (closePending)
                 return;
@@ -2701,7 +2704,7 @@ internal sealed class DockWindow : Form
             internal TextBox X, Y;
         }
         private readonly DockWindow owner;
-        private readonly object revision;
+        private readonly object revision, savedProfile;
         private readonly ComboBox primary = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
         private readonly CheckBox clipboard = new DockCheckBox { Text = "Condividi gli appunti tra i membri", AutoSize = true };
         private readonly ComboBox screenChoice = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 250 };
@@ -2718,7 +2721,7 @@ internal sealed class DockWindow : Form
         private bool saving, adjusting;
         private string currentPrimary;
 
-        internal DesktopEditor(DockWindow parent, string nodeId)
+        internal DesktopEditor(DockWindow parent, string nodeId, Dictionary<string, object> draft)
         {
             owner = parent;
             revision = parent.nodesSnapshot["revision"];
@@ -2730,7 +2733,8 @@ internal sealed class DockWindow : Form
             ClientSize = new Size(810, 720);
             StartPosition = FormStartPosition.CenterParent;
             var registry = NodeCatalog.Map(parent.nodesSnapshot["registry"]);
-            var profile = registry.ContainsKey("desktop") ? NodeCatalog.Map(registry["desktop"]) : null;
+            registry.TryGetValue("desktop", out savedProfile);
+            var profile = draft ?? (savedProfile == null ? null : NodeCatalog.Map(savedProfile));
             string primaryId = profile == null ? NodeCatalog.Text(registry, "local") : NodeCatalog.Text(profile, "primary");
             currentPrimary = primaryId;
             clipboard.Checked = profile == null || (bool)profile["clipboard"];
@@ -2868,6 +2872,38 @@ internal sealed class DockWindow : Form
             if (nodeId != null)
                 IncludeNode(nodeId);
             FormClosing += delegate(object sender, FormClosingEventArgs args) { args.Cancel = saving; };
+        }
+
+        internal bool MatchesRevision(object current)
+        {
+            return Object.Equals(revision, current);
+        }
+
+        internal Dictionary<string, object> DraftFor(Dictionary<string, object> registry)
+        {
+            if (saving)
+                return null;
+            object current;
+            registry.TryGetValue("desktop", out current);
+            var json = new JavaScriptSerializer();
+            if (json.Serialize(savedProfile) != json.Serialize(current))
+            {
+                message.Text = "Il layout è cambiato. Riaprilo per caricare la disposizione salvata.";
+                return null;
+            }
+            Dictionary<string, object> draft;
+            try { draft = Profile(); }
+            catch (ArgumentException error) { message.Text = error.Message; return null; }
+            var available = new HashSet<string>(NodeCatalog.Items(registry["nodes"]).Select(NodeCatalog.Map)
+                .Select(node => NodeCatalog.Text(node, "id")));
+            if (!available.Contains(NodeCatalog.Text(draft, "primary")) ||
+                NodeCatalog.Items(draft["members"]).Select(NodeCatalog.Map)
+                    .Any(member => !available.Contains(NodeCatalog.Text(member, "node_id"))))
+            {
+                message.Text = "Un membro della bozza è stato rimosso. Riapri il layout con il catalogo aggiornato.";
+                return null;
+            }
+            return draft;
         }
 
         internal void IncludeNode(string nodeId)
@@ -3091,7 +3127,7 @@ internal sealed class DockWindow : Form
                 }
             var choice = primary.SelectedItem as Choice;
             return new Dictionary<string, object> { { "primary", choice == null ? null : choice.Id },
-                { "members", selected }, { "clipboard", clipboard.Checked } };
+                { "members", selected.ToArray() }, { "clipboard", clipboard.Checked } };
         }
 
         private void Finish(string error = null)
