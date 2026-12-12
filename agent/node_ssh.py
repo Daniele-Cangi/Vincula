@@ -24,6 +24,7 @@ CORE_TRANSFER_COMMAND = "vincula-core-transfer-v1"
 CORE_DESKTOP_COMMAND = "vincula-core-desktop-v1"
 KEYS_FILE = "core-authorized-keys"
 KEYS_HEADER = b"# Vincula Core SSH authorizations v1\n"
+AUTHORIZED_KEY_LINE_LIMIT = 8192
 KEYS_LIMIT = 64 * 1024
 OPTIONS = (
     "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
@@ -131,7 +132,7 @@ def write_managed_keys(path, original, entries):
     import transfer_storage
 
     record = KEYS_HEADER + b"".join(entry.line(controller) for controller, entry in sorted(entries.items()))
-    if len(record) > KEYS_LIMIT or any(len(line) >= 8192 for line in record.splitlines()):
+    if len(record) > KEYS_LIMIT or any(len(line) >= AUTHORIZED_KEY_LINE_LIMIT for line in record.splitlines()):
         raise ValueError("The receiver SSH authorizations exceed the OpenSSH input limits.")
     stage = path.parent / (".core-keys-" + uuid4().hex)
     try:
