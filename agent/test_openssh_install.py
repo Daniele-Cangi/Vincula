@@ -28,6 +28,14 @@ class KeyPathTests(unittest.TestCase):
         trace = f'debug3: /etc/ssh/sshd_config.d/file with spaces.conf:9 setting AuthorizedKeysFile "{path}"'
         self.assertEqual(openssh_install._key_paths(["authorizedkeysfile " + path], trace), (path,))
 
+    def test_title_case_dump_preserves_existing_key_path_case(self):
+        path = ".ssh/Existing Keys"
+        line = "AuthorizedKeysFile " + path
+        trace = f'debug3: /etc/ssh/sshd_config:3 setting AuthorizedKeysFile "{path}"'
+        installer = openssh_install.Installer("account", Path.cwd() / "keys")
+        with patch.object(installer, "_invoke", return_value=(["PasswordAuthentication no", line], trace)):
+            self.assertEqual(installer._effective(Path("sshd_config")), ((path,), ["PasswordAuthentication no"]))
+
     @unittest.skipUnless(sys.platform == "linux", "Linux OpenSSH systemd actions")
     def test_reload_is_limited_to_the_standard_listener_and_never_uses_restart(self):
         state = """Id=ssh.service

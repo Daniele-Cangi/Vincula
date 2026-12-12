@@ -52,8 +52,12 @@ def _swap(first, second):
         raise OSError(code, os.strerror(code))
 
 
+def _key_path_setting(line):
+    return line[:len(KEYS_PREFIX)].lower() == KEYS_PREFIX
+
+
 def _key_paths(lines, trace):
-    values = [line.removeprefix(KEYS_PREFIX) for line in lines if line.startswith(KEYS_PREFIX)]
+    values = [line[len(KEYS_PREFIX):] for line in lines if _key_path_setting(line)]
     require(len(values) == 1, "OpenSSH did not report the effective authorized key files.")
     value = values[0]
     if value == "none":
@@ -112,7 +116,7 @@ class Installer:
         if owner:
             args += ["-C", self.connection]
         lines, trace = self._invoke(config, *args)
-        return _key_paths(lines, trace), [line for line in lines if not line.startswith(KEYS_PREFIX)]
+        return _key_paths(lines, trace), [line for line in lines if not _key_path_setting(line)]
 
     def _read(self):
         self.trust(self.config)
