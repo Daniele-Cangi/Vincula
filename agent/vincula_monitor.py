@@ -35,6 +35,7 @@ MEASUREMENTS = {
     "vram": "vincula_node_vram_used_bytes",
     "rtt": "vincula_node_core_round_trip_seconds",
     "storage": "vincula_node_core_storage_used_bytes",
+    "reserved": "vincula_node_reserved_jobs",
 }
 INTERVALS = {"15m": 900, "1h": 3600, "6h": 21600, "24h": 86400}
 SCRAPE_INSTANCE = "vincula-monitor"
@@ -69,7 +70,8 @@ class Snapshot:
             return {"updated_at": self.updated, "interval": self.interval, "collection_error": self.error,
                     "nodes": [{**node, "state": "stale", "cpu": None, "memory_total": None,
                                "memory_used": None, "gpu": None, "rtt": None, "storage": None, "jobs": None,
-                               "reserved": None} if old and node["state"] in {"fresh", "worker_unavailable", "stale"}
+                               "reserved": None, "reserved_cpu_millis": None, "reserved_memory_bytes": None}
+                              if old and node["state"] in {"fresh", "worker_unavailable", "stale"}
                               else node for node in self.nodes]}
 
 
@@ -104,8 +106,10 @@ async def collect(core):
 
 def resource_fields(status):
     worker = status.worker
+    usage = status.declared_consumption
     fields = {"rtt": status.request_round_trip_seconds, "jobs": status.job_counts,
-              "reserved": status.declared_consumption.get("jobs"), "max_jobs": status.policy.max_jobs,
+              "reserved": usage.get("jobs"), "max_jobs": status.policy.max_jobs,
+              "reserved_cpu_millis": usage.get("cpu_millis"), "reserved_memory_bytes": usage.get("memory_bytes"),
               "storage": status.core_storage.model_dump() if status.core_storage else None,
               "state": "worker_unavailable"}
     if not worker or not worker.fresh:
@@ -143,10 +147,20 @@ def sample_lines(snapshot):
             yield f"vincula_node_core_round_trip_seconds{{{label}}} {row['rtt']}"
         for field, value in (row.get("storage") or {}).items():
             yield f"vincula_node_core_storage_{field}{{{label}}} {value}"
-        jobs = row.get("jobs")
-        if row["state"] in {"fresh", "worker_unavailable"} and jobs is not None:
-            for state in JOB_STATES:
-                yield f'vincula_job_count{{{label},state="{state}"}} {jobs.get(state, 0)}'
+        yield from workload_sample_lines(row, label)
+
+
+def workload_sample_lines(row, label):
+    jobs = row.get("jobs")
+    if jobs is not None:
+        for state in JOB_STATES:
+            yield f'vincula_job_count{{{label},state="{state}"}} {jobs.get(state, 0)}'
+    for metric, field in (("reserved_jobs", "reserved"), ("job_slots", "max_jobs"),
+                          ("reserved_cpu_millis", "reserved_cpu_millis"),
+                          ("reserved_memory_bytes", "reserved_memory_bytes")):
+        value = row.get(field) if jobs is not None else None
+        if value is not None:
+            yield f"vincula_node_{metric}{{{label}}} {value}"
 
 
 def hardware_sample_lines(row, label):

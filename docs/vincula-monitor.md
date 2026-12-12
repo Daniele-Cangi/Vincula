@@ -22,6 +22,11 @@ contiene il database Core. Lo storico può tracciare lo spazio utilizzato.
 Il dato viaggia nella risposta risorse già usata dal Monitor. I worker
 precedenti possono ometterlo. Il volume è letto dopo la transazione
 del database e la misura non entra nelle decisioni di ammissione.
+La sezione Calcolo distribuito mostra i lavori in attesa, in esecuzione,
+completati e falliti per nodo, oltre a slot, CPU e memoria prenotati.
+Le prenotazioni sono dichiarazioni registrate dallo scheduler. L’utilizzo
+effettivo delle risorse è mostrato nelle sezioni dedicate. Lo storico
+può tracciare il numero di slot prenotati per nodo.
 
 ## Preparazione del pacchetto Windows
 

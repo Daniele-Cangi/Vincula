@@ -12,6 +12,7 @@ const historyUnits = {
   memory: { scale: 2 ** 30, unit: ' GiB' },
   vram: { scale: 2 ** 30, unit: ' GiB' },
   storage: { scale: 2 ** 30, unit: ' GiB' },
+  reserved: { scale: 1, unit: '' },
   rtt: { scale: 0.001, unit: ' ms' }
 };
 const chart = window.echarts?.init(byId('chart'), null, { renderer: 'canvas' });
@@ -58,19 +59,31 @@ function networkRow(item) {
   return tableRow([item.label, capacity, latency]);
 }
 
+function workloadRow(item) {
+  const jobs = item.jobs;
+  const pending = jobs == null ? '—' : (jobs.pending ?? 0) + (jobs.queued ?? 0);
+  const count = key => jobs == null ? '—' : jobs[key] ?? 0;
+  const slots = item.reserved == null ? '—' : item.reserved + ' / ' + item.max_jobs;
+  const cpu = item.reserved_cpu_millis == null ? '—'
+    : (item.reserved_cpu_millis / 1000).toLocaleString('it') + ' CPU';
+  return tableRow([item.label, pending, count('running'), count('completed'), count('failed'),
+    slots, cpu, bytes(item.reserved_memory_bytes)]);
+}
+
 function render(snapshot) {
   const rows = snapshot.nodes;
   const accessible = rows.filter(node => !['unreachable', 'not_configured'].includes(node.state));
   byId('reachable').textContent = rows.length ? accessible.length + ' / ' + rows.length : '—';
   byId('ready').textContent = rows.length ? rows.filter(node => node.state === 'fresh').length : '—';
-  const sampled = rows.filter(node => node.state === 'fresh' || node.state === 'worker_unavailable');
+  const sampled = rows.filter(node => node.jobs != null);
   byId('jobs').textContent = sampled.length
     ? sampled.reduce((sum, node) => sum + (node.jobs?.running ?? 0), 0) : '—';
-  byId('reserved').textContent = sampled.length
-    ? sampled.reduce((sum, node) => sum + (node.reserved ?? 0), 0) : '—';
+  byId('reserved').textContent = sampled.length && sampled.every(node => node.reserved != null)
+    ? sampled.reduce((sum, node) => sum + node.reserved, 0) : '—';
   byId('nodes').replaceChildren(...rows.map(rowFor));
   byId('gpu-nodes').replaceChildren(...rows.map(gpuRow));
   byId('network-nodes').replaceChildren(...rows.map(networkRow));
+  byId('workload-nodes').replaceChildren(...rows.map(workloadRow));
   let freshness = 'Attendo i dati dal Core…';
   if (snapshot.collection_error) freshness = 'Raccolta temporaneamente indisponibile';
   else if (snapshot.updated_at) freshness = 'Ultima lettura ' + new Date(snapshot.updated_at * 1000).toLocaleTimeString('it-IT');
