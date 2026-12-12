@@ -60,6 +60,7 @@ while True:
   input_ready=True,clipboard_ready=mode!='no-clipboard',
   peers=[dict(node_id=p,pin_sha256=bootstrap['tls_pins'][p],handshake=True) for p in sorted(peers)],
   local_pin_sha256=bootstrap['tls_pins'][node])
+ if mode=='bad-frame' and sequence>1:reply['private fixture token']='must not be logged'
  write_frame(outgoing,reply)
 '''
         binary.write_text(code)
@@ -120,6 +121,14 @@ while True:
         final = self.wait(lambda state: state["state"] == "failed")
         self.assertFalse(final["desktop_ready"])
         self.assertIsNotNone(final["components"][0]["exit_code"])
+
+    def test_malformed_snapshot_records_a_private_diagnostic_without_frame_content(self):
+        self.fixture("bad-frame")
+        state = self.wait(lambda state: state["state"] == "failed")
+        self.assertEqual(state["reason"], "failed: engine_channel_failed")
+        diagnostic = Path(state["components"][0]["log"]).with_name("guardian.log").read_text()
+        self.assertIn("engine snapshot rejected", diagnostic)
+        self.assertNotIn("must not be logged", diagnostic)
 
     def test_stop_does_not_wait_for_a_child_that_ignores_private_bootstrap(self):
         self.fixture("never-read")

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Private, process-bound Deskflow snapshots; logs never establish readiness."""
 
+from contextlib import suppress
 from copy import deepcopy
 import hashlib
 import json
@@ -40,6 +41,12 @@ def session_failure(reason, members):
             and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", peer)):
         return reason
     return None
+
+
+def guardian_diagnostic(message):
+    # The supervisor captures this stream in the private component directory.
+    with suppress(OSError):
+        print(message, file=sys.stderr, flush=True)
 
 
 def runtime_environment(environment=None):
@@ -265,7 +272,9 @@ class SnapshotTracker:
     def accept(self, value):
         with self.lock:
             require(self.failure is None and self.pending is not None, "Unexpected engine snapshot.")
-            require(self.clock() - self.requested < SNAPSHOT_TIMEOUT, "Engine snapshot missed its challenge deadline.")
+            if self.clock() - self.requested >= SNAPSHOT_TIMEOUT:
+                self.invalidate("engine_snapshot_expired")
+                raise ValueError("Engine snapshot missed its challenge deadline.")
             ready = validate_snapshot(value, self.expected, self.pending, self.sequence)
             self.sequence, self.observed = value["sequence"], self.requested
             self.pending, self.snapshot = None, deepcopy(value)
@@ -446,9 +455,17 @@ class ManagedEngine:
         try:
             while not self.stopped.is_set():
                 self.tracker.accept(read_frame(descriptor))
-        except (OSError, EOFError, ValueError, RecursionError, UnicodeError):
-            if not self.stopped.is_set():
-                self.tracker.invalidate("engine_channel_failed")
+        except EOFError:
+            self.channel_failed("engine snapshot pipe closed")
+        except OSError:
+            self.channel_failed("engine snapshot read failed")
+        except (ValueError, RecursionError):
+            self.channel_failed("engine snapshot rejected")
+
+    def channel_failed(self, diagnostic):
+        if not self.stopped.is_set():
+            self.tracker.invalidate("engine_channel_failed")
+            guardian_diagnostic(diagnostic)
 
     def _write(self):
         # A broken child that never reads cannot block the guardian's stop loop.
@@ -465,8 +482,7 @@ class ManagedEngine:
                     write_frame(descriptor, request)
                     next_request = self.clock() + SNAPSHOT_INTERVAL
         except (OSError, ValueError):
-            if not self.stopped.is_set():
-                self.tracker.invalidate("engine_channel_failed")
+            self.channel_failed("engine challenge write failed")
 
     def report(self):
         if self.started is not None and not self.tracker.sequence and self.clock() - self.started >= 2 * SNAPSHOT_TIMEOUT:

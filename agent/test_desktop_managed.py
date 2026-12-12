@@ -193,6 +193,7 @@ class ManagedProtocolTests(unittest.TestCase):
                 tracker.sequence = 1
             with self.assertRaises(ValueError):
                 tracker.accept(snapshot(expected, request["challenge"]))
+            self.assertEqual(tracker.report()["failure"], "engine_snapshot_expired" if late else None)
         clock = Clock()
         tracker = managed.SnapshotTracker(expected, clock)
         request = tracker.request()
