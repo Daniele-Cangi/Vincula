@@ -4,6 +4,7 @@
 """Local desktop entry point for one Professional Core association."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from importlib.util import find_spec
 from ipaddress import IPv4Address
@@ -15,6 +16,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from time import monotonic
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -60,10 +62,12 @@ def selectable_networks(discovery):
     return list(addresses.values())
 
 
-def nearby_devices(discovery):
+def nearby_devices(discovery, *, stopped=lambda: False):
     """Browse the local IPv4 links using the provider's Vincula-only service probe."""
-    devices, inspected, failed = [], 0, []
+    devices, inspected, failed, addresses = [], 0, [], set()
     for link in selectable_networks(discovery):
+        if stopped():
+            break
         if IPv4Address(link["address"]).is_link_local:
             continue
         try:
@@ -79,6 +83,16 @@ def nearby_devices(discovery):
         for candidate in candidates:
             if not isinstance(candidate, dict) or candidate.get("status") not in {"compatible", "unverified_candidate"}:
                 continue
+            endpoint = candidate.get("endpoint")
+            if candidate["status"] == "compatible" and isinstance(endpoint, dict):
+                try:
+                    address = IPv4Address(endpoint.get("address"))
+                except ValueError:
+                    pass
+                else:
+                    if not (address.is_loopback or address.is_multicast or address.is_unspecified
+                            or address.is_link_local or address == IPv4Address("255.255.255.255")):
+                        addresses.add(address)
             name, instance = candidate.get("label"), candidate.get("instance")
             if not isinstance(instance, str) or not 1 <= len(instance) <= 128 or not instance.isprintable():
                 continue
@@ -86,7 +100,38 @@ def nearby_devices(discovery):
                 name = "Dispositivo Vincula"
             devices.append({"name": name, "instance": instance, "network": link["name"],
                             "bind": link["address"], "compatible": candidate["status"] == "compatible"})
-    return {"devices": devices, "inspected": inspected, "failed": failed}
+    return {"devices": devices, "inspected": inspected, "failed": failed,
+            "addresses": [str(address) for address in sorted(addresses)]}
+
+
+def reconnect_candidates(discovery, source):
+    from professional_inventory import active_arp, arp_links, local_inventory
+
+    deadline = monotonic() + (55 if source == "active" else 11)
+
+    def stopped():
+        return monotonic() >= deadline
+
+    if source == "presence":
+        return nearby_devices(discovery, stopped=stopped)["addresses"][:64]
+    if source == "neighbors":
+        try:
+            passive = local_inventory(discovery.state, resolve_names=False, ipv4_only=True)["devices"]
+        except (ImportError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            passive = []
+        return list(dict.fromkeys(row["address"] for row in passive if row["source"] == "arp"))[:64]
+
+    def scan(scope):
+        try:
+            return active_arp(scope, stopped, resolve_names=False)["devices"]
+        except (ImportError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            return []
+
+    addresses = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for rows in pool.map(scan, (scope for scope in arp_links() if scope["profile"] is not None)):
+            addresses.update(dict.fromkeys(row["address"] for row in rows))
+    return list(addresses)[:64]
 
 
 def device_controller_active(discovery):
@@ -283,6 +328,11 @@ def main(argv=None):
     commands.add_parser("devices-window")
     commands.add_parser("devices-list")
     commands.add_parser("devices-discover")
+    reconnect = commands.add_parser("reconnect-candidates")
+    source = reconnect.add_mutually_exclusive_group()
+    source.add_argument("--presence", dest="source", action="store_const", const="presence")
+    source.add_argument("--active", dest="source", action="store_const", const="active")
+    reconnect.set_defaults(source="neighbors")
     inventory = commands.add_parser("devices-inventory")
     inventory.add_argument("--dhcp-only", action="store_true", help="legge i lease senza usare cache ARP/NDP o DNS")
     commands.add_parser("join")
@@ -311,6 +361,9 @@ def main(argv=None):
 
         return receive(["join", "--installed"])
     try:
+        if args.action == "reconnect-candidates":
+            emit("reconnect_candidates", addresses=reconnect_candidates(discovery_client(), args.source))
+            return 0
         if args.action == "devices-inventory":
             from professional_inventory import local_inventory
 

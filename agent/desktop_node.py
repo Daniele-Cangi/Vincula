@@ -7,7 +7,7 @@ and path. Requests contain public group identities, never certificates or argv.
 """
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 from ipaddress import ip_address, IPv4Address, IPv6Address
 import json
@@ -28,6 +28,7 @@ import desktop_security as security
 import desktop_ssh
 import desktop_supervisor as supervisor
 import node_registry
+import node_ssh
 import nodes
 
 
@@ -207,6 +208,32 @@ def paired_layout(layout, registry, pairing, node_id):
     return authenticated_primary_address(os.environ.get("SSH_CONNECTION", ""))
 
 
+def observed_legacy_primary(document, registry, node_id):
+    """Verify a changed Desktop primary on its current SSH source address."""
+    primary = registry.desktop.primary
+    if node_id == primary or not os.environ.get("SSH_CONNECTION"):
+        return None
+    entry = nodes.selected_node(document, primary)
+    if "ssh" not in entry:
+        return None
+    peer = registry.get(primary)
+    route = peer.route
+    if route is None or not route.configured():
+        return None
+    try:
+        address = authenticated_primary_address(os.environ["SSH_CONNECTION"])
+        if IPv4Address(address).is_loopback or address == route.destination:
+            return None
+        candidate = replace(route, destination=address)
+        if candidate.core_state_id is not None:
+            node_ssh.core_node_info(candidate, primary, peer.family)
+        else:
+            node_ssh.run(candidate, "ssh", ("-nT",), ("exit 0",), subprocess.DEVNULL, timeout=3)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return address
+
+
 def provision(request, *, pairing=None):
     managed.require(set(request) - {"port"} == {"action", "node_id", "session_id", "desktop", "expected_revision"},
                     "Invalid provisioning fields.")
@@ -222,6 +249,7 @@ def provision(request, *, pairing=None):
                         "The destination must belong to the selected group.")
         managed.require(registry.get(registry.desktop.primary).family == "windows",
                         "This managed desktop build currently requires a Windows primary.")
+        address = observed_legacy_primary(candidate, registry, node_id)
     else:
         address = paired_layout(request["desktop"], nodes.validate(before["registry"]), pairing, node_id)
     config, artifact, engine = deployment()
@@ -253,6 +281,8 @@ def provision(request, *, pairing=None):
                "revision": before["revision"], "pin": public["fingerprint_sha256"]}
     if pairing is not None:
         receipt.update(core_grant=pairing.grant, primary_address=address)
+    elif address is not None:
+        receipt["primary_address"] = address
     if "port" in request:
         receipt["port"] = port
     supervisor.atomic_json(profile / "provision.json", receipt)
@@ -294,7 +324,7 @@ def configure(request, *, pairing=None):
                 "desktop": layout, "revision": before["revision"], "pin": dict(group.tls_pins)[node_id]}
     if pairing is not None:
         expected["core_grant"] = pairing.grant
-    if session_layout:
+    if "primary_address" in receipt:
         expected["primary_address"] = receipt["primary_address"]
     if "port" in receipt:
         expected["port"] = receipt["port"]
@@ -307,7 +337,7 @@ def configure(request, *, pairing=None):
     port = session_port(config, receipt)
     primary_address = None
     if node_id != group.primary:
-        primary_address = (receipt["primary_address"] if session_layout else
+        primary_address = (receipt["primary_address"] if "primary_address" in receipt else
                            route_address(nodes.validate(before["registry"]), group.primary))
     bind = "0.0.0.0"
     if primary_address is not None:

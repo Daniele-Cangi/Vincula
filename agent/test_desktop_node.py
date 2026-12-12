@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -96,6 +97,25 @@ class NodeTests(unittest.TestCase):
                            "0.0.0.0 1 192.0.2.4 22", "2001:db8::1 1 192.0.2.4 22"):
             with self.subTest(connection=connection), self.assertRaises(ValueError):
                 node.authenticated_primary_address(connection)
+
+    def test_legacy_client_uses_only_a_verified_primary_at_the_new_address(self):
+        document = deepcopy(self.before["registry"])
+        document["desktop"] = self.request["desktop"]
+        document["nodes"][1]["ssh"] = {"host": "192.0.2.3", "user": "peer",
+            "identity_file": str(Path.cwd() / "known-key"), "known_hosts_file": str(Path.cwd() / "known-host")}
+        registry = node.node_registry.from_service_document(document, "linux", node.node_ssh.EMPTY_CONFIG)
+        saved = registry.get(self.peer).route
+        with patch.dict(os.environ, {"SSH_CONNECTION": "192.0.2.90 45678 192.0.2.4 22"}), \
+                patch.object(node.node_registry.Route, "configured", return_value=True), \
+                patch.object(node.node_ssh, "run") as verify:
+            self.assertEqual(node.observed_legacy_primary(document, registry, self.local), "192.0.2.90")
+            candidate, program, flags, argv, _ = verify.call_args.args
+            self.assertEqual((program, flags, argv), ("ssh", ("-nT",), ("exit 0",)))
+            self.assertEqual(candidate.options, saved.options)
+            self.assertEqual(candidate.required_files, saved.required_files)
+            verify.side_effect = subprocess.CalledProcessError(255, "ssh")
+            self.assertIsNone(node.observed_legacy_primary(document, registry, self.local))
+        self.assertEqual(document["nodes"][1]["ssh"]["host"], "192.0.2.3")
 
     def test_paired_command_is_scoped_to_session_node_revision_and_grant(self):
         binding = {"session_id": self.request["session_id"], "node_id": self.local, "revision": "a" * 64}
