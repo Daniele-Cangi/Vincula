@@ -112,9 +112,14 @@ Il test TCP dal TUF alla porta SSH del Lenovo via Wi-Fi è scaduto.
 La disponibilità MCP del Lenovo è stata verificata dal solo percorso
 Kali→Lenovo durante questa prova.
 
+Una prova avviata sul Lenovo via MCP ha autenticato il TUF attraverso
+il listener Wi-Fi, con la chiave e il pin host già usati sul collegamento
+Ethernet. Un comando di prova ha restituito il testo atteso e codice zero.
+La prova ha usato opzioni SSH temporanee, senza aggiornare il catalogo.
+
 Per qualificare il recupero restano da verificare la prima esecuzione
-dell'attività Windows, l'autenticazione SSH TUF↔Lenovo con le identità host
-già registrate e l'avvio del gruppo Desktop. La prova su una seconda rete
+dell'attività Windows, l'autenticazione SSH TUF→Lenovo e l'avvio del gruppo
+Desktop dalla configurazione installata. La prova su una seconda rete
 Wi-Fi resta aperta. Nessun sistema è stato riavviato.
 
 Su Ubuntu sono passati 95 test mirati, con due test saltati, per il
