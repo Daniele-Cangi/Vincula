@@ -182,7 +182,7 @@ class Discovery:
         self.state = Path(controller_state).resolve()
         require(self.python.is_file(), "Select the Python environment with Vincula Discovery installed.")
 
-    def call(self, command, **options):
+    def _argv(self, command, options):
         require(command in ACTIONS and options.keys() <= ACTIONS[command], "Unsupported local Discovery operation.")
         # Values are bound to their named options, even when a value begins with a hyphen.
         args = [f"--{name}={value}" for name, value in options.items()]
@@ -190,11 +190,29 @@ class Discovery:
         if command not in {"interfaces", "discover"}:
             argv.append(f"--state-dir={self.state}")
         argv.extend(args)
+        return argv
+
+    def call(self, command, **options):
+        argv = self._argv(command, options)
         try:
             output = local_process.capture(argv, timeout=15, max_output=4 * 1024 * 1024)
         except (OSError, TimeoutError, subprocess.SubprocessError, local_process.CleanupUnconfirmed):
             raise ValueError("Discovery rejected the operation or is unavailable.") from None
         return json.loads(output)
+
+    def discover_links(self, interfaces):
+        commands = [self._argv("discover", {"interface": name, "timeout": "3"}) for name in interfaces]
+        try:
+            outputs = local_process.capture_many(commands, timeout=15, max_output=4 * 1024 * 1024)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError, local_process.CleanupUnconfirmed):
+            return [None] * len(interfaces)
+        results = []
+        for output in outputs:
+            try:
+                results.append(None if output is None else json.loads(output))
+            except (UnicodeError, ValueError):
+                results.append(None)
+        return results
 
     def pairing(self, action, session=None):
         session = identity(session or str(uuid4()))

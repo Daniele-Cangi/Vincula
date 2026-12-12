@@ -348,6 +348,21 @@ class DiscoveryBridgeTests(unittest.TestCase):
     def test_early_provider_exit_cleans_setsid_descendant(self):
         self.descendant_case(detached=True)
 
+    def test_timed_out_batch_query_cleans_its_descendant_and_preserves_a_sibling(self):
+        import local_process as local
+
+        marker = self.root / "batch-child.pid"
+        child = ("import os,time;from pathlib import Path;"
+                 f"Path({str(marker)!r}).write_text(str(os.getpid()));time.sleep(60)")
+        slow = ("import subprocess,sys,time;"
+                f"subprocess.Popen([sys.executable,'-IB','-c',{child!r}]);"
+                "time.sleep(60)")
+        commands = [[sys.executable, "-IB", "-c", script]
+                    for script in (slow, "print('successful link',end='')")]
+        self.assertEqual(local.capture_many(commands, timeout=3, max_output=200),
+                         [None, b"successful link"])
+        self.assert_process_gone(int(marker.read_text()))
+
     def test_missing_cleanup_receipt_fences_only_future_metadata_captures(self):
         local = bridge.local_process
         with patch.object(local, '_uncertain', threading.Event()), \
