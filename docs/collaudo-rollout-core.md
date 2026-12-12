@@ -54,3 +54,38 @@ Questa prova verifica i profili MCP usati dalle nuove sessioni. Il
 worker di sistema di Kali era ancora sulla versione precedente
 `dc123ad`. Il suo aggiornamento e il collaudo dei pacchetti desktop
 sulle app installate restano separati.
+
+## Rollout e recupero dei worker sul Core 1714311
+
+Il rilascio `1714311bba6f45ec418c395635954faabdb68a6a` è stato
+installato sui tre worker e impostato nei tre profili MCP. Da ogni PC
+una nuova sessione ha rilevato 50 strumenti e letto le risorse degli
+stessi tre nodi. Le nove letture hanno restituito il volume Core e un
+worker disponibile. Il Monitor sul Lenovo ha raccolto tre serie
+storiche per il disco e ha conservato la directory Prometheus esistente.
+Nessuno dei PC è stato riavviato.
+
+Sul Lenovo il profilo MCP abituale aveva già verificato la correzione SSH
+della PR #76 con un piano SHA-256 su tutti e tre i PC. Il Monitor ha
+osservato il rilascio delle prenotazioni. Da tre nuove sessioni, una per
+PC, sono stati riletti gli stessi tre lavori con gli UUID, i codici di
+uscita e l'impronta del piano originali.
+
+I test seguenti sono stati ripetuti su ASUS TUF e Kali usando il runtime
+esatto di quel rilascio in directory temporanee private. In ciascuna
+prova è stato interrotto solo il worker creato dal test.
+
+```bash
+PYTHONPATH=agent python3 -m unittest \
+  test_worker_concurrency.WorkerConcurrencyTests.test_crash_two_guardians_reconciles_only_scoped_receipts_and_never_relaunches \
+  test_process_runtime.ProcessRuntimeTests.test_sigkill_worker_then_restart_cleans_tree_without_reexecution
+```
+
+Entrambe le prove sono passate su entrambe le macchine. Il worker
+sostitutivo ha riconciliato gli esiti e la pulizia dei processi di prova.
+La ripetizione degli UUID originali ha restituito `unconfirmed` dove
+mancava una ricevuta finale. I programmi non sono stati rieseguiti.
+Sul Lenovo sono passati anche i due test di esecuzione seriale
+predefinita e di arresto con svuotamento dei soli lavori già in corso.
+Questi test esercitano worker isolati sulla macchina reale. Il
+collaudo di un riavvio dell'intero PC rimane una prova distinta.
