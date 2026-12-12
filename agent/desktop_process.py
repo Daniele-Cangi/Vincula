@@ -290,7 +290,7 @@ def run():
                 started["engine_nonce"] = managed.expected["engine_nonce"]
             publish(started)
             sequence = 0
-            while not child_exited(child):
+            while True:
                 for _ in range(32):
                     try:
                         value, _address = heartbeat.recvfrom(128)
@@ -308,6 +308,10 @@ def run():
                     if snapshot is not None and snapshot["sequence"] != sequence:
                         publish(dict(report, event="engine_snapshot"))
                         sequence = snapshot["sequence"]
+                if child_exited(child):
+                    if managed is not None:
+                        reason = "engine_channel_failed"
+                    break
                 if stopped.wait(0.03):
                     reason = "control_closed"
                     break

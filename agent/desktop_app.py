@@ -53,7 +53,8 @@ RESPONSE_TOO_LARGE = "Desktop node response too large."
 
 def group_failure_message(catalog, report):
     diagnostics = {
-        "engine_revoked": "Il consenso al controllo desktop è stato revocato",
+        "engine_revoked": "Il motore ha interrotto il controllo desktop",
+        "engine_portal_closed": "La sessione di condivisione del sistema grafico si è chiusa",
         "engine_input_unavailable": "Il motore non può più controllare mouse e tastiera",
         "engine_clipboard_unavailable": "La condivisione degli appunti non è più disponibile",
         "engine_peer_unavailable": "Il motore ha perso il collegamento con un altro nodo",

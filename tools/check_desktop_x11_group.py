@@ -169,6 +169,7 @@ def main():
                         default=Path.home() / ".local/share/vincula-desktop/engines/approved")
     parser.add_argument("--x-tools-root", type=Path, help="Optional root containing extracted Xvfb/xdotool packages.")
     parser.add_argument("--hold-seconds", type=int, default=0, help="Continue checking ready clients after input tests.")
+    parser.add_argument("--stop-primary", action="store_true", help="Terminate the isolated primary and verify client exit.")
     args = parser.parse_args()
     if not sys.platform.startswith("linux") or not 0 <= args.hold_seconds <= 3600:
         parser.error("Use Linux and a hold time from 0 to 3600 seconds.")
@@ -245,11 +246,11 @@ def main():
             if label == "primary":
                 # Use the same native transport/profile generator with a lab X11
                 # primary. This engine requires Windows for managed primary mode.
-                proc = subprocess.Popen([*prepared.argv, "--new-instance"], env=runtime_environment(envs[label]),
-                                        stdout=log, stderr=log, cwd=profile)
-                stack.callback(terminate, proc)
+                primary = subprocess.Popen([*prepared.argv, "--new-instance"], env=runtime_environment(envs[label]),
+                                           stdout=log, stderr=log, cwd=profile)
+                stack.callback(terminate, primary)
                 def bound():
-                    if proc.poll() is not None:
+                    if primary.poll() is not None:
                         raise RuntimeError(logs[label].read_text(errors="replace")[-5000:])
                     return "started server, waiting for clients" in logs[label].read_text(errors="replace")
                 poll(bound, failure="Primary did not bind its loopback port")
@@ -282,6 +283,16 @@ def main():
             elapsed = round(monotonic() - started, 2)
             if args.hold_seconds:
                 check_input(envs, ids, logs["primary"], directory, xd)
+            if args.stop_primary:
+                terminate(primary)
+                observed = {}
+                for label, control in watchers.items():
+                    failure = poll(lambda: control.report()["failure"], failure=f"{label} did not detect the loss")
+                    if failure not in {"engine_channel_failed", "engine_peer_unavailable:" + ids["primary"]}:
+                        raise RuntimeError(f"{label} reported an unexpected failure: {failure}")
+                    control.process.wait(timeout=5)
+                    observed[label] = failure.split(":", 1)[0]
+                print(json.dumps({"stopped": "isolated_primary", "clients": observed}), flush=True)
             for label, control in watchers.items():
                 control.close()
                 control.process.wait(timeout=4)

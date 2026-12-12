@@ -25,7 +25,7 @@ SNAPSHOT_TIMEOUT = 2.0
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
-ENGINE_FAILURES = frozenset({"engine_revoked", "engine_input_unavailable", "engine_clipboard_unavailable",
+ENGINE_FAILURES = frozenset({"engine_revoked", "engine_portal_closed", "engine_input_unavailable", "engine_clipboard_unavailable",
                              "engine_peer_unavailable", "engine_snapshot_expired", "engine_channel_failed"})
 
 
@@ -270,7 +270,7 @@ class SnapshotTracker:
             self.sequence, self.observed = value["sequence"], self.requested
             self.pending, self.snapshot = None, deepcopy(value)
             if value["revoked"]:
-                self.invalidate("engine_revoked")
+                self.invalidate(self.revocation_failure(value))
             elif self.was_ready and not ready:
                 expected = set(self.expected["members"]) - {value["node_id"]} if value["role"] == "primary" else {self.expected["primary"]}
                 missing = expected - {peer["node_id"] for peer in value["peers"] if peer["handshake"]}
@@ -284,6 +284,19 @@ class SnapshotTracker:
                     self.invalidate("engine_clipboard_unavailable")
             self.was_ready |= ready
             return ready and self.failure is None
+
+    def revocation_failure(self, snapshot):
+        reason = snapshot["reason"]
+        if reason == "authenticated_peer_disconnected":
+            peers = set(self.expected["members"]) - {snapshot["node_id"]} if snapshot["role"] == "primary" else {self.expected["primary"]}
+            if len(peers) == 1:
+                return "engine_peer_unavailable:" + next(iter(peers))
+            return "engine_peer_unavailable"
+        return {
+            "portal_session_closed": "engine_portal_closed",
+            "event_loop_unresponsive": "engine_snapshot_expired",
+            "control_channel_lost": "engine_channel_failed",
+        }.get(reason, "engine_revoked")
 
     def report(self):
         with self.lock:
