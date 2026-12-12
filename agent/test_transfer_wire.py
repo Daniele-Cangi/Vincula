@@ -161,12 +161,50 @@ class TransferRemoteTests(unittest.TestCase):
 
         with TemporaryDirectory(prefix="vincula-transfer-spool-") as spool, \
                 patch.object(wire, "TemporaryFile", wraps=TemporaryFile) as create, \
+                patch.object(node_ssh, "WINDOWS", False), \
                 patch.object(node_ssh, "run", side_effect=failed):
             with self.assertRaises(subprocess.TimeoutExpired):
                 wire.remote_exchange(self.route, "linux", {}, spool_dir=spool)
             self.assertEqual(create.call_args_list, [call(dir=spool), call(dir=spool)])
         self.assertEqual(len(streams), 2)
         self.assertTrue(all(stream.closed for stream in streams))
+
+    def test_windows_controller_uses_overlapped_input_and_removes_it_on_failure(self):
+        requests = []
+        payload = b"\x00\xff\n"
+
+        def failed(route, program, flags, args, output, **options):
+            source = options["stdin"]
+            path = Path(source.name)
+            self.assertEqual(source.mode, "rb")
+            self.assertEqual(path.parent.parent, Path(spool))
+            self.assertEqual(path.read_bytes(), wire.pack({"index": 2}, payload))
+            self.assertEqual(wire.read(source), ({"index": 2}, payload))
+            requests.append(path)
+            raise subprocess.TimeoutExpired("fixed ssh", 30)
+
+        with TemporaryDirectory() as spool, patch.object(node_ssh, "WINDOWS", True), \
+                patch.object(wire, "open_overlapped_input", lambda path: path.open("rb")), \
+                patch.object(node_ssh, "run", side_effect=failed):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                wire.remote_exchange(self.route, "linux", {"index": 2}, payload, spool_dir=spool)
+            self.assertEqual(len(requests), 1)
+            self.assertFalse(requests[0].parent.exists())
+
+    @unittest.skipUnless(sys.platform == "win32", "requires native Windows overlapped file I/O")
+    def test_windows_packet_opens_with_native_overlapped_flag(self):
+        import _winapi
+        import msvcrt
+
+        packet = bytes(range(256)) * 1024
+        with patch.object(_winapi, "CreateFile", wraps=_winapi.CreateFile) as create, \
+                wire.packet_input(packet, None, True) as stream:
+            self.assertEqual(create.call_args.args[5], _winapi.FILE_FLAG_OVERLAPPED)
+            self.assertFalse(stream.writable())
+            handle = msvcrt.get_osfhandle(stream.fileno())
+            operation, _ = _winapi.ReadFile(handle, len(packet), overlapped=True)
+            self.assertEqual(operation.GetOverlappedResult(True), (len(packet), 0))
+            self.assertEqual(operation.getbuffer(), packet)
 
     def test_both_platforms_use_fixed_commands_and_regular_binary_stdin_stdout(self):
         route = self.route
@@ -192,7 +230,7 @@ class TransferRemoteTests(unittest.TestCase):
                     commands.append(args[0])
                     output.write(wire.pack(reply, payload))
 
-                with patch.object(node_ssh, "run", side_effect=exchange):
+                with patch.object(node_ssh, "WINDOWS", False), patch.object(node_ssh, "run", side_effect=exchange):
                     self.assertEqual(wire.remote_exchange(route, family, request, payload), (reply, payload))
             self.assertEqual(commands, [commands[0]] * 2)
             if family == "windows":
@@ -219,7 +257,7 @@ class TransferRemoteTests(unittest.TestCase):
                         source = BytesIO(wire_framing.read(source, wire.MAX_FRAME_BYTES))
                     self.assertEqual(wire.read(source), ({**request, "expected_core_state_id": state_id}, payload))
                     output.write(wire.pack(reply))
-                with patch.object(node_ssh, "run", side_effect=exchange):
+                with patch.object(node_ssh, "WINDOWS", False), patch.object(node_ssh, "run", side_effect=exchange):
                     self.assertEqual(wire.remote_exchange(route, family, request, payload), (reply, b""))
         self.assertNotIn("expected_core_state_id", request)
 

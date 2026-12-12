@@ -9,11 +9,14 @@ checked before parsing/acceptance, not enforced as an OS disk-write quota.
 This protocol does not alter the legacy wire_framing transport's limits.
 """
 
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import math
+import os
+from pathlib import Path
 import re
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 
 PROTOCOL_VERSION = 2
 HEADER_BYTES = 9
@@ -153,6 +156,42 @@ def read_transport_packet(stream):
     return _exact(stream, size)
 
 
+@contextmanager
+def packet_input(packet, spool_dir, windows):
+    if windows:
+        # Windows OpenSSH reads redirected files with ReadFileEx. A normal
+        # synchronous handle can stop delivering data at its first 100 KiB.
+        with TemporaryDirectory(dir=spool_dir) as folder:
+            path = Path(folder) / "packet"
+            path.write_bytes(packet)
+            with open_overlapped_input(path) as stream:
+                yield stream
+        return
+    with TemporaryFile(dir=spool_dir) as stream:
+        stream.write(packet)
+        stream.seek(0)
+        yield stream
+
+
+def open_overlapped_input(path):
+    import _winapi
+    import msvcrt
+
+    share_read = 0x00000001
+    handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, share_read, _winapi.NULL,
+                               _winapi.OPEN_EXISTING, _winapi.FILE_FLAG_OVERLAPPED, _winapi.NULL)
+    try:
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        _winapi.CloseHandle(handle)
+        raise
+    try:
+        return os.fdopen(descriptor, "rb")
+    except (OSError, ValueError):
+        os.close(descriptor)
+        raise
+
+
 def remote_exchange(route, family, request, payload=None, *, check_cancelled=None, spool_dir=None):
     """Exchange one exact frame; cancellation never reads credentials or kills saved PIDs."""
     # Receiver-only installs need the frame API without the controller's SSH adapter.
@@ -168,9 +207,7 @@ def remote_exchange(route, family, request, payload=None, *, check_cancelled=Non
         check_cancelled()
     packet = transport_packet(pack(request, b"" if payload is None else payload), family, core_bound=core_bound)
     # spool_dir is operator-local storage, never a path taken from request metadata.
-    with TemporaryFile(dir=spool_dir) as source, TemporaryFile(dir=spool_dir) as output:
-        source.write(packet)
-        source.seek(0)
+    with packet_input(packet, spool_dir, node_ssh.WINDOWS) as source, TemporaryFile(dir=spool_dir) as output:
         try:
             node_ssh.run(route, "ssh", ("-T",), (command,), output, timeout=BLOCK_TIMEOUT_SECONDS, stdin=source)
         finally:
