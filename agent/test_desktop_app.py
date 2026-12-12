@@ -151,7 +151,7 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
                 owner.calls.append((node, deepcopy(payload)))
                 action = payload["action"]
                 if action == "inspect":
-                    if inspect_failure:
+                    if inspect_failure is True or callable(inspect_failure) and inspect_failure(node):
                         raise ValueError("Synthetic unavailable")
                     result = {"node_id": node, "helper_sha256": "b" * 64, "port": 24807, "revision": "c" * 64}
                     if occupied_port and (not legacy_client or node != owner.ids[2]):
@@ -222,6 +222,27 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.output.events[-1][2])
         self.assertEqual(self.output.events[-1][0], "failed")
         self.assertIn("Gruppo non disponibile", self.output.events[-1][1])
+
+    async def test_group_reconnects_failed_route_before_any_provision(self):
+        node = self.ids[-1]
+        ssh = {"host": "192.0.2.2", "user": "test", "identity_file": str(Path.cwd() / "test-key"),
+               "known_hosts_file": str(Path.cwd() / "test-host")}
+        self.document["nodes"][-1]["ssh"] = ssh
+
+        async def recover(_path, targets, _stop):
+            self.assertEqual(targets, [node])
+            self.assertEqual({payload["action"] for _, payload in self.calls}, {"inspect"})
+            ssh["host"] = "192.0.2.3"
+            return {"reconnect": [{"id": node, "state": "reconnected"}]}
+
+        with ExitStack() as stack:
+            self.patches(stack, inspect_failure=lambda target: target == node and ssh["host"] == "192.0.2.2",
+                         lost_desktop="timeout")
+            stack.enter_context(patch.object(app, "reconnect_nodes", side_effect=recover))
+            await asyncio.wait_for(app.run(self.stopped, self.output), 3)
+        self.assertEqual([payload["action"] for target, payload in self.calls if target == node][:3],
+                         ["inspect", "inspect", "provision"])
+        self.assertTrue(any(state == "ready" for state, _, _ in self.output.events))
 
     async def test_occupied_primary_port_is_replaced_for_all_three_members(self):
         with ExitStack() as stack:

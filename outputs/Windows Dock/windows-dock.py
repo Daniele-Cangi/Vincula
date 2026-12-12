@@ -1482,10 +1482,12 @@ class DockWindow(Gtk.ApplicationWindow):
         add(page, self.node_access_controls)
         actions = Gtk.Box(spacing=8)
         self.add_device = action_button("Aggiungi dispositivo", self.open_device_window, True)
+        self.node_reconnect = action_button("Rileva e riconnetti nodi",
+                                            lambda *_args: self.catalog_request({"action": "reconnect"}))
         self.node_edit = action_button("Modifica", lambda *_args: self.edit_node(self.selected_node()))
         self.node_remove = action_button("Rimuovi", self.remove_node)
         self.node_refresh = action_button("Aggiorna", lambda *_args: self.catalog_request({"action": "list"}))
-        for button in (self.add_device, self.node_edit, self.node_remove, self.node_refresh):
+        for button in (self.add_device, self.node_reconnect, self.node_edit, self.node_remove, self.node_refresh):
             add(actions, button)
         add(page, actions)
         invitations = Gtk.Box(spacing=8)
@@ -1520,6 +1522,7 @@ class DockWindow(Gtk.ApplicationWindow):
         self.node_remove.set_sensitive(available and selected is not None and registry is not None
                                        and selected["id"] != registry["local"])
         self.node_refresh.set_sensitive(not self.nodes_busy)
+        self.node_reconnect.set_sensitive(not self.nodes_busy and self.group_session is None)
         self.node_list.set_sensitive(not self.nodes_busy)
         self.node_desktop.set_sensitive(available and registry is not None and self.group_session is None
                                         and not self.group_uncertain)
@@ -1604,12 +1607,16 @@ class DockWindow(Gtk.ApplicationWindow):
         if registry is None:
             self.nodes_status.set_text("Profilo a due PC. Registra questo computer per creare il catalogo.")
             return
+        reconnect = {row["id"]: row["state"] for row in reply.get("reconnect", ())}
+        results = {"reachable": "Raggiungibile", "reconnected": "Riconnesso",
+                   "unreachable": "Non raggiungibile", "manual": "Profilo SSH esistente"}
         local_iterator = None
         for node in registry["nodes"]:
             local = node["id"] == registry["local"]
             network = "Questo dispositivo" if local else node.get("ssh", {}).get("network", "")
             if not network:
                 network = "Profilo SSH esistente" if node.get("legacy_route") else "SSH" if node.get("ssh") else "Da configurare"
+            network = results.get(reconnect.get(node["id"]), network)
             iterator = self.node_store.append([node["label"],
                                                "Windows" if node["family"] == "windows" else "Linux",
                                                node["id"], network, node])
@@ -1619,13 +1626,14 @@ class DockWindow(Gtk.ApplicationWindow):
                 self.node_list.get_selection().select_iter(iterator)
         if self.selected_node() is None and local_iterator is not None:
             self.node_list.get_selection().select_iter(local_iterator)
-        self.nodes_status.set_text(f"{len(registry['nodes'])} computer nel catalogo.")
+        self.nodes_status.set_text(reply.get("reconnect_message", f"{len(registry['nodes'])} computer nel catalogo."))
 
     def catalog_request(self, payload, success=None, failure=None):
         if self.nodes_busy:
             return
         self.nodes_busy = True
-        self.nodes_status.set_text("Aggiornamento del catalogo…")
+        self.nodes_status.set_text("Rilevamento dei nodi del catalogo…" if payload["action"] == "reconnect"
+                                   else "Aggiornamento del catalogo…")
         self.catalog_buttons()
 
         def work():

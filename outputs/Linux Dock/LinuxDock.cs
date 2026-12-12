@@ -969,7 +969,7 @@ internal static class NodeCatalog
                 match => "\\u" + ((int)match.Value[0]).ToString("x4"));
             process.StandardInput.Write(payload);
             process.StandardInput.Close();
-            int timeout = action == "enrollment_check" || action == "setup_apply" ? 75 : 15;
+            int timeout = action == "reconnect" ? 115 : action == "enrollment_check" || action == "setup_apply" ? 75 : 15;
             if (!process.WaitForExit(timeout * 1000))
             {
                 process.Kill();
@@ -1060,7 +1060,7 @@ internal sealed class DockWindow : Form
     private string nodeAccessId, nodeAccessRevision;
     private Dictionary<string, object> nodeAccessResult;
     private bool nodeAccessLoaded, nodeAccessRunning;
-    private Button nodeEdit, nodeRemove, nodeRefresh, nodeDesktop, nodeImport, nodeExport, nodeCheck;
+    private Button nodeEdit, nodeRemove, nodeRefresh, nodeReconnect, nodeDesktop, nodeImport, nodeExport, nodeCheck;
     private readonly TabPage nodesPage;
     private NodeEditor nodeEditor;
     private DesktopEditor desktopEditor;
@@ -1519,7 +1519,9 @@ internal sealed class DockWindow : Form
         nodeEdit = ActionButton("Modifica", () => EditNode(SelectedNode()), false);
         nodeRemove = ActionButton("Rimuovi", RemoveNode, false);
         nodeRefresh = ActionButton("Aggiorna", () => StartCatalog(new Dictionary<string, object> { { "action", "list" } }), false);
-        actions.Controls.AddRange(new Control[] { device, nodeEdit, nodeRemove, nodeRefresh });
+        nodeReconnect = ActionButton("Rileva e riconnetti nodi",
+            () => StartCatalog(new Dictionary<string, object> { { "action", "reconnect" } }), false);
+        actions.Controls.AddRange(new Control[] { device, nodeReconnect, nodeEdit, nodeRemove, nodeRefresh });
         content.Controls.Add(actions, 0, 4);
         var invitations = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoSize = true };
         nodeImport = ActionButton("Importa invito", ImportInvitation, false);
@@ -1561,6 +1563,7 @@ internal sealed class DockWindow : Form
         nodeRemove.Enabled = available && selected != null && registry != null
             && NodeCatalog.Text(selected, "id") != NodeCatalog.Text(registry, "local");
         nodeRefresh.Enabled = !nodesBusy;
+        nodeReconnect.Enabled = !nodesBusy && managedSession == null;
         nodeList.Enabled = !nodesBusy;
         if (nodeDesktop != null)
         {
@@ -1663,6 +1666,11 @@ internal sealed class DockWindow : Form
             return;
         }
         var registry = NodeCatalog.Map(reply["registry"]);
+        object report;
+        var reconnect = reply.TryGetValue("reconnect", out report)
+            ? NodeCatalog.Items(report).Select(NodeCatalog.Map).ToDictionary(row => NodeCatalog.Text(row, "id"),
+                row => NodeCatalog.Text(row, "state"))
+            : new Dictionary<string, string>();
         ListViewItem localItem = null;
         foreach (object entry in NodeCatalog.Items(registry["nodes"]))
         {
@@ -1673,6 +1681,13 @@ internal sealed class DockWindow : Form
                 network = NodeCatalog.Text(NodeCatalog.Map(node["ssh"]), "network", "SSH");
             else if (!local && node.ContainsKey("legacy_route"))
                 network = "Profilo SSH esistente";
+            string routeState;
+            if (reconnect.TryGetValue(NodeCatalog.Text(node, "id"), out routeState))
+            {
+                if (routeState == "reachable") network = "Raggiungibile";
+                else if (routeState == "reconnected") network = "Riconnesso";
+                else if (routeState == "unreachable") network = "Non raggiungibile";
+            }
             var item = new ListViewItem(NodeCatalog.Text(node, "label"));
             item.SubItems.Add(NodeCatalog.Text(node, "family") == "windows" ? "Windows" : "Linux");
             item.SubItems.Add(NodeCatalog.Text(node, "id"));
@@ -1686,7 +1701,7 @@ internal sealed class DockWindow : Form
         }
         if (nodeList.SelectedItems.Count == 0 && localItem != null)
             localItem.Selected = true;
-        nodesStatus.Text = nodeList.Items.Count + " computer nel catalogo.";
+        nodesStatus.Text = NodeCatalog.Text(reply, "reconnect_message", nodeList.Items.Count + " computer nel catalogo.");
     }
 
     private async void StartCatalog(Dictionary<string, object> request, Action saved = null, Action<string> failed = null,
@@ -1695,7 +1710,8 @@ internal sealed class DockWindow : Form
         if (nodesBusy)
             return;
         nodesBusy = true;
-        nodesStatus.Text = "Aggiornamento del catalogo…";
+        nodesStatus.Text = NodeCatalog.Text(request, "action") == "reconnect"
+            ? "Rilevamento dei nodi del catalogo…" : "Aggiornamento del catalogo…";
         nodesStatus.ForeColor = Muted;
         SetCatalogButtons();
         try

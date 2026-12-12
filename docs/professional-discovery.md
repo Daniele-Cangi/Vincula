@@ -378,6 +378,29 @@ principale, le posizioni degli altri schermi e l’impostazione degli
 appunti. Modifica la disposizione e premi **Salva layout** prima di
 usare **Avvia gruppo**.
 
+Su Windows e Ubuntu, **Rileva e riconnetti nodi** verifica gli indirizzi
+dei nodi già registrati. **Avvia gruppo** esegue lo stesso controllo sui
+membri del layout prima di avviare Deskflow. Per un nodo associato a
+Discovery, Vincula usa il suo annuncio. Per una rotta SSH registrata
+prima dell'associazione, prova nell'ordine gli annunci compatibili, la
+cache dei vicini e la ricerca attiva sulle reti abilitate. Aggiorna
+l'indirizzo soltanto dopo aver verificato la chiave host e l'accesso SSH
+già registrati.
+
+Il server MCP verifica in background le rotte Wi-Fi IPv4 salvate senza
+un indirizzo sorgente esplicito, usando annunci e vicini. La ricerca
+attiva parte dalla GUI. Il cambio di indirizzo mantiene lo stesso UUID
+e la stessa associazione.
+
+Il candidato è stato collaudato sui tre PC. Da Windows e Ubuntu,
+il comando della GUI ha recuperato Kali usando copie del catalogo
+con un indirizzo obsoleto. Una sessione MCP su Kali ha recuperato
+entrambe le rotte da un'altra copia del catalogo e ha ottenuto risorse
+aggiornate da Ubuntu e Lenovo. I cataloghi in uso e le chiavi host
+registrate sono rimasti intatti. I cambi di indirizzo sono stati
+simulati nelle copie sulla rete attuale. Restano il cambio di rete
+fisico e la ripartenza di mouse, tastiera e appunti.
+
 Con il commit `4ef2a11`, il collaudo GTK ha usato il risultato di una
 vera associazione Discovery 0.13.0 e OpenSSH in loopback. Il nodo
 era già disponibile via MCP e aveva eseguito un lavoro Full. La

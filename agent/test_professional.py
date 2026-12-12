@@ -96,6 +96,7 @@ class ProfessionalTests(TestCase):
                                          {"name": "Ethernet", "address": "192.168.77.1"},
                                          {"name": "Disconnected", "address": "169.254.1.1"}]}
         candidate = {"label": "Kali", "instance": "fixture._vincula-disc._udp.local.", "status": "compatible",
+                     "endpoint": {"address": "192.168.10.3"},
                      "authorization": "not_associated"}
 
         def discovery_call(command, **options):
@@ -110,7 +111,7 @@ class ProfessionalTests(TestCase):
 
         from types import SimpleNamespace
         result = nearby_devices(SimpleNamespace(call=discovery_call))
-        self.assertEqual(result, {"inspected": 1, "failed": ["Ethernet"], "devices": [{
+        self.assertEqual(result, {"inspected": 1, "failed": ["Ethernet"], "addresses": ["192.168.10.3"], "devices": [{
             "name": "Kali", "instance": candidate["instance"], "network": "Wi-Fi",
             "bind": "192.168.10.2", "compatible": True,
         }]})

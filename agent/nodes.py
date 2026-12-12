@@ -414,6 +414,21 @@ def execute(request, path, *, fresh=False):
         return node_check_request(request, Path(path))
     if request["action"] in {"setup_plan", "setup_apply"}:
         return setup_request(request, Path(path))
+    if request["action"] == "reconnect":
+        from professional_revocation import reconnect
+
+        request_fields(request, {"node_ids"}, set())
+        targets = request.get("node_ids")
+        if targets is not None and (not isinstance(targets, list) or len(targets) > node_registry.MAX_NODES
+                                    or any(not isinstance(node, str) for node in targets)):
+            raise ValueError("Invalid node selection for route recovery.")
+        results = reconnect(Path(path), targets=None if targets is None else set(targets))
+        groups = [f"{sum(row['state'] == state for row in results)} {label}"
+                  for state, label in (("reachable", "raggiungibili"), ("reconnected", "riconnessi"),
+                                       ("unreachable", "non raggiungibili"), ("manual", "con profilo SSH precedente"))
+                  if any(row["state"] == state for row in results)]
+        return {**snapshot(path), "reconnect": results,
+                "reconnect_message": ", ".join(groups) + "." if groups else "Nessun nodo remoto nel catalogo."}
     return _execute_locked(request, Path(path), fresh=fresh)
 
 

@@ -192,14 +192,14 @@ def _dhcp_inventory(profile, plan):
     return "read", snapshot
 
 
-def local_inventory(state, *, dhcp_only=False):
+def local_inventory(state, *, dhcp_only=False, resolve_names=True, ipv4_only=False):
     from vincula_discovery import neighbors
     from vincula_discovery.cooperative import MAX_SEGMENTS, Plan, parse_plan
     from vincula_discovery.inventory import InventoryFilter, collect_inventory
     from vincula_discovery.network import interfaces, ipv6_interfaces
 
     links = list(interfaces())
-    if not dhcp_only:
+    if not dhcp_only and not ipv4_only:
         links.extend((name, address) for name, address, _ in ipv6_interfaces())
     segments = inventory_segments(links)
     snapshots = []
@@ -231,7 +231,7 @@ def local_inventory(state, *, dhcp_only=False):
     uncovered = any(source["status"] != "read" or source.get("interface_unavailable")
                     or source.get("segments_unavailable") for source in sources)
     rows = inventory_rows({"observations": [row for snapshot in snapshots for row in snapshot["observations"]]})
-    if not dhcp_only:
+    if not dhcp_only and resolve_names:
         _resolve_inventory_names(rows, links)
     return {"devices": rows, "available": any(source["status"] == "read" for source in sources),
             "partial": uncovered or any(snapshot["limits"]["limit_reached"] for snapshot in snapshots)
@@ -267,7 +267,7 @@ def arp_links():
     return []
 
 
-def active_arp(scope, cancelled):
+def active_arp(scope, cancelled, *, resolve_names=True):
     from vincula_discovery.inventory import normalize_mac
     from vincula_discovery.lan_arp import scan
 
@@ -281,7 +281,7 @@ def active_arp(scope, cancelled):
             rows.append({"address": str(address), "mac": mac, "status": "observed",
                          "interface": scope["interface"], "source": "arp-active",
                          "collected_at": row["collected_at"]})
-    if not cancelled():
+    if resolve_names and not cancelled():
         _resolve_inventory_names(rows, [(scope["interface"], IPv4Interface((scope["bind"], network.prefixlen)))],
                                  cancelled=cancelled)
     return {**result, "devices": rows}

@@ -3,17 +3,23 @@
 
 """Maintain authorized Professional routes and deliver key withdrawals."""
 
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from ipaddress import IPv4Address
 import json
 import os
+from pathlib import Path
 import subprocess
-from time import time
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic, time
 from uuid import uuid4
 
 import node_registry
 import node_ssh
 import nodes
-from professional import Discovery, observed_address, refresh_route, require
+import local_process
+from professional import Discovery, observed_address, publish_route, refresh_route, require
 import transfer_storage as storage
 
 
@@ -160,3 +166,173 @@ def _observed_nodes(controller, python, state):
     except RECOVERABLE:
         pass
     return {}
+
+
+def _reachable(route, entry, timeout):
+    if route.core_state_id is not None:
+        node_ssh.core_node_info(route, entry["id"], entry["family"])
+    else:
+        # A fixed exit status proves the saved host and account accepted SSH.
+        node_ssh.run(route, "ssh", ("-nT",), ("exit 0",), subprocess.DEVNULL, timeout=timeout)
+
+
+def _recover_unlinked(catalog, origin, entry, route, addresses, stopped):
+    import node_enrollment
+
+    pin_path = route.required_files[1]
+    pin_content = node_enrollment._pin_bytes(pin_path)
+    if not pin_content:
+        return "unreachable"
+    with TemporaryDirectory(prefix="vincula-desktop-route-") as directory:
+        pin = Path(directory).resolve() / "known_hosts"
+        pin.write_bytes(pin_content)
+        for address in addresses:
+            if stopped():
+                break
+            if address == route.destination:
+                continue
+            ssh = {**entry["ssh"], "host": address}
+            candidate = node_registry.ssh_route({**ssh, "known_hosts_file": str(pin)}, node_ssh.EMPTY_CONFIG, entry["id"])
+            try:
+                _reachable(candidate, entry, 3)
+            except RECOVERABLE:
+                continue
+            if publish_route(catalog, origin, entry, ssh, pin_path, pin_content, stopped):
+                return "reconnected"
+            break
+    return "unreachable"
+
+
+def _reconnect_addresses(source):
+    from professional_desktop import discovery_client
+
+    try:
+        discovery = discovery_client()
+    except ValueError:
+        if source != "neighbors" or not sys.platform.startswith("linux"):
+            raise
+        # A headless Linux controller may only have a Discovery publisher.
+        # Its existing kernel neighbors are sufficient as address candidates.
+        argv = ["/usr/sbin/ip", "-j", "-4", "neigh", "show"]
+        rows = json.loads(local_process.capture(argv, timeout=5, max_output=65536))
+        hosts = [row["dst"] for row in rows if row.get("lladdr")]
+        return _valid_reconnect_addresses(tuple(dict.fromkeys(hosts))[:64])
+    script = Path(__file__).resolve().with_name("professional_desktop.py")
+    argv = [str(discovery.python), "-IB", str(script), "reconnect-candidates"]
+    if source != "neighbors":
+        argv.append(f"--{source}")
+    raw = local_process.capture(argv, timeout=62 if source == "active" else 22, max_output=16384)
+    reply = json.loads(raw)
+    require(reply["state"] == "reconnect_candidates" and isinstance(reply["addresses"], list)
+            and len(reply["addresses"]) <= 64, "Invalid Discovery reconnect candidates.")
+    return _valid_reconnect_addresses(reply["addresses"])
+
+
+def _valid_reconnect_addresses(hosts):
+    valid = {}
+    for host in hosts:
+        require(isinstance(host, str), "Invalid Discovery address.")
+        address = IPv4Address(host)
+        if not (address.is_loopback or address.is_multicast or address.is_unspecified
+                or address.is_link_local or address == IPv4Address("255.255.255.255")):
+            valid[str(address)] = None
+    return tuple(valid)
+
+
+def reconnect(catalog, *, targets=None, stopped=lambda: False, sources=("presence", "neighbors", "active")):
+    """Verify configured routes and recover endpoints without changing trust."""
+    deadline = monotonic() + 95
+
+    def cancelled():
+        return stopped() or monotonic() >= deadline
+
+    document = nodes.snapshot(catalog)["registry"]
+    if document is None:
+        return []
+    entries = [entry for entry in document["nodes"] if entry["id"] != document["local"]
+               and (targets is None or entry["id"] in targets)]
+
+    def check(entry):
+        if "ssh" not in entry:
+            return "manual" if "legacy_route" in entry else "unreachable"
+        if cancelled():
+            return "unreachable"
+        try:
+            _reachable(_route(entry), entry, 4)
+        except RECOVERABLE:
+            return "unreachable"
+        return "reachable"
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        states = list(pool.map(check, entries))
+        missing = [entry for entry, state in zip(entries, states)
+                   if state == "unreachable" and "ssh" in entry]
+        linked = [entry for entry in missing if "discovery" in entry["ssh"]]
+        remaining = [entry for entry in missing if "discovery" not in entry["ssh"]]
+        providers = {}
+        associated = {}
+        for entry in linked:
+            if cancelled():
+                break
+            link = _route(entry).discovery
+            provider = (link.controller_id, link.python, link.state_directory)
+            if provider not in providers:
+                providers[provider] = _observed_nodes(*provider)
+            observation = providers[provider].get(link.node_id)
+            if observation is not None:
+                associated[entry["id"]] = observed_address(observation)
+
+        def recover_linked(entry):
+            try:
+                address = associated.get(entry["id"])
+                if address is not None and not cancelled() and refresh_route(
+                        catalog, document["local"], entry, _route(entry), address, cancelled):
+                    return "reconnected"
+            except RECOVERABLE:
+                pass
+            return "unreachable"
+
+        recovered = dict(zip((entry["id"] for entry in linked), pool.map(recover_linked, linked)))
+        checked = set()
+        for source in sources:
+            if not remaining or cancelled():
+                break
+            try:
+                addresses = tuple(address for address in _reconnect_addresses(source) if address not in checked)
+            except (*RECOVERABLE, local_process.CleanupUnconfirmed):
+                continue
+            checked.update(addresses)
+            if not addresses:
+                continue
+
+            def recover_unlinked(entry):
+                try:
+                    return _recover_unlinked(catalog, document["local"], entry, _route(entry), addresses, cancelled)
+                except RECOVERABLE:
+                    return "unreachable"
+
+            recovered.update(zip((entry["id"] for entry in remaining), pool.map(recover_unlinked, remaining)))
+            remaining = [entry for entry in remaining if recovered[entry["id"]] == "unreachable"]
+    return [{"id": entry["id"], "label": entry["label"], "state": recovered.get(entry["id"], state)}
+            for entry, state in zip(entries, states)]
+
+
+def reconcile_wifi(catalog, stopped=lambda: False):
+    """Repair enrolled Wi-Fi routes that predate a Discovery association."""
+    document = nodes.snapshot(catalog)["registry"]
+    if stopped() or document is None:
+        return
+    targets = set()
+    for entry in document["nodes"]:
+        ssh = entry.get("ssh", {})
+        if ((ssh.get("network") or "").casefold() not in {"wi-fi", "wifi"}
+                or "discovery" in ssh or "bind_address" in ssh):
+            continue
+        try:
+            IPv4Address(ssh["host"])
+        except ValueError:
+            continue
+        if _route(entry).configured():
+            targets.add(entry["id"])
+    if targets:
+        reconnect(catalog, targets=targets, stopped=stopped, sources=("presence", "neighbors"))

@@ -273,13 +273,45 @@ def group_port(facts, primary):
     return next((port for port in allowed[primary] if port in common and port in available), None)
 
 
+async def reconnect_nodes(path, targets, stopped):
+    script = Path(__file__).resolve().with_name("nodes.py")
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-B", str(script), "--desktop-catalog",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        env=dict(os.environ, VINCULA_NODE_REGISTRY=str(path)),
+        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+    request = json.dumps({"action": "reconnect", "node_ids": targets}).encode("ascii")
+    reply_task = asyncio.create_task(process.communicate(request))
+    try:
+        deadline = monotonic() + 115
+        while not reply_task.done():
+            if stopped.is_set():
+                raise _StopRequested()
+            if monotonic() >= deadline:
+                raise ValueError("Il rilevamento dei nodi non ha risposto.")
+            await asyncio.sleep(.05)
+        raw, _ = await reply_task
+        reply = json.loads(raw)
+        if process.returncode or reply.get("ok") is not True:
+            raise ValueError("Il rilevamento dei nodi non è disponibile.")
+        return reply
+    finally:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        await asyncio.gather(reply_task, return_exceptions=True)
+
+
 async def run(stopped, output):
     controller = transport = None
     stop_task = None
     failure_message = None
     pending = set()
     try:
-        before = nodes.snapshot(desktop_ssh.default_registry_path())
+        path = desktop_ssh.default_registry_path()
+        before = nodes.snapshot(path)
         catalog = registry(before["registry"])
         if catalog.desktop is None or catalog.get(catalog.desktop.primary).family != "windows":
             raise ValueError("Save a desktop group with Windows as its primary first.")
@@ -288,7 +320,7 @@ async def run(stopped, output):
             raise ValueError("Include this computer in the selected desktop group.")
         session = str(uuid4())
         requests = NodeRequests(catalog)
-        async def batch(payloads):
+        async def batch(payloads, *, observations=False):
             if stopped.is_set():
                 raise _StopRequested()
             tasks = [asyncio.create_task(requests(node, payloads[node])) for node in members]
@@ -298,7 +330,7 @@ async def run(stopped, output):
                     if stopped.is_set():
                         raise _StopRequested()
                     await asyncio.sleep(0.05)
-                results = await asyncio.gather(*tasks)
+                results = await asyncio.gather(*tasks, return_exceptions=observations)
                 return dict(zip(members, results))
             finally:
                 for task in tasks:
@@ -307,7 +339,27 @@ async def run(stopped, output):
                 await asyncio.gather(*tasks, return_exceptions=True)
                 pending.difference_update(tasks)
         output.send("starting", "Verifica dei nodi e dei componenti desktop installati…")
-        facts = await batch({node: {"action": "inspect", "node_id": node} for node in members})
+        inspection = {node: {"action": "inspect", "node_id": node} for node in members}
+        facts = await batch(inspection, observations=True)
+        failed = {node for node, fact in facts.items() if isinstance(fact, Exception)}
+        targets = [entry["id"] for entry in before["registry"]["nodes"]
+                   if entry["id"] in failed and entry["id"] != catalog.local_id and "ssh" in entry]
+        if targets:
+            output.send("starting", "Rilevamento dei collegamenti aggiornati per il gruppo…")
+            refreshed = await reconnect_nodes(path, targets, stopped)
+            if {row["state"] for row in refreshed["reconnect"]} & {"reachable", "reconnected"}:
+                updated = nodes.snapshot(path)
+                if updated["registry"] is None or updated["registry"]["desktop"] != before["registry"]["desktop"]:
+                    raise ValueError("Il layout è cambiato durante il rilevamento.")
+                before = updated
+                catalog = registry(before["registry"])
+                requests = NodeRequests(catalog)
+                facts = await batch(inspection, observations=True)
+                failed = {node for node, fact in facts.items() if isinstance(fact, Exception)}
+        if failed:
+            labels = ", ".join(catalog.get(node).label for node in sorted(failed))
+            failure_message = "Gruppo non disponibile. Verifica non riuscita su " + labels + "."
+            raise ValueError(failure_message)
         pin = desktop_ssh.implementation_digest()
         if any(row.get("node_id") != node or row.get("helper_sha256") != pin for node, row in facts.items()):
             raise ValueError("Desktop helpers differ from the installed release.")

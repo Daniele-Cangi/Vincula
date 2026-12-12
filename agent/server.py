@@ -58,6 +58,7 @@ def _literal_optional_text(value):
 OptionalLiteralText = Annotated[str, PlainValidator(_literal_optional_text, json_schema_input_type=str | None)]
 
 REVOCATION_SCAN_SECONDS = 30
+WIFI_RECONCILE_SECONDS = 75
 
 
 async def _reconcile_professional_access(stopped):
@@ -78,11 +79,22 @@ async def _server_lifespan(_server):
     stopped = Event()
     async with anyio.create_task_group() as tasks:
         tasks.start_soon(_reconcile_professional_access, stopped)
+        tasks.start_soon(_reconcile_wifi_routes, stopped)
         try:
             yield
         finally:
             stopped.set()
             tasks.cancel_scope.cancel()
+
+
+async def _reconcile_wifi_routes(stopped):
+    while not stopped.is_set():
+        try:
+            await anyio.to_thread.run_sync(professional_revocation.reconcile_wifi, nodes.registry_path(), stopped.is_set,
+                                           abandon_on_cancel=True)
+        except professional_revocation.RECOVERABLE:
+            pass
+        await anyio.sleep(WIFI_RECONCILE_SECONDS)
 
 
 mcp = MCPServer("vincula", instructions="Inspect Vincula nodes and execute work under each node owner's access policy.",

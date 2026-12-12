@@ -432,6 +432,11 @@ def refresh_route(catalog, origin, entry, route, address, stopped):
     observation = Discovery(link.python, link.state_directory).node(link.node_id)
     if observation["controller_id"] != link.controller_id or observed_address(observation["node"]) != address:
         return
+    return publish_route(catalog, origin, entry, candidate_ssh, pin_path, pin_content, stopped)
+
+
+def publish_route(catalog, origin, entry, candidate_ssh, pin_path, pin_content, stopped):
+    """Keep probes outside the edit lock and compare the saved trust before writing."""
     with nodes.edit_lock(catalog):
         current = nodes.snapshot(catalog)["registry"]
         if stopped() or current is None or current["local"] != origin:
@@ -441,6 +446,7 @@ def refresh_route(catalog, origin, entry, route, address, stopped):
             return
         current_entry["ssh"] = candidate_ssh
         nodes.save(catalog, current)
+        return True
 
 
 def update_mirror(client, path):

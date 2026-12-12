@@ -63,7 +63,7 @@ def request(payload):
     interpreter = os.environ.get("VINCULA_PYTHON") or sys.executable
     action = str(payload.get("action", ""))
     setup = action in ("setup_plan", "setup_apply")
-    timeout = 75 if action in ("enrollment_check", "setup_apply") else 15
+    timeout = {"enrollment_check": 75, "setup_apply": 75, "reconnect": 115}.get(action, 15)
     try:
         result = subprocess.run([interpreter, "-B", str(runtime_script(action.startswith("enrollment_") or setup,
                                 action in ("enrollment_check", "setup_apply"), setup)), "--desktop-catalog"], input=json.dumps(payload),

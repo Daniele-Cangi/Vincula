@@ -4,10 +4,11 @@
 from contextlib import ExitStack
 import json
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import time
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -105,6 +106,75 @@ class ProfessionalRevocationTests(TestCase):
         self.answer = {"result": {"protocol_version": 1, "node_id": self.entry["id"],
                                   "os_family": self.entry["family"], "state_id": ssh["core_state_id"]}}
         return observed
+
+    def unlinked_route(self):
+        ssh = self.entry["ssh"]
+        ssh.pop("discovery")
+        ssh.pop("core_state_id")
+        original_pin = Path(ssh["known_hosts_file"])
+        original_pin.write_bytes(b"existing pin")
+        Path(ssh["identity_file"]).write_text("existing identity")
+        self.catalog.write_text(json.dumps({"local": self.local["id"], "nodes": [self.local, self.entry]}))
+        return ssh, original_pin
+
+    def test_desktop_reconnect_checks_announcements_before_neighbor_cache(self):
+        ssh, original_pin = self.unlinked_route()
+        observed = []
+
+        def verify(route, program, flags, command, stdout, *, timeout):
+            self.assertEqual((program, flags, command), ("ssh", ("-nT",), ("exit 0",)))
+            self.assertEqual(route.required_files[1].read_bytes(), b"existing pin")
+            observed.append(route.destination)
+            if route.destination != "192.0.2.3":
+                raise subprocess.CalledProcessError(255, program)
+
+        with patch.object(revocation, "_reconnect_addresses", return_value=("192.0.2.2", "192.0.2.3")) as candidates, \
+                patch.object(revocation.node_ssh, "run", side_effect=verify):
+            report = nodes.execute({"action": "reconnect"}, self.catalog)
+        candidates.assert_called_once_with("presence")
+        self.assertEqual(observed, ["192.0.2.1", "192.0.2.2", "192.0.2.3"])
+        self.assertEqual(report["reconnect"][0]["state"], "reconnected")
+        self.assertEqual(report["registry"]["nodes"][1]["ssh"], {**ssh, "host": "192.0.2.3"})
+        self.assertEqual(original_pin.read_bytes(), b"existing pin")
+
+    def test_desktop_reconnect_uses_neighbor_cache_when_announcements_do_not_authenticate(self):
+        self.unlinked_route()
+        observed = []
+
+        def verify(route, *_args, **_kwargs):
+            observed.append(route.destination)
+            if route.destination != "192.0.2.4":
+                raise TimeoutError("Not the paired node")
+
+        sources = {"presence": ("192.0.2.2", "192.0.2.3"), "neighbors": ("192.0.2.3", "192.0.2.4")}
+        with patch.object(revocation, "_reconnect_addresses", side_effect=sources.__getitem__), \
+                patch.object(revocation.node_ssh, "run", side_effect=verify):
+            report = nodes.execute({"action": "reconnect"}, self.catalog)
+        self.assertEqual(report["reconnect"][0]["state"], "reconnected")
+        self.assertEqual(observed, ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"])
+
+    def test_core_reconciles_only_unbound_enrolled_wifi_without_active_arp(self):
+        self.unlinked_route()
+        ssh = self.entry["ssh"]
+        ssh["network"] = "Wi-Fi"
+        peers = [self.entry, {**self.entry, "id": str(uuid4()), "ssh": {**ssh, "bind_address": "192.0.2.10"}},
+                 {**self.entry, "id": str(uuid4()), "ssh": {**ssh, "network": None}}]
+        self.catalog.write_text(json.dumps({"local": self.local["id"], "nodes": [self.local, *peers]}))
+        with patch.object(revocation, "reconnect") as reconnect:
+            revocation.reconcile_wifi(self.catalog)
+        self.assertEqual(reconnect.call_args.kwargs["targets"], {self.entry["id"]})
+        self.assertEqual(reconnect.call_args.kwargs["sources"], ("presence", "neighbors"))
+
+    @skipUnless(sys.platform.startswith("linux"), "Linux neighbor provider")
+    def test_headless_core_reads_kernel_neighbors_without_discovery(self):
+        rows = [{"dst": "192.0.2.3", "lladdr": "02:00:00:00:00:03"}, {"dst": "192.0.2.9"},
+                {"dst": "127.0.0.1", "lladdr": "02:00:00:00:00:01"}]
+        with patch("professional_desktop.discovery_client", side_effect=ValueError("No Discovery runtime")), \
+                patch.object(revocation.local_process, "capture", return_value=json.dumps(rows)) as capture:
+            self.assertEqual(revocation._reconnect_addresses("neighbors"), ("192.0.2.3",))
+            with self.assertRaises(ValueError):
+                revocation._reconnect_addresses("active")
+        capture.assert_called_once_with(["/usr/sbin/ip", "-j", "-4", "neigh", "show"], timeout=5, max_output=65536)
 
     def test_move_updates_only_the_host_after_ssh_and_core_identity_proof(self):
         self.prepare_move()
