@@ -2,7 +2,8 @@
 [CmdletBinding(SupportsShouldProcess=$true)]
 param(
     [Parameter(Mandatory=$true)][string]$PolicyPath,
-    [switch]$Apply
+    [switch]$Apply,
+    [switch]$RequireAllPeers
 )
 $ErrorActionPreference = 'Stop'
 if ($Apply) {
@@ -210,6 +211,9 @@ try {
         } else {
             $link = $null
         }
+    }
+    if ($RequireAllPeers -and (!$link -or $rules.Count -ne (2 * @($policy.Peers.Values | Select-Object -Unique).Count))) {
+        throw 'Connect to an approved Wi-Fi network with all configured peers reachable before migrating.'
     }
     if ($reconcile) { Set-PairedRules $rules }
     [pscustomobject]@{approved_link=[bool]$link; rules=$rules} | ConvertTo-Json -Depth 4 -Compress

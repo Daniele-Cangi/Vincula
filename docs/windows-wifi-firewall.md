@@ -57,3 +57,11 @@ singola esecuzione è limitata a un minuto.
 L'installazione richiede `-PolicyPath`, `-PolicySha256` e
 `-ScriptSha256` per il comando di riconciliazione. Usare le impronte del
 pacchetto e del profilo revisionati prima dell'installazione.
+
+Su un computer con l'attività precedente **Vincula Wi-Fi Firewall**,
+aggiungere `-MigrateLegacy` a `-Apply`. La migrazione verifica l'azione
+e l'identità di servizio dell'attività precedente. Applica le nuove
+regole solo su una rete approvata con tutti i peer configurati
+raggiungibili. Dopo la registrazione disabilita e ferma l'attività
+precedente, conservandone la definizione. Le regole al di fuori del
+gruppo dedicato alla nuova attività rimangono in vigore.

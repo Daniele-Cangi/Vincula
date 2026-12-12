@@ -77,3 +77,27 @@ if ($task.Task.Principals.Principal.UserId -ne 'S-1-5-18' -or
     throw 'The task must use the protected inputs and run at boot, on network changes and every minute.'
 }
 Write-Output 'Scoped Wi-Fi task definition passed.'
+
+$legacyCheck = $source.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Assert-LegacyTask'
+}, $false)
+. ([scriptblock]::Create($legacyCheck.Extent.Text))
+$legacyRoot = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Vincula-WiFi'
+$legacy = @{
+    Actions = @(@{
+        Execute = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+        Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -PolicyPath "{1}" -Watch' -f
+            (Join-Path $legacyRoot 'refresh-windows-wifi-firewall.ps1'), (Join-Path $legacyRoot 'wifi-firewall.json')
+    })
+    Principal = @{UserId='SYSTEM'}
+}
+Assert-LegacyTask $legacy
+$legacy.Principal.UserId = 'different-user'
+try {
+    Assert-LegacyTask $legacy
+    throw 'Unexpected success'
+} catch {
+    if ($_.Exception.Message -notmatch 'supported legacy') { throw }
+}
+Write-Output 'Legacy Wi-Fi migration target validation passed.'

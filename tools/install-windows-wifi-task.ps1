@@ -4,10 +4,12 @@ param(
     [Parameter(Mandatory=$true)][string]$PolicyPath,
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$PolicySha256,
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ScriptSha256,
-    [switch]$Apply
+    [switch]$Apply,
+    [switch]$MigrateLegacy
 )
 $ErrorActionPreference = 'Stop'
 $taskName = 'Vincula Paired Wi-Fi'
+$legacyName = 'Vincula Wi-Fi Firewall'
 $root = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Vincula-WiFiPolicy'
 $source = Join-Path $PSScriptRoot 'refresh-windows-wifi-firewall.ps1'
 $scriptPath = Join-Path $root 'refresh-windows-wifi-firewall.ps1'
@@ -96,6 +98,21 @@ function Task-Xml {
 "@
 }
 
+function Assert-LegacyTask($task) {
+    $actions = @($task.Actions)
+    $systemPowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $legacyRoot = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Vincula-WiFi'
+    $legacyScript = Join-Path $legacyRoot 'refresh-windows-wifi-firewall.ps1'
+    $legacyPolicy = Join-Path $legacyRoot 'wifi-firewall.json'
+    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -PolicyPath "{1}" -Watch' -f
+        $legacyScript, $legacyPolicy
+    if ($actions.Count -ne 1 -or $actions[0].Execute -ne $systemPowerShell -or
+        $actions[0].Arguments -ne $arguments -or
+        $task.Principal.UserId -notin @('SYSTEM','NT AUTHORITY\SYSTEM','S-1-5-18')) {
+        throw 'The existing Wi-Fi task does not match the supported legacy installation.'
+    }
+}
+
 $scriptBytes = Read-PinnedFile $source $ScriptSha256 32768
 $policyBytes = Read-PinnedFile $PolicyPath $PolicySha256 16384
 $xml = Task-Xml
@@ -110,10 +127,15 @@ if ($Apply -and $PSCmdlet.ShouldProcess($taskName, 'Install the protected Wi-Fi 
     if (!$identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Installing the Wi-Fi task requires a local administrator.'
     }
-    foreach ($name in @($taskName,'Vincula Wi-Fi Firewall')) {
-        if (Get-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction SilentlyContinue) {
-            throw 'A Vincula Wi-Fi task already exists. Review it before installing another one.'
-        }
+    if (Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue) {
+        throw 'The paired Wi-Fi task is already installed.'
+    }
+    $legacy = Get-ScheduledTask -TaskPath '\' -TaskName $legacyName -ErrorAction SilentlyContinue
+    if ($legacy) {
+        if (!$MigrateLegacy) { throw 'Use -MigrateLegacy to replace the previous Wi-Fi task.' }
+        Assert-LegacyTask $legacy
+    } elseif ($MigrateLegacy) {
+        throw 'No legacy Wi-Fi task was found to migrate.'
     }
     if (!(Test-Path -LiteralPath $root)) {
         $acl = [Security.AccessControl.DirectorySecurity]::new()
@@ -125,9 +147,34 @@ if ($Apply -and $PSCmdlet.ShouldProcess($taskName, 'Install the protected Wi-Fi 
     Publish-Input $policyFile $policyBytes $PolicySha256 16384
 
     # Plan using only the verified copies. Failed policy validation cannot register a task.
-    $null = & $scriptPath -PolicyPath $policyFile
-    Register-ScheduledTask -TaskPath '\' -TaskName $taskName -Xml $definition.XmlText | Out-Null
-    [pscustomobject]@{task=$taskName; state='registered'; path=$root} | ConvertTo-Json -Compress
+    if ($legacy) {
+        $null = & $scriptPath -PolicyPath $policyFile -Apply -RequireAllPeers -Confirm:$false
+    } else {
+        $null = & $scriptPath -PolicyPath $policyFile
+    }
+    $registered = Register-ScheduledTask -TaskPath '\' -TaskName $taskName -Xml $definition.XmlText
+    if ($legacy) {
+        try {
+            # Keep the old task definition for rollback. Its existing rules are
+            # managed independently of the already applied paired rules.
+            if ($legacy.Settings.Enabled) {
+                Disable-ScheduledTask -InputObject $legacy | Out-Null
+            }
+            if ($legacy.State -eq 'Running') {
+                Stop-ScheduledTask -InputObject $legacy
+            }
+        } catch {
+            if ($legacy.Settings.Enabled) {
+                Enable-ScheduledTask -TaskPath '\' -TaskName $legacyName | Out-Null
+                if ($legacy.State -eq 'Running') {
+                    Start-ScheduledTask -TaskPath '\' -TaskName $legacyName
+                }
+            }
+            Unregister-ScheduledTask -InputObject $registered -Confirm:$false
+            throw
+        }
+    }
+    [pscustomobject]@{task=$taskName; state='registered'; path=$root; legacy_migrated=[bool]$legacy} | ConvertTo-Json -Compress
 } else {
     [pscustomobject]@{task=$taskName; state='validated'; path=$root; definition=$definition.XmlText} |
         ConvertTo-Json -Compress
