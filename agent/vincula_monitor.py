@@ -379,7 +379,7 @@ def main():
         parser.error("Choose an interval of 10 to 300 seconds.")
     if not 1024 <= args.prometheus_port <= 65535:
         parser.error("Choose a non-privileged Prometheus port.")
-    if not re.fullmatch(r"[1-9][0-9]{0,5}(?:MB|GB)", args.retention_size):
+    if not re.fullmatch(r"[1-9]\d{0,5}(?:MB|GB)", args.retention_size, re.ASCII):
         parser.error("Choose a positive retention size in MB or GB.")
     sys.path.insert(0, str(args.core_agent.resolve()))
     import server as core

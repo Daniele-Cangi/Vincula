@@ -90,6 +90,13 @@ cresciuta di 943 byte e occupava circa 256,4 MiB. La misura riguarda
 i due processi principali. I contatori I/O di processo includono
 più tipi di I/O e non attribuiscono il traffico SSH ai singoli nodi.
 
+Due raccolte dal Lenovo a 15 secondi di distanza hanno prodotto quattro
+richieste remote di risorse. I comandi inviati a Ubuntu e Kali occupavano
+360 byte complessivi e le risposte JSON 4.506 byte. La lettura del Lenovo
+era locale. Queste cifre misurano il payload applicativo. Il traffico
+effettivo include anche l'autenticazione SSH, la cifratura e i pacchetti
+di rete, che restano da misurare.
+
 ## Sviluppo dopo il checkpoint
 
 Il piano completo mantiene sette aree per la dashboard:
