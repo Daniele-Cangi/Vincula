@@ -36,8 +36,24 @@ restano sotto il controllo dell'operatore.
 ```
 
 La prima invocazione è in sola lettura. La seconda richiede una console
-amministrativa e riconcilia soltanto il gruppo dedicato. Per seguire
-automaticamente i cambi di rete serve collegare la riconciliazione
-a un servizio o task amministrativo con script e configurazione
-protetti. I primi collaudi usano l'anteprima sul Lenovo e conservano
-le regole in produzione.
+amministrativa e riconcilia soltanto il gruppo dedicato.
+
+## Avvio automatico
+
+L'[installatore del task](../tools/install-windows-wifi-task.ps1) verifica
+gli SHA-256 dello script e della configurazione prima di preparare
+l'attività. Senza `-Apply` il motore nativo di Utilità di pianificazione
+analizza la definizione e restituisce l'anteprima. Con `-Apply` il comando
+richiede l'autorizzazione amministrativa locale, pubblica i file in
+`%ProgramData%\Vincula-WiFiPolicy` con ACL per SYSTEM e Administrators
+e registra il task. Due istanze non possono operare in parallelo.
+
+L'attività ricalcola le regole all'avvio, agli eventi di connessione
+o disconnessione e ogni minuto. Il trigger periodico copre i cambi
+d'indirizzo che non producono un evento di rete. La durata di una
+singola esecuzione è limitata a un minuto.
+[Intervallo di ripetizione di Utilità di pianificazione](https://learn.microsoft.com/en-us/windows/win32/taskschd/taskschedulerschema-interval-repetitiontype-element)
+
+L'installazione richiede `-PolicyPath`, `-PolicySha256` e
+`-ScriptSha256` per il comando di riconciliazione. Usare le impronte del
+pacchetto e del profilo revisionati prima dell'installazione.

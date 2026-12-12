@@ -54,3 +54,26 @@ try {
     if ($_.Exception.Message -notmatch 'conflicts' -or $script:log.Count) { throw }
 }
 Write-Output 'Scoped paired-rule reconciliation passed.'
+
+$source = [System.Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $PSScriptRoot 'install-windows-wifi-task.ps1'), [ref]$tokens, [ref]$diagnostics)
+if ($diagnostics.Count) { throw ($diagnostics.Message -join '\n') }
+$definition = $source.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Task-Xml'
+}, $false)
+. ([scriptblock]::Create($definition.Extent.Text))
+$root = 'C:\ProgramData\Vincula & test'
+$scriptPath = Join-Path $root 'refresh-windows-wifi-firewall.ps1'
+$policyFile = Join-Path $root 'wifi-policy.json'
+[xml]$task = Task-Xml
+if ($task.Task.Principals.Principal.UserId -ne 'S-1-5-18' -or
+    $task.Task.Triggers.TimeTrigger.Repetition.Interval -ne 'PT1M' -or
+    !$task.Task.Triggers.EventTrigger.Subscription -or !$task.Task.Triggers.BootTrigger -or
+    $task.Task.Settings.MultipleInstancesPolicy -ne 'IgnoreNew' -or
+    $task.Task.Actions.Exec.WorkingDirectory -ne $root -or
+    !$task.Task.Actions.Exec.Arguments.Contains($scriptPath) -or
+    !$task.Task.Actions.Exec.Arguments.Contains($policyFile)) {
+    throw 'The task must use the protected inputs and run at boot, on network changes and every minute.'
+}
+Write-Output 'Scoped Wi-Fi task definition passed.'

@@ -12,7 +12,8 @@ if ($Apply) {
     }
 }
 
-Add-Type -TypeDefinition @'
+function Initialize-WifiProbe {
+    Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Concurrent;
 using System.Linq;
@@ -51,6 +52,7 @@ public static class VinculaWifiNeighbors {
     }
 }
 '@
+}
 
 function Canonical-Mac($value) {
     $normalized = [string]$value -replace '[-:]',''
@@ -197,6 +199,7 @@ function Set-PairedRules($desired) {
 $reconcile = $Apply -and $PSCmdlet.ShouldProcess('Vincula paired Wi-Fi', 'Reconcile managed firewall rules')
 try {
     $policy = Read-Policy
+    Initialize-WifiProbe
     $link = Approved-Link $policy
     $rules = @()
     if ($link) {
