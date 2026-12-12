@@ -6,7 +6,7 @@
 from dataclasses import dataclass
 from contextlib import contextmanager
 from functools import lru_cache, wraps
-from ipaddress import ip_address
+from ipaddress import IPv4Address, ip_address
 import json
 from pathlib import Path
 import re
@@ -132,6 +132,20 @@ class DiscoveryLink:
 
 
 @dataclass(frozen=True)
+class SSHAddress:
+    host: str
+    port: int
+    bind_address: str | None = None
+
+
+@dataclass(frozen=True)
+class SSHRelay:
+    node_id: str
+    connection: "Route"
+    target: SSHAddress
+
+
+@dataclass(frozen=True)
 class Route:
     destination: str
     options: tuple[str, ...]
@@ -139,6 +153,9 @@ class Route:
     network: str | None = None
     core_state_id: str | None = None
     discovery: DiscoveryLink | None = None
+    address: SSHAddress | None = None
+    alternate: "Route | None" = None
+    relay: SSHRelay | None = None
 
     def configured(self):
         return all(path.is_file() for path in self.required_files)
@@ -245,9 +262,10 @@ def alternate_ssh(data):
 def ssh_route(data, empty_config, node_id):
     if not isinstance(data, dict) or data.keys() - {
         "host", "user", "port", "identity_file", "identity_agent", "known_hosts_file", "bind_address", "network",
-        "core_state_id", "discovery", "alternate",
+        "core_state_id", "discovery", "alternate", "relay",
     }:
         raise ValueError("Invalid SSH route fields.")
+    alternate_route = None
     if "alternate" in data:
         alternate = data["alternate"]
         if ("discovery" in data or not isinstance(alternate, dict) or alternate.keys() - ENDPOINT_FIELDS
@@ -256,7 +274,8 @@ def ssh_route(data, empty_config, node_id):
                 or alternate["network"].strip().casefold() == data["network"].strip().casefold()):
             raise ValueError("An alternate SSH endpoint requires a different explicitly named network and the same trust.")
         candidate = alternate_ssh(data)
-        ssh_route({key: value for key, value in candidate.items() if key != "alternate"}, empty_config, node_id)
+        alternate_route = ssh_route({key: value for key, value in candidate.items()
+                                     if key not in {"alternate", "relay"}}, empty_config, node_id)
     host = host_address(data.get("host"))
     user, port = data.get("user"), data.get("port", 22)
     if not isinstance(user, str) or not ACCOUNT.fullmatch(user) or user.startswith("-"):
@@ -282,9 +301,43 @@ def ssh_route(data, empty_config, node_id):
                "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "UpdateHostKeys=no"]
     if "identity_agent" in data:
         options += identity_agent_options(data["identity_agent"], identity)
-    if data.get("bind_address") is not None:
-        options += ["-o", f"BindAddress={ip_address(data['bind_address'])}"]
-    return Route(host, tuple(options), (identity, known), network, state_id, link)
+    bind = str(ip_address(data["bind_address"])) if data.get("bind_address") is not None else None
+    if bind is not None:
+        options += ["-o", f"BindAddress={bind}"]
+    relay = ssh_relay(data["relay"], empty_config, node_id) if "relay" in data else None
+    if relay is not None:
+        if state_id is None:
+            raise ValueError("An SSH relay requires a fixed Core destination identity.")
+        IPv4Address(host)
+        if bind is not None:
+            IPv4Address(bind)
+        if alternate_route is not None:
+            IPv4Address(alternate_route.destination)
+            if alternate_route.address.bind_address is not None:
+                IPv4Address(alternate_route.address.bind_address)
+    return Route(host, tuple(options), (identity, known), network, state_id, link,
+                 SSHAddress(host, port, bind), alternate_route, relay)
+
+
+def ssh_relay(data, empty_config, node_id):
+    if not isinstance(data, dict) or data.keys() != {"node_id", "ssh", "target"}:
+        raise ValueError("An SSH relay requires a registered node, login and fixed target endpoint.")
+    relay_id, connection, target = data["node_id"], data["ssh"], data["target"]
+    if (not isinstance(relay_id, str) or str(UUID(relay_id)) != relay_id or relay_id == node_id or
+            not isinstance(connection, dict) or connection.keys() -
+            {"host", "port", "user", "identity_file", "identity_agent", "known_hosts_file", "bind_address", "network"} or
+            not isinstance(target, dict) or target.keys() != {"host", "port"}):
+        raise ValueError("Invalid single-hop SSH relay.")
+    relay_route = ssh_route(connection, empty_config, relay_id)
+    IPv4Address(relay_route.destination)
+    if relay_route.address.bind_address is not None:
+        IPv4Address(relay_route.address.bind_address)
+    port = target["port"]
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("The SSH relay target needs a valid TCP port.")
+    if not isinstance(target["host"], str):
+        raise ValueError("The SSH relay target requires an IP address.")
+    return SSHRelay(relay_id, relay_route, SSHAddress(str(IPv4Address(target["host"])), port))
 
 
 def configured_route(entry, legacy, empty_config, node_id, family):
@@ -357,6 +410,11 @@ def from_document(config, legacy, empty_config):
     registry = Registry(config["local"], (node_from_config(item, legacy, empty_config) for item in config["nodes"]))
     if registry.get(registry.local_id).family != legacy.get(legacy.local_id).family:
         raise ValueError("The local node's OS family must match the running server.")
+    for node in registry.nodes:
+        relay = node.route.relay if node.route is not None else None
+        if relay is not None and (registry.get(relay.node_id).node_id != relay.node_id or
+                                  relay.node_id == registry.local_id):
+            raise ValueError("A relay must be a different registered remote node.")
     registry.desktop = desktop_from_config(config.get("desktop"), registry)
     return registry
 

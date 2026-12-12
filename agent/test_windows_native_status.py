@@ -13,9 +13,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+# The server loads its Core adapters from their installed paths during import.
+import server
 import node_registry
 import node_ssh
-import server
 import windows_native_status as native
 
 
@@ -189,6 +190,30 @@ class NativeStatusTests(unittest.TestCase):
         with patch.object(node_ssh, "run", side_effect=run):
             with self.assertRaisesRegex(ValueError, "exceeds"):
                 node_ssh.json_command(None, "fixed", output_limit=16384, timeout=3)
+
+    def test_windows_core_json_uses_a_stdin_pipe_for_the_framed_request(self):
+        payload = b'00000016\n{"action":"node-info"}'
+
+        def run(route, program, flags, args, output, *, timeout, input_bytes):
+            self.assertEqual(flags, ("-T",))
+            self.assertEqual(args, (node_ssh.CORE_RPC_COMMAND,))
+            self.assertEqual(input_bytes, payload)
+            output.write(b'{"result":true}')
+
+        with patch.object(node_ssh, "WINDOWS", True), \
+                patch.object(node_ssh, "packet_input", side_effect=AssertionError("Must not use an inherited file")), \
+                patch.object(node_ssh, "run", side_effect=run):
+            self.assertEqual(node_ssh.json_command(None, node_ssh.CORE_RPC_COMMAND, input_data=payload),
+                             {"result": True})
+
+
+class TimedPipeTests(unittest.TestCase):
+    def test_pipe_deadline_also_bounds_a_child_that_never_reads_stdin(self):
+        argv = [sys.executable, "-IB", "-c", "import time; time.sleep(8)"]
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            node_ssh._run_with_timed_pipe(argv, b"x" * (4 * 1024 * 1024), 0.25, {})
+        self.assertLess(time.monotonic() - started, 5)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Read-only native Windows API")

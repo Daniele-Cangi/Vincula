@@ -86,6 +86,46 @@ completa. La misura riguarda 512 KiB di input logici per caso con copia e
 comprende le operazioni MCP e di pubblicazione.
 [Ricevute delle prove con copia](collaudi/2026-12-12-native-cpu-mcp-benchmark-copy.json).
 
+### Misura su Ethernet e Wi-Fi del 12 dicembre
+
+ASUS TUF ha coordinato la prova con il Lenovo sulla Ethernet dedicata e
+Kali via Wi-Fi. Il runner ha usato un profilo MCP di prova e i worker
+esistenti. Gli input erano già locali. Per ripetere la misura con lo stesso
+ordine di prove, usare il runner della revisione associata al report senza
+`--copy-roots`.
+
+```sh
+python3 tools/benchmark_mcp.py --config /percorso/profilo-di-prova.toml \
+  --nodes ubuntu windows kali --rounds 3 --report report-cpu-rete-mista.json
+```
+
+| Modalità | Durata mediana dal coordinatore |
+| --- | ---: |
+| Seriale su ASUS TUF | 32,165 s |
+| Parallelo su ASUS TUF | 15,177 s |
+| Distribuito sui tre PC | 19,523 s |
+
+I nove casi e la pulizia delle tre cartelle sono stati verificati. Kali
+ha terminato per ultimo in ogni caso distribuito, con 16,25–23,87 s di
+calcolo locale. Queste durate comprendono esecuzione e coordinamento e
+non consentono di isolare il costo della rete. Il collaudo con tutti e
+tre i PC su Ethernet è ancora da eseguire.
+
+Una prova separata ha diviso lo stesso carico in 30 blocchi, assegnandone
+12 ad ASUS TUF, 11 a Lenovo e 7 a Kali. Il piano replicato ha completato
+il lavoro verificato in 21,445 s. Calibrazione e anteprima hanno
+richiesto rispettivamente 8,059 s e 1,402 s, misurate a parte.
+
+Quattro esecuzioni successive hanno riutilizzato la stessa ripartizione,
+gli stessi comandi e gli stessi limiti. La mediana con avvio diretto e
+lettura dei job è stata di 12,219 s. Con invio del piano replicato e
+lettura dei risultati è stata di 16,944 s. La differenza include
+scritture, letture delle repliche e API di attesa diverse. I tempi
+escludono anteprima e calibrazione. Tutti i risultati sono stati
+verificati.
+
+[Ricevute, tempi dei singoli casi e hash degli input](collaudi/2026-12-12-native-cpu-mixed-network.json).
+
 ## Protocollo di riferimento
 
 Il confronto misura la stessa attività in tre modalità: seriale su Ubuntu (S),

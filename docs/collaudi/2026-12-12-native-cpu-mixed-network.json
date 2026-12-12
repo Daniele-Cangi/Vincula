@@ -1,0 +1,417 @@
+{
+  "topology": {
+    "coordinator": "ubuntu",
+    "ethernet": [
+      "ubuntu",
+      "windows"
+    ],
+    "wifi": [
+      "kali"
+    ]
+  },
+  "fixed_partition": {
+    "runtime_revision": "3b627ff0fd4755d50f4d48d6bfd97216384feae0",
+    "raw_report_sha256": "5a54bdd057c91f314487f4b5218310b929dd34c0995fe16f41ec560f28e65e0e",
+    "program_sha256": {
+      "benchmark_cpu.py": "014621b47f9d81a936190211fa722b5e38a601cc4a6c3f33c22aaca9c74a0033",
+      "benchmark_parallel.py": "0e7bb5fa2f5e72073743890e23c415b701b69111c4793e6a35ee41be31915237"
+    },
+    "input_sha256": [
+      "2b9958ceac22d5844cb4f17cbb1c09e28d2d5d869ea6271e9fabacb83dde4a49",
+      "ab21faa5944728b2b5ef6a093011ae6ab2db59938faf2e20b8b3dfc34c051ed7",
+      "45abf0b8f1dc3f0fc577b5ba3c4a954ee3b86347ebb4c957f9e790d8482885c9"
+    ],
+    "setup": [
+      {
+        "node": "ubuntu",
+        "job_id": "dd510224-8312-4c64-bef8-8b89b60a93d6",
+        "elapsed_s": 0.8258218880000641,
+        "exit_code": 0
+      },
+      {
+        "node": "windows",
+        "job_id": "fdb4f44b-1e44-4ef5-b75a-69e39ae236f7",
+        "elapsed_s": 3.272308695999527,
+        "exit_code": 0
+      },
+      {
+        "node": "kali",
+        "job_id": "604cd268-83ab-4e17-ace7-fed9f7ac2d29",
+        "elapsed_s": 3.4405490900026052,
+        "exit_code": 0
+      }
+    ],
+    "cases": [
+      {
+        "mode": "S",
+        "elapsed_s": 31.367004225998244,
+        "verified": true,
+        "jobs": [
+          {
+            "node": "ubuntu",
+            "job_id": "97fc1591-5c85-47fd-aede-e851ccd5ea4c",
+            "elapsed_s": 31.366789809999318,
+            "exit_code": 0,
+            "timings": {
+              "read_s": 0.005300473003444495,
+              "compute_s": 30.512998628997593,
+              "cpu_s": 30.473694854999998,
+              "worker_wall_s": 30.51923715399971,
+              "python": "3.14.4",
+              "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43"
+            }
+          }
+        ]
+      },
+      {
+        "mode": "L",
+        "elapsed_s": 15.614206625999941,
+        "verified": true,
+        "jobs": [
+          {
+            "node": "ubuntu",
+            "job_id": "ed79968d-b320-4cb0-ac01-2deb7746b5ea",
+            "elapsed_s": 15.613802588999533,
+            "exit_code": 0,
+            "timings": {
+              "parent_cpu_s": 0.0029683880000000024,
+              "parent_envelope_wall_s": 14.59228078399974,
+              "children_launch_span_s": 0.004907400001684437,
+              "python": "3.14.4",
+              "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43"
+            }
+          }
+        ]
+      },
+      {
+        "mode": "D",
+        "elapsed_s": 27.36146472100154,
+        "verified": true,
+        "jobs": [
+          {
+            "node": "ubuntu",
+            "job_id": "2e5bef5e-3604-4e99-89e0-f122459fa86a",
+            "elapsed_s": 7.773464177000278,
+            "exit_code": 0,
+            "timings": {
+              "read_s": 0.002037090998783242,
+              "compute_s": 6.641905583997868,
+              "cpu_s": 6.5899226010000005,
+              "worker_wall_s": 6.644240831999923,
+              "python": "3.14.4",
+              "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43"
+            }
+          },
+          {
+            "node": "windows",
+            "job_id": "608021fa-7137-4a83-b26c-b6a7514e9055",
+            "elapsed_s": 11.346484599998803,
+            "exit_code": 0,
+            "timings": {
+              "read_s": 0.0404804999998305,
+              "compute_s": 8.711469900008524,
+              "cpu_s": 8.0625,
+              "worker_wall_s": 8.752580000000307,
+              "python": "3.14.7",
+              "platform": "Windows-11-10.0.26300-SP0"
+            }
+          },
+          {
+            "node": "kali",
+            "job_id": "b94c3fe0-2dd5-4bf5-ac8f-c405a8a7919e",
+            "elapsed_s": 27.360619070997927,
+            "exit_code": 0,
+            "timings": {
+              "read_s": 0.0013196050058468245,
+              "compute_s": 23.86763039899961,
+              "cpu_s": 20.480729834,
+              "worker_wall_s": 23.87015990800137,
+              "python": "3.14.10",
+              "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43"
+            }
+          }
+        ]
+      },
+      {
+        "mode": "D",
+        "elapsed_s": 19.52311585300049,
+        "verified": true,
+        "jobs": [
+          {
+            "node": "ubuntu",
+            "job_id": "2c770c66-4864-48d7-8f37-8ebdcb1c4314",
+            "elapsed_s": 8.13204187500014,
+            "exit_code": 0,
+            "timings": {
+              "read_s": 0.001806749998650048,
+              "compute_s": 7.045931770000607,
+              "cpu_s": 7.001556094000001,
+              "worker_wall_s": 7.048144582997338,
+              "python": "3.14.4",
+              "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43"
+            }
+          },
+          {
+            "node": "windows",
+            "job_id": "f9232c24-75ef-43ef-9266-26052f8a82fb",
+            "elapsed_s": 11.288405461000366,
+            "exit_code": 0,
+            "timings": {
+              "read_s": 0.0020090000034542754,
+              "compute_s": 8.662280399992596,
+              "cpu_s": 8.015625,
+              "worker_wall_s": 8.664570199995069,
+              "python": "3.14.7",
+              "platform": "Windows-11-10.0.26300-SP0"
+            }
+          },
+          {
+            "node": "kali",
+            "job_id": "452a94c7-8c66-4756-8cf6-51e8cff8e2fd",
+            "elapsed_s": 19.521919942999375,
+            "exit_code": 0,
+            "timings": {
+              "read_s": 0.0018562260011094622,
+              "compute_s": 17.23197784199874,
+              "cpu_s": 16.062871313000002,
+              "worker_wall_s": 17.23537199600105,
+              "python": "3.14.10",
+              "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43"
+            }
+          }
+        ]
+      },
+      {
+        "mode": "S",
+        "elapsed_s": 32.6867229290001,
+        "verified": true,
+        "jobs": [
+          {
+            "node": "ubuntu",
+            "job_id": "4a77d486-fea3-4175-85a7-a592bc1dc39f",
+            "elapsed_s": 32.68647750300079,
+            "exit_code": 0,
+            "timings": {
+              "read_s": 0.005342656004359014,
+              "compute_s": 31.437852431001374,
+              "cpu_s": 31.314208883,
+              "worker_wall_s": 31.44399191699995,
+              "python": "3.14.4",
+              "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43"
+            }
+          }
+        ]
+      },
+      {
+        "mode": "L",
+        "elapsed_s": 15.177240388002247,
+        "verified": true,
+        "jobs": [
+          {
+            "node": "ubuntu",
+            "job_id": "2f0cd475-0d6b-4dd0-81c6-edea4738e891",
+            "elapsed_s": 15.176960389002488,
+            "exit_code": 0,
+            "timings": {
+              "parent_cpu_s": 0.002949537000000002,
+              "parent_envelope_wall_s": 14.042566427000565,
+              "children_launch_span_s": 0.005938620000961237,
+              "python": "3.14.4",
+              "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43"
+            }
+          }
+        ]
+      },
+      {
+        "mode": "L",
+        "elapsed_s": 14.81181147100142,
+        "verified": true,
+        "jobs": [
+          {
+            "node": "ubuntu",
+            "job_id": "4878307b-cae7-45f1-b50c-d061e5d8606b",
+            "elapsed_s": 14.811558921999676,
+            "exit_code": 0,
+            "timings": {
+              "parent_cpu_s": 0.002772099,
+              "parent_envelope_wall_s": 13.802882577998389,
+              "children_launch_span_s": 0.007030533997749444,
+              "python": "3.14.4",
+              "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43"
+            }
+          }
+        ]
+      },
+      {
+        "mode": "D",
+        "elapsed_s": 18.155534436999005,
+        "verified": true,
+        "jobs": [
+          {
+            "node": "ubuntu",
+            "job_id": "ef9ab184-d5fc-4081-bdc1-bc87254d4f5a",
+            "elapsed_s": 7.3190419640013715,
+            "exit_code": 0,
+            "timings": {
+              "read_s": 0.002123834001395153,
+              "compute_s": 6.213894808999612,
+              "cpu_s": 6.21041313,
+              "worker_wall_s": 6.216325669000071,
+              "python": "3.14.4",
+              "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43"
+            }
+          },
+          {
+            "node": "windows",
+            "job_id": "e8a7d7ac-7750-44e0-b1b4-1cad9eff1448",
+            "elapsed_s": 11.823469209997711,
+            "exit_code": 0,
+            "timings": {
+              "read_s": 0.0023252999963006005,
+              "compute_s": 8.790440900003887,
+              "cpu_s": 7.953125,
+              "worker_wall_s": 8.793030599990743,
+              "python": "3.14.7",
+              "platform": "Windows-11-10.0.26300-SP0"
+            }
+          },
+          {
+            "node": "kali",
+            "job_id": "ba5dc9d6-6b9a-49d1-9eb0-fd15229f5d65",
+            "elapsed_s": 18.15473327699874,
+            "exit_code": 0,
+            "timings": {
+              "read_s": 0.0017796979955164716,
+              "compute_s": 16.250140853997436,
+              "cpu_s": 15.429799323000001,
+              "worker_wall_s": 16.252844041999197,
+              "python": "3.14.10",
+              "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43"
+            }
+          }
+        ]
+      },
+      {
+        "mode": "S",
+        "elapsed_s": 32.165499811999325,
+        "verified": true,
+        "jobs": [
+          {
+            "node": "ubuntu",
+            "job_id": "4b9ddc51-8635-4158-9f41-fbcd0968c4d9",
+            "elapsed_s": 32.16520263300117,
+            "exit_code": 0,
+            "timings": {
+              "read_s": 0.005549737994442694,
+              "compute_s": 31.26794498899835,
+              "cpu_s": 31.261880202,
+              "worker_wall_s": 31.274410148998868,
+              "python": "3.14.4",
+              "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43"
+            }
+          }
+        ]
+      }
+    ],
+    "cleanup": [
+      {
+        "node": "ubuntu",
+        "job_id": "d08c7537-7142-41c2-a63d-762b492a930b",
+        "elapsed_s": 1.1247464009975374,
+        "exit_code": 0
+      },
+      {
+        "node": "windows",
+        "job_id": "791c4003-9ea7-4206-9bf5-e940171f37ca",
+        "elapsed_s": 3.5095355449993804,
+        "exit_code": 0
+      },
+      {
+        "node": "kali",
+        "job_id": "f07266af-bafe-4817-9967-c25b6e28fbee",
+        "elapsed_s": 2.9826197440015676,
+        "exit_code": 0
+      }
+    ],
+    "median_seconds": {
+      "S": 32.165499811999325,
+      "L": 15.177240388002247,
+      "D": 19.52311585300049
+    }
+  },
+  "weighted_partition": {
+    "plan_id": "af57121f-1d61-4b6c-bbe9-25b4cc072447",
+    "manifest_sha256": "9b8c7306b4f59c2de6df18e7bd38144ed9149bb05d46fb00d672d756879b9500",
+    "prime_counts": [
+      78498,
+      70435,
+      67883
+    ],
+    "verified": true,
+    "elapsed_s": 21.444513069000095,
+    "preview_s": 1.4019938900019042,
+    "calibration_s": 8.059418318000098,
+    "nodes": {
+      "ubuntu": {
+        "blocks": 12,
+        "predicted_compute_s": 12.14210762995208,
+        "compute_s": 13.046014250001463
+      },
+      "windows": {
+        "blocks": 11,
+        "predicted_compute_s": 9.39098599992576,
+        "compute_s": 9.329622100005508
+      },
+      "kali": {
+        "blocks": 7,
+        "predicted_compute_s": 9.73107453164127,
+        "compute_s": 10.537168869996094
+      }
+    }
+  },
+  "weighted_direct_vs_replicated": {
+    "verified": true,
+    "median_seconds": {
+      "direct": 12.218880068001454,
+      "replicated": 16.9440665154998
+    },
+    "cases": [
+      {
+        "mode": "direct",
+        "elapsed_s": 11.589576501002739,
+        "nodes": [
+          "kali",
+          "ubuntu",
+          "windows"
+        ]
+      },
+      {
+        "mode": "replicated",
+        "elapsed_s": 16.459762587001023,
+        "nodes": [
+          "kali",
+          "ubuntu",
+          "windows"
+        ]
+      },
+      {
+        "mode": "replicated",
+        "elapsed_s": 17.428370443998574,
+        "nodes": [
+          "kali",
+          "ubuntu",
+          "windows"
+        ]
+      },
+      {
+        "mode": "direct",
+        "elapsed_s": 12.848183635000169,
+        "nodes": [
+          "kali",
+          "ubuntu",
+          "windows"
+        ]
+      }
+    ]
+  }
+}

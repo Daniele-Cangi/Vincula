@@ -195,6 +195,7 @@ class Node(BaseModel):
     network: str | None
     local: bool
     availability: Availability
+    connection_path: node_ssh.ConnectionPath | None = None
 
 
 class Inventory(BaseModel):
@@ -297,10 +298,12 @@ def node_status(node):
         return NodeStatus(**metadata, availability="not_configured", metrics=None)
     try:
         if not is_local and node.route.core_state_id is not None:
-            worker = node_ssh.core_node_info(node.route, node.node_id, node.family).get("worker")
+            observed = []
+            worker = node_ssh.core_node_info(node.route, node.node_id, node.family, on_path=observed.append).get("worker")
             available = (isinstance(worker, dict) and worker.get("fresh") is True
                          and worker.get("protocol_version") == jobs.resource_policy.PROTOCOL_VERSION)
-            return NodeStatus(**metadata, availability="available" if available else "unavailable", metrics=None)
+            return NodeStatus(**metadata, availability="available" if available else "unavailable", metrics=None,
+                              connection_path=observed[0] if observed else None)
         metrics = read_metrics(node, is_local)
     except (windows_ssh.LinkError, OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
         # Keep private paths, account names and SSH diagnostics off the MCP connection.

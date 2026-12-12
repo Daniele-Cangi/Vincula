@@ -169,27 +169,39 @@ class TransferRemoteTests(unittest.TestCase):
         self.assertEqual(len(streams), 2)
         self.assertTrue(all(stream.closed for stream in streams))
 
-    def test_windows_controller_uses_overlapped_input_and_removes_it_on_failure(self):
-        requests = []
-        payload = b"\x00\xff\n"
+    def test_windows_controller_pipes_full_block_and_closes_response_on_failure(self):
+        outputs = []
+        payload = b"\x00\xff" * (wire.BLOCK_BYTES // 2)
 
         def failed(route, program, flags, args, output, **options):
-            source = options["stdin"]
-            path = Path(source.name)
-            self.assertEqual(source.mode, "rb")
-            self.assertEqual(path.parent.parent, Path(spool))
-            self.assertEqual(path.read_bytes(), wire.pack({"index": 2}, payload))
-            self.assertEqual(wire.read(source), ({"index": 2}, payload))
-            requests.append(path)
+            self.assertEqual(wire.read(BytesIO(options["input_bytes"])), ({"index": 2}, payload))
+            outputs.append(output)
             raise subprocess.TimeoutExpired("fixed ssh", 30)
 
         with TemporaryDirectory() as spool, patch.object(node_ssh, "WINDOWS", True), \
-                patch.object(wire, "open_overlapped_input", lambda path: path.open("rb")), \
+                patch.object(wire, "packet_input", side_effect=AssertionError("Must not use an inherited file")), \
                 patch.object(node_ssh, "run", side_effect=failed):
             with self.assertRaises(subprocess.TimeoutExpired):
                 wire.remote_exchange(self.route, "linux", {"index": 2}, payload, spool_dir=spool)
-            self.assertEqual(len(requests), 1)
-            self.assertFalse(requests[0].parent.exists())
+            self.assertEqual(list(Path(spool).iterdir()), [])
+        self.assertEqual(len(outputs), 1)
+        self.assertTrue(outputs[0].closed)
+
+    def test_windows_controller_pipes_metadata_and_short_binary_blocks(self):
+        requests = {"operation": "block-read", "index": 2}
+
+        def exchange(route, program, flags, args, output, *, timeout, input_bytes):
+            self.assertEqual(flags, ("-T",))
+            self.assertTrue(stat.S_ISREG(os.fstat(output.fileno()).st_mode))
+            self.assertEqual(wire.read(BytesIO(input_bytes)), (requests, payload))
+            output.write(wire.pack({"result": {}}))
+
+        with patch.object(node_ssh, "WINDOWS", True), \
+                patch.object(wire, "packet_input", side_effect=AssertionError("Must not use an inherited file")), \
+                patch.object(node_ssh, "run", side_effect=exchange):
+            for payload in (b"", b"\x00\xff" * 128):
+                with self.subTest(length=len(payload)):
+                    self.assertEqual(wire.remote_exchange(self.route, "linux", requests, payload), ({"result": {}}, b""))
 
     @unittest.skipUnless(sys.platform == "win32", "requires native Windows overlapped file I/O")
     def test_windows_packet_opens_with_native_overlapped_flag(self):
