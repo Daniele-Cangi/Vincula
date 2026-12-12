@@ -13,6 +13,22 @@ GPU = "GPU-11111111-2222-4333-8444-555555555555"
 
 
 class WorkerResourcesTests(unittest.TestCase):
+    def test_network_aggregates_interfaces_without_exposing_their_identities(self):
+        with patch.object(sampling.sys, "platform", "linux"), patch.object(
+            sampling, "linux_network_interfaces", side_effect=[
+                [("3", (2, 4, 1, 0)), ("4", (6, 12, 0, 1))],
+                [("4", (7, 13, 0, 1)), ("3", (3, 5, 1, 0))],
+                [("4", (7, 13, 0, 1))],
+                [],
+            ],
+        ):
+            aggregate = sampling.network_counters()
+            self.assertEqual({key: aggregate[key] for key in sampling.NETWORK_FIELDS},
+                             {"rx_bytes": 8, "tx_bytes": 16, "rx_errors": 1, "tx_errors": 1})
+            self.assertEqual(aggregate["interface_set"], sampling.network_counters()["interface_set"])
+            self.assertNotEqual(aggregate["interface_set"], sampling.network_counters()["interface_set"])
+            self.assertIsNone(sampling.network_counters())
+
     def test_nvidia_uses_stable_identity_and_converts_mib_to_bytes(self):
         result = sampling.nvidia_observation((GPU + ", 1024, 512\n").encode())
         self.assertEqual(result, [{"id": GPU, "vram_total_bytes": 1073741824,

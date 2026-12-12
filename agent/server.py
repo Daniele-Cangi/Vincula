@@ -660,6 +660,14 @@ class CoreStorage(BaseModel):
     free_bytes: ResourceQuantity
 
 
+class NetworkCounters(BaseModel):
+    interface_set: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    rx_bytes: Annotated[int, Field(ge=0, strict=True)]
+    tx_bytes: Annotated[int, Field(ge=0, strict=True)]
+    rx_errors: Annotated[int, Field(ge=0, strict=True)]
+    tx_errors: Annotated[int, Field(ge=0, strict=True)]
+
+
 class NodeResources(BaseModel):
     node_id: NodeId
     os_family: Literal["linux", "windows"]
@@ -677,6 +685,7 @@ class NodeResources(BaseModel):
     hard_limits_enforced: dict[str, Literal[False]]
     request_round_trip_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
     core_storage: CoreStorage | None = None
+    network_counters: NetworkCounters | None = None
 
 
 async def node_resources(node_id):

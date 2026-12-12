@@ -42,11 +42,11 @@
           </table>
         </div>
       </section>
-      <section class="panel">
+      <section class="panel network-panel">
         <h2>Archiviazione e rete</h2>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Nodo</th><th>Spazio libero / totale sul volume Core</th><th>Tempo di risposta del Core</th></tr></thead>
+            <thead><tr><th>Nodo</th><th>Spazio libero / totale sul volume Core</th><th>Risposta del Core</th><th>Ricezione</th><th>Invio</th><th>Errori/s</th></tr></thead>
             <tbody id="network-nodes"></tbody>
           </table>
         </div>
@@ -79,7 +79,7 @@
       <div class="panel-head">
         <h2>Storico</h2>
         <div class="filters">
-          <label>Metrica <select id="metric"><option value="cpu">CPU</option><option value="memory">RAM</option><option value="vram">VRAM</option><option value="storage">Volume Core utilizzato</option><option value="rtt">Risposta del Core</option><option value="reserved">Slot prenotati</option></select></label>
+          <label>Metrica <select id="metric"><option value="cpu">CPU</option><option value="memory">RAM</option><option value="vram">VRAM</option><option value="storage">Volume Core utilizzato</option><option value="rtt">Risposta del Core</option><option value="reserved">Slot prenotati</option><option value="rx">Rete in ricezione</option><option value="tx">Rete in invio</option><option value="network_errors">Errori di rete</option></select></label>
           <label id="view-control">Vista <select id="history-view"><option value="lines">Serie temporali</option><option value="heatmap">Mappa del carico CPU</option></select></label>
           <label>Intervallo <select id="span"><option value="15m">15 minuti</option><option value="1h" selected>1 ora</option><option value="6h">6 ore</option><option value="24h">24 ore</option></select></label>
           <label>Nodo <select id="node"><option value="">Tutti</option></select></label>

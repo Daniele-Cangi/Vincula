@@ -64,6 +64,7 @@ class MonitorTests(unittest.TestCase):
             mode="full", native_execution_enabled=True,
             declared_consumption={"jobs": 3, "cpu_millis": 1250, "memory_bytes": 2048},
             policy=SimpleNamespace(max_jobs=4),
+            network_counters=None,
             core_storage=SimpleNamespace(model_dump=lambda: {"total_bytes": 2048, "free_bytes": 512, "used_bytes": 1024}),
             worker=SimpleNamespace(fresh=True, observation_fresh=True, observation=SimpleNamespace(
                 memory_total_bytes=1024, memory_available_bytes=512, observed_at=10, cpu_percent=0,
@@ -122,6 +123,35 @@ class MonitorTests(unittest.TestCase):
             self.assertIsNone(aged["nodes"][0][field])
         self.assertFalse(any("vram_" in line or "round_trip" in line or "reserved_" in line
                              for line in monitor.sample_lines(aged)))
+
+    def test_network_rates_discard_resets_missing_samples_and_interface_changes(self):
+        cache = monitor.Snapshot(15)
+
+        def sample(rx, tx, errors, scope="a"):
+            return {"id": "test", "state": "fresh", "network_counters": {
+                "interface_set": scope, "rx_bytes": rx, "tx_bytes": tx, "rx_errors": errors, "tx_errors": 0}}
+
+        with patch.object(monitor, "monotonic", side_effect=[10, 25, 40, 55, 70, 85, 100, 145, 160]):
+            cache.publish([sample(100, 200, 1)])
+            self.assertIsNone(cache.read()["nodes"][0].get("network"))
+            cache.publish([sample(400, 800, 4)])
+            snapshot = cache.read()
+            self.assertNotIn("network_counters", snapshot["nodes"][0])
+            self.assertEqual(snapshot["nodes"][0]["network"], {
+                "rx_bytes_per_second": 20.0, "tx_bytes_per_second": 40.0, "errors_per_second": 0.2})
+            self.assertIn('vincula_node_network_rx_bytes_per_second{node_id="test"} 20.0',
+                          list(monitor.sample_lines(snapshot)))
+            for row in (sample(0, 0, 0), sample(400, 800, 3, "b"),
+                        {"id": "test", "state": "unreachable"}, sample(900, 1100, 7, "b")):
+                cache.publish([row])
+                self.assertIsNone(cache.read()["nodes"][0].get("network"))
+            cache.publish([sample(1050, 1250, 7, "b")])
+            self.assertEqual(cache.read()["nodes"][0]["network"]["rx_bytes_per_second"], 10.0)
+            cache.publish([sample(1200, 1400, 7, "b")])
+            self.assertIsNone(cache.read()["nodes"][0].get("network"))
+            cache.publish([], error=True)
+            cache.publish([sample(1350, 1550, 7, "b")])
+            self.assertIsNone(cache.read()["nodes"][0].get("network"))
 
     def test_missing_gpu_memory_keeps_a_device_count_without_fake_vram(self):
         self.assertIsNone(monitor.gpu_summary(None))

@@ -36,7 +36,11 @@ MEASUREMENTS = {
     "rtt": "vincula_node_core_round_trip_seconds",
     "storage": "vincula_node_core_storage_used_bytes",
     "reserved": "vincula_node_reserved_jobs",
+    "rx": "vincula_node_network_rx_bytes_per_second",
+    "tx": "vincula_node_network_tx_bytes_per_second",
+    "network_errors": "vincula_node_network_errors_per_second",
 }
+NETWORK_FIELDS = ("rx_bytes", "tx_bytes", "rx_errors", "tx_errors")
 INTERVALS = {"15m": 900, "1h": 3600, "6h": 21600, "24h": 86400}
 SCRAPE_INSTANCE = "vincula-monitor"
 LOOPBACK = "127.0.0.1"
@@ -57,12 +61,30 @@ class Snapshot:
         self.nodes = []
         self.updated = None
         self.error = False
+        self.network_baselines = {}
+        self.sample_time = None
 
     def publish(self, nodes, error=False):
         with self.lock:
             self.error = error
-            if not error:
-                self.nodes, self.updated = nodes, time()
+            if error:
+                self.network_baselines.clear()
+                self.sample_time = None
+                return
+            now = monotonic()
+            elapsed = None if self.sample_time is None else now - self.sample_time
+            baselines, rows = {}, []
+            for node in nodes:
+                row = node.copy()
+                counters = row.pop("network_counters", None)
+                if counters is not None:
+                    baselines[node["id"]] = counters
+                    previous = self.network_baselines.get(node["id"])
+                    if elapsed is not None and 0 < elapsed <= self.interval * 2:
+                        row["network"] = network_rates(previous, counters, elapsed)
+                rows.append(row)
+            self.network_baselines, self.sample_time = baselines, now
+            self.nodes, self.updated = rows, time()
 
     def read(self):
         with self.lock:
@@ -70,10 +92,20 @@ class Snapshot:
             return {"updated_at": self.updated, "interval": self.interval, "collection_error": self.error,
                     "nodes": [{**node, "state": "stale", "cpu": None, "memory_total": None,
                                "memory_used": None, "gpu": None, "rtt": None, "storage": None, "jobs": None,
-                               "access_mode": None, "native_execution": None, "worker_fresh": None,
+                               "access_mode": None, "native_execution": None, "worker_fresh": None, "network": None,
                                "reserved": None, "reserved_cpu_millis": None, "reserved_memory_bytes": None}
                               if old and node["state"] in {"fresh", "worker_unavailable", "stale"}
                               else node for node in self.nodes]}
+
+
+def network_rates(previous, current, elapsed):
+    if previous is None or previous["interface_set"] != current["interface_set"]:
+        return None
+    rx, tx, rx_errors, tx_errors = (current[field] - previous[field] for field in NETWORK_FIELDS)
+    if min(rx, tx, rx_errors, tx_errors) < 0:
+        return None
+    return {"rx_bytes_per_second": rx / elapsed, "tx_bytes_per_second": tx / elapsed,
+            "errors_per_second": (rx_errors + tx_errors) / elapsed}
 
 
 def gpu_summary(devices):
@@ -114,6 +146,7 @@ def resource_fields(status):
               "reserved": usage.get("jobs"), "max_jobs": status.policy.max_jobs,
               "reserved_cpu_millis": usage.get("cpu_millis"), "reserved_memory_bytes": usage.get("memory_bytes"),
               "storage": status.core_storage.model_dump() if status.core_storage else None,
+              "network_counters": status.network_counters.model_dump() if status.network_counters else None,
               "state": "worker_unavailable"}
     if not worker or not worker.fresh:
         return fields
@@ -150,6 +183,8 @@ def sample_lines(snapshot):
             yield f"vincula_node_core_round_trip_seconds{{{label}}} {row['rtt']}"
         for field, value in (row.get("storage") or {}).items():
             yield f"vincula_node_core_storage_{field}{{{label}}} {value}"
+        for field, value in (row.get("network") or {}).items():
+            yield f"vincula_node_network_{field}{{{label}}} {value}"
         yield from workload_sample_lines(row, label)
 
 
