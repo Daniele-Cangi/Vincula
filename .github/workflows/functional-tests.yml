@@ -95,6 +95,9 @@ jobs:
       - name: Compile Python desktop entry points
         if: runner.os == 'Linux'
         run: python -m compileall -q "outputs/Windows Dock"
+      - name: Validate Monitor dashboard JavaScript
+        if: runner.os == 'Linux'
+        run: node --check monitor/dashboard.js
       - name: Build Windows desktop application
         if: runner.os == 'Windows' && !inputs.windows_terminal_only && !inputs.windows_background_only && !inputs.windows_receiver_only
         shell: powershell

@@ -10,6 +10,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -1036,6 +1037,12 @@ internal sealed class DockWindow : Form
     private static readonly Color Waiting = Color.FromArgb(246, 210, 149);
     private static readonly Color Danger = Color.FromArgb(255, 195, 200);
     private readonly TabControl tabs = new DockTabs();
+    private TabPage monitorPage;
+    private Panel monitorPanel;
+    private Label monitorStatus;
+    private Control monitorView;
+    private Uri monitorOrigin;
+    private FormWindowState? monitorPreviousWindowState;
     private readonly Label footer = new Label();
     private readonly Label connection = new Label();
     private readonly TextBox status = ConsoleBox();
@@ -1358,9 +1365,13 @@ internal sealed class DockWindow : Form
         tabs.TabPages.Add(inputPage);
         nodesPage = BuildNodes();
         tabs.TabPages.Add(nodesPage);
+        monitorPage = BuildMonitor();
+        tabs.TabPages.Add(monitorPage);
         tabs.SelectedIndexChanged += delegate {
             if (tabs.SelectedTab == nodesPage && !nodesLoaded && !nodesBusy)
                 StartCatalog(new Dictionary<string, object> { { "action", "list" } });
+            if (tabs.SelectedTab == monitorPage && monitorView == null)
+                OpenMonitor();
         };
         layout.Controls.Add(tabs, 0, 1);
 
@@ -1381,6 +1392,128 @@ internal sealed class DockWindow : Form
             RefreshStatus();
         };
         FormClosed += delegate { inputRetry.Dispose(); };
+    }
+
+    private TabPage BuildMonitor()
+    {
+        var page = new TabPage("Monitoraggio");
+        var controls = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+            Padding = new Padding(12), BackColor = Inset };
+        controls.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        controls.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
+        monitorStatus = new Label { ForeColor = Muted, AutoSize = true, Padding = new Padding(6, 8, 0, 0) };
+        toolbar.Controls.Add(ActionButton("Ricarica", OpenMonitor, false));
+        toolbar.Controls.Add(monitorStatus);
+        monitorPanel = new Panel { Dock = DockStyle.Fill, BackColor = Inset };
+        controls.Controls.Add(toolbar, 0, 0);
+        controls.Controls.Add(monitorPanel, 0, 1);
+        page.Controls.Add(controls);
+        return page;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibraryEx(string file, IntPtr reserved, uint flags);
+
+    private async void OpenMonitor()
+    {
+        if (monitorStatus.Text == "Apertura del monitor…")
+            return;
+        try
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string endpoint = Path.Combine(home, "Vincula-Monitor", "endpoint.json");
+            if (!File.Exists(endpoint))
+            {
+                monitorStatus.Text = "Monitoraggio locale da attivare sul Lenovo.";
+                return;
+            }
+            if (new FileInfo(endpoint).Length > 4096)
+                throw new IOException("Configurazione del monitor non valida.");
+            var settings = NodeCatalog.Map(new JavaScriptSerializer().DeserializeObject(File.ReadAllText(endpoint)));
+            int port;
+            string token = NodeCatalog.Text(settings, "token");
+            if (!Int32.TryParse(NodeCatalog.Text(settings, "port"), out port) || port < 1024 || port > 65535
+                    || !Regex.IsMatch(token, "\\A[A-Za-z0-9_-]{43}\\z"))
+                throw new IOException("Configurazione del monitor non valida.");
+            var origin = new Uri("http://127.0.0.1:" + port + "/");
+            if (monitorView == null)
+            {
+                monitorStatus.Text = "Apertura del monitor…";
+                string runtime = Environment.GetEnvironmentVariable("VINCULA_RUNTIME");
+                string sdk = Path.Combine(String.IsNullOrEmpty(runtime) ? AppDomain.CurrentDomain.BaseDirectory : runtime,
+                    "monitor", "webview2", Environment.Is64BitProcess ? "x64" : "x86");
+                string native = Path.Combine(sdk, "WebView2Loader.dll");
+                string core = Path.Combine(sdk, "Microsoft.Web.WebView2.Core.dll");
+                string forms = Path.Combine(sdk, "Microsoft.Web.WebView2.WinForms.dll");
+                if (!File.Exists(native) || !File.Exists(core) || !File.Exists(forms))
+                    throw new IOException("Installa i componenti WebView2 del pacchetto Monitor.");
+                if (LoadLibraryEx(native, IntPtr.Zero, 0x1100) == IntPtr.Zero)
+                    throw new IOException("Caricamento del componente WebView2 non riuscito.");
+                Assembly.LoadFrom(core);
+                var viewType = Assembly.LoadFrom(forms).GetType("Microsoft.Web.WebView2.WinForms.WebView2", true);
+                monitorView = (Control)Activator.CreateInstance(viewType);
+                monitorView.Dock = DockStyle.Fill;
+                monitorPanel.Controls.Add(monitorView);
+                var initialize = viewType.GetMethods().First(method => method.Name == "EnsureCoreWebView2Async");
+                await (Task)initialize.Invoke(monitorView, new object[initialize.GetParameters().Length]);
+                if (IsDisposed) return;
+                object web = viewType.GetProperty("CoreWebView2").GetValue(monitorView, null);
+                var nav = web.GetType().GetEvent("NavigationStarting");
+                nav.AddEventHandler(web, Delegate.CreateDelegate(nav.EventHandlerType, this,
+                    GetType().GetMethod("MonitorNavigation", BindingFlags.NonPublic | BindingFlags.Instance)));
+                var windows = web.GetType().GetEvent("NewWindowRequested");
+                windows.AddEventHandler(web, Delegate.CreateDelegate(windows.EventHandlerType, this,
+                    GetType().GetMethod("MonitorNewWindow", BindingFlags.NonPublic | BindingFlags.Instance)));
+                var fullscreen = web.GetType().GetEvent("ContainsFullScreenElementChanged");
+                fullscreen.AddEventHandler(web, Delegate.CreateDelegate(fullscreen.EventHandlerType, this,
+                    GetType().GetMethod("MonitorFullScreenChanged", BindingFlags.NonPublic | BindingFlags.Instance)));
+            }
+            monitorOrigin = origin;
+            var url = new UriBuilder(origin) { Fragment = "token=" + token };
+            monitorView.GetType().GetProperty("Source").SetValue(monitorView, url.Uri, null);
+            monitorStatus.Text = "Dati raccolti dal Lenovo";
+        }
+        catch (Exception problem)
+        {
+            if (monitorView != null)
+            {
+                monitorView.Dispose();
+                monitorView = null;
+            }
+            monitorStatus.Text = problem is IOException ? problem.Message
+                : "Impossibile inizializzare WebView2. Verifica il runtime installato.";
+        }
+    }
+
+    private void MonitorNavigation(object sender, object args)
+    {
+        var address = Convert.ToString(args.GetType().GetProperty("Uri").GetValue(args, null));
+        Uri target;
+        if (!Uri.TryCreate(address, UriKind.Absolute, out target) || monitorOrigin == null
+                || target.Scheme != monitorOrigin.Scheme || target.Host != monitorOrigin.Host
+                || target.Port != monitorOrigin.Port || target.AbsolutePath != "/" || target.UserInfo.Length != 0)
+            args.GetType().GetProperty("Cancel").SetValue(args, true, null);
+    }
+
+    private void MonitorNewWindow(object sender, object args)
+    {
+        args.GetType().GetProperty("Handled").SetValue(args, true, null);
+    }
+
+    private void MonitorFullScreenChanged(object sender, object args)
+    {
+        bool full = (bool)sender.GetType().GetProperty("ContainsFullScreenElement").GetValue(sender, null);
+        if (full && !monitorPreviousWindowState.HasValue)
+        {
+            monitorPreviousWindowState = WindowState;
+            WindowState = FormWindowState.Maximized;
+        }
+        else if (!full && monitorPreviousWindowState.HasValue)
+        {
+            WindowState = monitorPreviousWindowState.Value;
+            monitorPreviousWindowState = null;
+        }
     }
 
     private void InitializeInputSettings()

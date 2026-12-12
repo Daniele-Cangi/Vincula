@@ -72,6 +72,27 @@ l’ingresso JSON dedicato e il [pacchetto con Discovery e Mobile](professional-
 | 5. Calcolo distribuito | L’anteprima usa risorse correnti e campioni di copia e fissa lo stato dei destinatari per l’invio. Sulla triade ha scelto Ubuntu con i dati da copiare e il Lenovo con i dati già presenti. Tre prove con due worker isolati hanno verificato il flusso di scelta, copia e verifica del risultato via MCP. Resta il confronto con il parallelo locale su carichi rappresentativi e sui tre PC. [Anteprima e collaudo](resource-scheduling.md#collaudo-end-to-end-della-scelta). |
 | 6. Desktop e rilascio | Verificare la stabilità prolungata del gruppo Windows–Ubuntu–Kali e i consensi Wayland. Collaudare su un quarto PC reale appena disponibile e completare la distribuzione firmata prevista dal pacchetto Mobile. |
 
+### Vincula Monitor
+
+Il primo checkpoint aggiunge «Monitoraggio» in WinForms sul Lenovo. Raccoglie
+CPU, RAM, stato del worker, stato dei job e prenotazioni dal Core esistente.
+Prometheus resta opzionale e confinato al Lenovo. La raccolta storica usa un
+processo separato e lascia inalterati frequenza di campionamento, ammissione e
+politiche dello scheduler.
+
+Il flusso completo comprende Panoramica infrastruttura, CPU e memoria,
+GPU e acceleratori, Archiviazione e rete, Calcolo distribuito, Dettaglio nodo
+e Storico prestazioni. Gli incrementi successivi aggiungono misure di
+trasferimento, coordinamento, dispositivi e acceleratori in base alle capacità
+effettivamente disponibili. La telemetria storica alimenterà lo studio di
+Adaptive Compute. Gli asset della dashboard sono riutilizzabili in Linux.
+
+Il checkpoint va verificato sui tre PC fisici con un lavoro reale, storico
+consultabile, assenza e ritorno di un nodo, arresto separato di Prometheus e
+misura dell'impatto su CPU, RAM, disco e rete. Il collaudo del gruppo desktop
+dopo il cambio Wi-Fi resta una tappa aperta indipendente.
+[Monitor Windows](vincula-monitor.md).
+
 ### Aggiornamento del Core al 4 dicembre 2026
 
 #### Verifica dei client MCP e dell’assegnazione
