@@ -246,6 +246,21 @@ ticket in corso. La prova usa un ricevente Linux temporaneo. Il collaudo
 sulle installazioni fisiche e l’avvio della presenza Windows prima del
 login rimangono da eseguire.
 
+### Ricevente pulito su Kali
+
+Su Kali, OpenSSH 10.6p2 restituisce `AuthorizedKeysFile` nella
+configurazione effettiva. Il provisioning riconosce il nome della
+direttiva anche in questa forma e conserva il valore esatto dei
+percorsi, comprese maiuscole e spazi.
+
+Il pacchetto di `0c2f6e6` è stato verificato sul PC Kali con Discovery
+0.13.0 e OpenSSH in loopback in un ambiente temporaneo. Il ricevente
+ha consumato il ticket e avviato il worker. Una sessione MCP già aperta
+ha rilevato il quarto nodo, che ha concluso un lavoro Full con il
+codice di uscita atteso, 7. La chiave e la sessione SSH preesistenti
+nella prova sono rimaste operative. L'installazione in uso sul PC
+è rimasta separata dal collaudo.
+
 ### Collaudo dopo l’aggiornamento del ricevente
 
 Il 4 dicembre 2026 la prova Ubuntu in loopback ha associato un ricevente
