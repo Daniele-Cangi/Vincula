@@ -19,6 +19,7 @@ import jobs
 import node_registry
 import node_ssh
 import server
+import transfer_wire
 
 
 def large_capability_manifest():
@@ -106,8 +107,32 @@ class JournalTransportTests(unittest.TestCase):
             self.assertEqual(options["stdin"].read(), payload)
             output.write(b'{"result":null}')
 
-        with patch.object(node_ssh, "run", side_effect=run):
+        with patch.object(node_ssh, "WINDOWS", False), patch.object(node_ssh, "run", side_effect=run):
             self.assertEqual(node_ssh.json_command(self.route, "journal", input_data=payload), {"result": None})
+
+    def test_windows_framed_journal_uses_overlapped_input_and_cleans_up(self):
+        request = {"action": "plan", "operation": "store", "manifest": large_capability_manifest()}
+        opened = []
+
+        def open_input(path):
+            opened.append(path)
+            return path.open("rb")
+
+        def abort(route, program, flags, args, output, *, timeout, stdin):
+            self.assertEqual(flags, ("-T",))
+            self.assertGreater(opened[0].stat().st_size, 4096)
+            raw = jobs.wire_framing.read(stdin, jobs.plan_journal.MAX_REQUEST_BYTES)
+            self.assertEqual(json.loads(raw), request)
+            raise subprocess.TimeoutExpired(program, timeout)
+
+        linux = node_registry.Node(str(uuid4()), "Linux", "linux", route=self.route)
+        with patch.object(node_ssh, "WINDOWS", True), \
+                patch.object(transfer_wire, "open_overlapped_input", side_effect=open_input), \
+                patch.object(node_ssh, "run", side_effect=abort), \
+                self.assertRaises(subprocess.TimeoutExpired):
+            server.remote_request(linux, request)
+        self.assertEqual(len(opened), 1)
+        self.assertFalse(opened[0].parent.exists())
 
     def test_timeout_never_accepts_a_partial_replication_reply(self):
         def interrupted(route, program, flags, args, output, **options):

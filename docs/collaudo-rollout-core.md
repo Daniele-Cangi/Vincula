@@ -35,3 +35,22 @@ Non è stato eseguito un nuovo riavvio né un logout di Kali. L'abilitazione del
 I sei helper erano già identici alla release distribuita: non è servita una migrazione del database o un riavvio dei worker. Il task worker Windows, trovato fermo, è stato avviato; alla fine non restano lavori di prova attivi. Le policy `full` e l'opt-in nativo sono invariati. I processi dell'app Windows e di Deskflow conservano gli stessi PID. Nessun riavvio di PC è stato eseguito.
 
 Il codice degli inviti e della verifica dei nodi è ora disponibile nelle release installate. Restano distinti l'autorizzazione iniziale automatizzata di un nuovo computer, il provider Windows headless, la migrazione delle rotte legacy necessarie alla nuova verifica e il collaudo visivo delle GUI riaperte. Il desktop multinodo richiede ancora provisioning dei trasporti, fiducia TLS, consensi e integrazione del motore nelle app; questi risultati MCP non lo attivano.
+
+## Profili MCP allineati il 12 dicembre 2026
+
+I profili MCP salvati su ASUS TUF, Lenovo e Kali puntano a Core
+`b5b3ca9246c8c48c887891241953788fcc311c86`. L’aggiornamento del profilo
+Kali ha cambiato l’entrypoint del solo server Vincula, conservando il
+catalogo, le sessioni già aperte e il worker di sistema.
+
+Ogni nuovo client ha rilevato 50 strumenti e ha completato un lavoro
+SHA-256 su ciascun PC, per nove combinazioni origine–destinazione. Ogni
+lavoro ha restituito l’hash atteso e il codice di uscita `0`. In una
+seconda sessione per ciascuna origine, `read_process` ha recuperato
+tutti i nove lavori già conclusi. Le 27 riletture hanno mantenuto gli
+UUID originali, il risultato e il codice di uscita.
+
+Questa prova verifica i profili MCP usati dalle nuove sessioni. Il
+worker di sistema di Kali era ancora sulla versione precedente
+`dc123ad`. Il suo aggiornamento e il collaudo dei pacchetti desktop
+sulle app installate restano separati.

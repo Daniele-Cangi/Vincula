@@ -559,6 +559,30 @@ Un collegamento SSH fallito da solo lascia l’esito da confermare.
 Le rotte manuali e le chiavi create prima del vincolo al singolo controller
 mantengono il proprio flusso di revoca locale.
 
+### Installazione da main e riavvio del quarto nodo virtuale
+
+Il 12 dicembre 2026 il pacchetto Core di `a5f2090` è stato installato
+su una VM Ubuntu 24.04 pulita con Discovery 0.13.0. Il provisioning
+ha avviato il worker Full e aggiornato il file di chiavi gestito di
+OpenSSH. Una seconda esecuzione ha conservato l’identificativo
+dell’operazione, lo stato Core e la generazione del worker. La chiave
+SSH preesistente è rimasta disponibile.
+
+Due controller con cataloghi e identità distinti avevano tre nodi
+ciascuno e una sessione MCP già aperta. Una sola consegna del ticket
+di gruppo ha reso disponibile lo stesso quarto nodo in entrambe le
+sessioni. Il primo controller ha avviato un programma nativo e il
+secondo ha verificato l’output atteso e il codice di uscita `7`.
+
+Dopo il riavvio della sola VM, l’unità di sistema è ripartita senza
+login grafico. La generazione del worker è cambiata e lo stato Core
+è rimasto lo stesso. Il lavoro precedente ha conservato l’output e
+il codice `7`, riletti dopo il riavvio tramite il Core del ricevente.
+
+Le due sessioni della prova usavano OpenSSH su loopback nella VM. Restano
+da verificare sul rilascio corrente il cambio d’indirizzo su due reti
+reali e l’associazione di un quarto PC fisico dalle GUI installate.
+
 ### Ripristino della connessione dopo un cambio di indirizzo
 
 Per un nodo Professional già associato, il server MCP controlla la

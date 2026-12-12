@@ -172,7 +172,7 @@ class NativeStatusTests(unittest.TestCase):
         def run(route, program, flags, args, output, *, timeout, stdin):
             seen.append((timeout, flags, stdin.read() if stdin else None))
             output.write(b'{"ok":true}')
-        with patch.object(node_ssh, "run", side_effect=run) as execute:
+        with patch.object(node_ssh, "WINDOWS", False), patch.object(node_ssh, "run", side_effect=run) as execute:
             self.assertTrue(node_ssh.json_command(None, "fixed")["ok"])
             self.assertTrue(node_ssh.json_command(None, "fixed", timeout=3, input_data=b"source")["ok"])
             self.assertEqual(seen, [(12, ("-nT",), None), (3, ("-T",), b"source")])
