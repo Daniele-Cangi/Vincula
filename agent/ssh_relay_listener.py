@@ -41,8 +41,12 @@ def validated_settings(sshd, config, expected):
     args = [str(sshd), "-f", str(config)]
     subprocess.run([*args, "-t"], check=True, capture_output=True, timeout=8)
     effective = subprocess.check_output([*args, "-T"], text=True, timeout=8)
-    settings = dict(line.split(" ", 1) for line in effective.splitlines() if " " in line)
-    if any(settings.get(name) != value for name, value in expected.items()):
+    settings = {}
+    for line in effective.splitlines():
+        name, separator, value = line.partition(" ")
+        if separator:
+            settings.setdefault(name.lower(), []).append(value)
+    if any(settings.get(name) != [value] for name, value in expected.items()):
         raise ValueError("OpenSSH did not retain the required relay restrictions.")
 
 
