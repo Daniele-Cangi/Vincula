@@ -32,7 +32,7 @@ class KeyPathTests(unittest.TestCase):
         path = ".ssh/Existing Keys"
         line = "AuthorizedKeysFile " + path
         trace = f'debug3: /etc/ssh/sshd_config:3 setting AuthorizedKeysFile "{path}"'
-        installer = openssh_install.Installer("account", Path("/home/account/keys"))
+        installer = openssh_install.Installer("account", Path.cwd() / "keys")
         with patch.object(installer, "_invoke", return_value=(["PasswordAuthentication no", line], trace)):
             self.assertEqual(installer._effective(Path("sshd_config")), ((path,), ["PasswordAuthentication no"]))
 
