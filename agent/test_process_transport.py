@@ -47,13 +47,13 @@ class ProcessTransportTests(unittest.TestCase):
                   "presence": {"state": "offline"}, "endpoint": None}
         provider = {"contract": CORE, "schema_version": 1, "controller_id": controller, "nodes": [record]}
 
-        def ssh(*_args, stdout, **_options):
+        def ssh(_route, _program, _flags, _args, stdout, **_options):
             stdout.write(b'{"result":{"protocol_version":1}}')
 
         with patch.object(server, "registered_node", return_value=node), \
                 patch.object(server, "local_node", return_value="local"), \
                 patch.object(Discovery, "call", return_value=provider) as check, \
-                patch.object(subprocess, "run", side_effect=ssh) as execute:
+                patch.object(node_ssh, "_run", side_effect=ssh) as execute:
             self.assertEqual(server.destination_request(node_id, request), {"protocol_version": 1})
             record["authorization"] = "revoked"
             with self.assertRaisesRegex(server.ToolError, "revoked in Discovery"):
