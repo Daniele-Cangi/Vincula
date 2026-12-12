@@ -103,7 +103,7 @@ class NodeTests(unittest.TestCase):
         document["desktop"] = self.request["desktop"]
         document["nodes"][1]["ssh"] = {"host": "192.0.2.3", "user": "peer",
             "identity_file": str(Path.cwd() / "known-key"), "known_hosts_file": str(Path.cwd() / "known-host")}
-        registry = node.nodes.validate(document)
+        registry = node.node_registry.from_service_document(document, "linux", node.node_ssh.EMPTY_CONFIG)
         saved = registry.get(self.peer).route
         with patch.dict(os.environ, {"SSH_CONNECTION": "192.0.2.90 45678 192.0.2.4 22"}), \
                 patch.object(node.node_registry.Route, "configured", return_value=True), \
