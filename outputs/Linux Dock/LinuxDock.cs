@@ -816,14 +816,15 @@ internal static class NodeCatalog
         catch (UnauthorizedAccessException) { return false; }
     }
 
-    internal static string ReadPublicText(string path, int limit, bool hostKey = false)
+    internal static string ReadPublicText(string path, int limit, bool hostKey = false,
+        FileShare sharing = FileShare.Read)
     {
         if (hostKey && !String.Equals(Path.GetExtension(path), ".pub", StringComparison.OrdinalIgnoreCase))
             throw new IOException("Seleziona esclusivamente la chiave host pubblica con estensione .pub.");
         FileAttributes attributes = File.GetAttributes(path);
         if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device)) != 0)
             throw new IOException("Seleziona un file pubblico regolare, senza collegamenti.");
-        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, sharing))
         {
             if (stream.Length > limit)
                 throw new IOException("Il file pubblico supera il limite di " + (limit / 1024) + " KiB.");
@@ -1041,6 +1042,7 @@ internal sealed class DockWindow : Form
     private Panel monitorPanel;
     private Label monitorStatus;
     private bool monitorBusy;
+    private bool monitorReloadPending;
     private Control monitorView;
     private Uri monitorOrigin;
     private FormWindowState? monitorPreviousWindowState;
@@ -1418,16 +1420,23 @@ internal sealed class DockWindow : Form
 
     private static Uri ReadMonitorUrl(string endpoint)
     {
-        if (!File.Exists(endpoint)) return null;
-        if (new FileInfo(endpoint).Length > 4096)
-            throw new IOException("Configurazione del monitor non valida.");
-        var settings = NodeCatalog.Map(new JavaScriptSerializer().DeserializeObject(File.ReadAllText(endpoint)));
-        int port;
-        string token = NodeCatalog.Text(settings, "token");
-        if (!Int32.TryParse(NodeCatalog.Text(settings, "port"), out port) || port < 1024 || port > 65535
-                || !Regex.IsMatch(token, "\\A[A-Za-z0-9_-]{43}\\z"))
-            throw new IOException("Configurazione del monitor non valida.");
-        return new UriBuilder("http", "127.0.0.1", port) { Fragment = "token=" + token }.Uri;
+        try
+        {
+            // The collector publishes this file atomically. Use a single bounded read.
+            string raw = NodeCatalog.ReadPublicText(endpoint, 4096, sharing: FileShare.Read | FileShare.Delete);
+            var settings = new JavaScriptSerializer { RecursionLimit = 8 }.DeserializeObject(raw) as Dictionary<string, object>;
+            if (settings == null) return null;
+            int port;
+            string token = NodeCatalog.Text(settings, "token");
+            if (!Int32.TryParse(NodeCatalog.Text(settings, "port"), out port) || port < 1024 || port > 65535
+                    || !Regex.IsMatch(token, "\\A[A-Za-z0-9_-]{43}\\z"))
+                return null;
+            return new UriBuilder("http", "127.0.0.1", port) { Fragment = "token=" + token }.Uri;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
     }
 
     private static Uri ReadyMonitorUrl(string endpoint)
@@ -1465,7 +1474,11 @@ internal sealed class DockWindow : Form
 
     private async void OpenMonitor(bool startIfNeeded)
     {
-        if (monitorBusy) return;
+        if (monitorBusy)
+        {
+            monitorReloadPending |= startIfNeeded;
+            return;
+        }
         monitorBusy = true;
         try
         {
@@ -1537,7 +1550,15 @@ internal sealed class DockWindow : Form
             monitorStatus.Text = problem is IOException ? problem.Message
                 : "Impossibile inizializzare WebView2. Verifica il runtime installato.";
         }
-        finally { monitorBusy = false; }
+        finally
+        {
+            monitorBusy = false;
+            if (monitorReloadPending)
+            {
+                monitorReloadPending = false;
+                if (!startIfNeeded && !IsDisposed) OpenMonitor(true);
+            }
+        }
     }
 
     private void MonitorNavigation(object sender, object args)
