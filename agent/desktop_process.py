@@ -301,7 +301,8 @@ def run():
                 if managed is not None:
                     report = managed.report()
                     if report["failure"] is not None or events.failed.is_set():
-                        reason = "managed_engine_failed"
+                        reason = desktop_managed.session_failure(report["failure"], managed.expected["members"])
+                        reason = reason or "engine_channel_failed"
                         break
                     snapshot = report["snapshot"]
                     if snapshot is not None and snapshot["sequence"] != sequence:

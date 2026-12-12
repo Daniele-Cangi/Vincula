@@ -326,6 +326,10 @@ class Supervisor:
                     elif event.get("event") == "finished":
                         job["exit_code"] = event.get("exit_code")
                         job["finished"] = True
+                        if "managed" in job and self.state in {"starting", "running"}:
+                            reason = desktop_managed.session_failure(event.get("reason"), self.plan["members"])
+                            if reason is not None:
+                                self.stop(reason="failed: " + reason)
                         self.persist()
                     elif event.get("event") == "error":
                         job["error"] = event.get("message", "Guardian failed.")
@@ -400,8 +404,12 @@ class Supervisor:
                     self.stop(reason="expired")
                 if self.state in {"starting", "running"}:
                     for job in self.jobs:
-                        if job.get("error") or job.get("engine_was_ready") and not self.managed_ready(job):
-                            self.stop(reason="failed: managed component lost readiness")
+                        if job.get("error"):
+                            self.stop(reason="failed: engine_channel_failed" if "managed" in job
+                                      else "failed: managed component lost readiness")
+                            break
+                        if job.get("engine_was_ready") and not self.managed_ready(job):
+                            self.stop(reason="failed: engine_snapshot_expired")
                             break
                         if job["process"].poll() is not None or job["finished"]:
                             self.stop(reason="failed: component " + job["name"] + " exited")

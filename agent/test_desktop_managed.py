@@ -175,9 +175,9 @@ class ManagedProtocolTests(unittest.TestCase):
         self.assertTrue(tracker.report()["ready"])
         clock.now += 0.5
         request = tracker.request()
-        lost = dict(snapshot(expected, request["challenge"], 2), peers=[])
+        lost = dict(snapshot(expected, request["challenge"], 2), peers=[], reason="private engine text")
         self.assertFalse(tracker.accept(lost))
-        self.assertIsNotNone(tracker.report()["failure"])
+        self.assertEqual(tracker.report()["failure"], "engine_peer_unavailable:" + expected["primary"])
         with self.assertRaises(ValueError):
             tracker.request()
 

@@ -25,6 +25,23 @@ SNAPSHOT_TIMEOUT = 2.0
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
+ENGINE_FAILURES = frozenset({"engine_revoked", "engine_input_unavailable", "engine_clipboard_unavailable",
+                             "engine_peer_unavailable", "engine_snapshot_expired", "engine_channel_failed"})
+
+
+def session_failure(reason, members):
+    """Return only stable codes and enrolled peer identities, never engine text."""
+    if not isinstance(reason, str):
+        return None
+    code, separator, peer = reason.partition(":")
+    if not separator and code in ENGINE_FAILURES:
+        return reason
+    if (code == "engine_peer_unavailable" and isinstance(members, (list, tuple)) and peer in members
+            and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", peer)):
+        return reason
+    return None
+
+
 def runtime_environment(environment=None):
     """Keep real desktop/session facts; isolate this approved runtime's loaders."""
     result = dict(os.environ if environment is None else environment)
@@ -252,8 +269,19 @@ class SnapshotTracker:
             ready = validate_snapshot(value, self.expected, self.pending, self.sequence)
             self.sequence, self.observed = value["sequence"], self.requested
             self.pending, self.snapshot = None, deepcopy(value)
-            if value["revoked"] or self.was_ready and not ready:
-                self.invalidate("Engine session was revoked or lost readiness.")
+            if value["revoked"]:
+                self.invalidate("engine_revoked")
+            elif self.was_ready and not ready:
+                expected = set(self.expected["members"]) - {value["node_id"]} if value["role"] == "primary" else {self.expected["primary"]}
+                missing = expected - {peer["node_id"] for peer in value["peers"] if peer["handshake"]}
+                if len(missing) == 1:
+                    self.invalidate("engine_peer_unavailable:" + next(iter(missing)))
+                elif missing:
+                    self.invalidate("engine_peer_unavailable")
+                elif not value["input_ready"]:
+                    self.invalidate("engine_input_unavailable")
+                else:
+                    self.invalidate("engine_clipboard_unavailable")
             self.was_ready |= ready
             return ready and self.failure is None
 
@@ -262,7 +290,7 @@ class SnapshotTracker:
             now = self.clock()
             if ((self.pending is not None and now - self.requested >= SNAPSHOT_TIMEOUT)
                     or self.was_ready and now - self.observed >= SNAPSHOT_TIMEOUT):
-                self.invalidate("Engine snapshot freshness expired.")
+                self.invalidate("engine_snapshot_expired")
             ready = (self.failure is None and self.snapshot is not None and self.observed is not None
                      and now - self.observed < SNAPSHOT_TIMEOUT
                      and validate_snapshot(self.snapshot, self.expected, self.snapshot["challenge"], self.snapshot["sequence"] - 1))
@@ -407,7 +435,7 @@ class ManagedEngine:
                 self.tracker.accept(read_frame(descriptor))
         except (OSError, EOFError, ValueError, RecursionError, UnicodeError):
             if not self.stopped.is_set():
-                self.tracker.invalidate("The private engine snapshot channel failed.")
+                self.tracker.invalidate("engine_channel_failed")
 
     def _write(self):
         # A broken child that never reads cannot block the guardian's stop loop.
@@ -425,11 +453,11 @@ class ManagedEngine:
                     next_request = self.clock() + SNAPSHOT_INTERVAL
         except (OSError, ValueError):
             if not self.stopped.is_set():
-                self.tracker.invalidate("The private engine request channel failed.")
+                self.tracker.invalidate("engine_channel_failed")
 
     def report(self):
         if self.started is not None and not self.tracker.sequence and self.clock() - self.started >= 2 * SNAPSHOT_TIMEOUT:
-            self.tracker.invalidate("The managed engine did not answer its initial challenge.")
+            self.tracker.invalidate("engine_snapshot_expired")
         return self.tracker.report()
 
     def close(self):

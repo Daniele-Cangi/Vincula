@@ -52,6 +52,28 @@ RESPONSE_TOO_LARGE = "Desktop node response too large."
 
 
 def group_failure_message(catalog, report):
+    diagnostics = {
+        "engine_revoked": "Il consenso al controllo desktop è stato revocato",
+        "engine_input_unavailable": "Il motore non può più controllare mouse e tastiera",
+        "engine_clipboard_unavailable": "La condivisione degli appunti non è più disponibile",
+        "engine_peer_unavailable": "Il motore ha perso il collegamento con un altro nodo",
+        "engine_snapshot_expired": "Il motore non ha confermato in tempo lo stato della condivisione",
+        "engine_channel_failed": "Il canale di controllo del motore si è chiuso",
+    }
+    for node in report["members"]:
+        status = report["nodes"][node]["status"] or {}
+        reason = status.get("reason")
+        if not isinstance(reason, str) or not reason.startswith("failed: "):
+            continue
+        code, _, peer = reason.removeprefix("failed: ").partition(":")
+        if code not in diagnostics or peer and (code != "engine_peer_unavailable" or peer not in report["members"]):
+            continue
+        label = " ".join(catalog.get(node).label.split())[:60]
+        detail = diagnostics[code]
+        if peer:
+            peer_label = " ".join(catalog.get(peer).label.split())[:60]
+            detail = f"Il motore ha perso il collegamento con {peer_label}"
+        return f"Gruppo interrotto su {label}. {detail}."
     for node in report["members"]:
         observation = report["nodes"][node]
         error = observation["error"]
