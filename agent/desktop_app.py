@@ -51,7 +51,7 @@ RESPONSE_LIMIT = 65536
 RESPONSE_TOO_LARGE = "Desktop node response too large."
 
 
-def group_failure_message(catalog, report):
+def reported_engine_failure(catalog, report):
     diagnostics = {
         "engine_revoked": "Il motore ha interrotto il controllo desktop",
         "engine_portal_closed": "La sessione di condivisione del sistema grafico si è chiusa",
@@ -75,6 +75,13 @@ def group_failure_message(catalog, report):
             peer_label = " ".join(catalog.get(peer).label.split())[:60]
             detail = f"Il motore ha perso il collegamento con {peer_label}"
         return f"Gruppo interrotto su {label}. {detail}."
+    return None
+
+
+def group_failure_message(catalog, report):
+    reported = reported_engine_failure(catalog, report)
+    if reported:
+        return reported
     for node in report["members"]:
         observation = report["nodes"][node]
         error = observation["error"]
