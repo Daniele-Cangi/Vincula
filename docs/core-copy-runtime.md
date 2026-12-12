@@ -271,6 +271,15 @@ sono stati rimossi il ricevente isolato, il listener e l'identità
 temporanea del Lenovo.
 [Ricevuta del collaudo](collaudi/2026-12-12-windows-cross-origin-copy-stop.json).
 
+In una seconda prova abbiamo arrestato forzatamente il worker di
+Ubuntu dopo la ricevuta locale di annullamento. Il worker successivo
+ha conservato lo stato e il registro del run originale. Il Lenovo
+ha riletto la stessa ricevuta e la chiamata al ricevente è rimasta
+in sospeso. Una copia distinta ha poi usato lo slot I/O disponibile,
+ha pubblicato un altro file su Kali con lo SHA-256 atteso e ha
+completato la propria riconciliazione. Il file del primo run è
+rimasto assente.
+
 ## Qualificazione locale
 
 La [ricevuta del collaudo](collaudi/2026-11-28-core-copy-local.json) registra i
