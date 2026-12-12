@@ -3,6 +3,7 @@
 """Read-only OS observations. Call outside SQLite transactions; failures stay unknown."""
 import csv
 import ctypes
+from hashlib import sha256
 import os
 from pathlib import Path
 import shutil
@@ -118,3 +119,73 @@ def observe():
     count = os.cpu_count()
     return {"observed_at": observed_at, "cpu_millis": count * 1000 if count else None, "cpu_percent": load,
             "memory_total_bytes": total, "memory_available_bytes": available, "gpus": gpus}
+
+
+NETWORK_FIELDS = ("rx_bytes", "tx_bytes", "rx_errors", "tx_errors")
+
+
+def linux_network_interfaces():
+    root = Path("/sys/class/net")
+    for line in Path("/proc/net/dev").read_text(encoding="ascii").splitlines()[2:]:
+        name, _, values = line.partition(":")
+        interface = root / name.strip()
+        if not (interface / "device").exists() or (interface / "operstate").read_text().strip() != "up":
+            continue
+        fields = values.split()
+        index = (interface / "ifindex").read_text().strip()
+        yield index, tuple(int(fields[column]) for column in (0, 8, 2, 10))
+
+
+def windows_network_interfaces():
+    # MIB_IF_ROW2 uses native alignment, including padding before 64-bit counters.
+    u8, u16, u32, u64 = ctypes.c_uint8, ctypes.c_uint16, ctypes.c_uint32, ctypes.c_uint64
+
+    class Row(ctypes.Structure):
+        _fields_ = [
+            ("luid", u64), ("index", u32), ("interface_guid", u32 * 4),
+            ("alias", u16 * 257), ("description", u16 * 257),
+            ("address_length", u32), ("address", u8 * 32), ("permanent_address", u8 * 32),
+            *[(name, u32) for name in ("mtu", "type", "tunnel", "media", "physical_media", "access", "direction")],
+            ("flags", u8), ("state", u32), ("admin_state", u32), ("media_state", u32),
+            ("network_guid", u32 * 4), ("connection_type", u32),
+            *[(name, u64) for name in (
+                "tx_speed", "rx_speed", "rx_bytes", "rx_unicast", "rx_non_unicast", "rx_discard", "rx_errors",
+                "rx_unknown", "rx_unicast_bytes", "rx_multicast_bytes", "rx_broadcast_bytes",
+                "tx_bytes", "tx_unicast", "tx_non_unicast", "tx_discard", "tx_errors",
+                "tx_unicast_bytes", "tx_multicast_bytes", "tx_broadcast_bytes", "queue_length")],
+        ]
+
+    class Table(ctypes.Structure):
+        _fields_ = [("count", u32), ("first", Row * 1)]
+
+    api = ctypes.WinDLL("iphlpapi", use_last_error=True)
+    table = ctypes.POINTER(Table)()
+    api.GetIfTable2.argtypes = [ctypes.POINTER(ctypes.POINTER(Table))]
+    api.GetIfTable2.restype = u32
+    api.FreeMibTable.argtypes = [ctypes.c_void_p]
+    api.FreeMibTable.restype = None
+    if api.GetIfTable2(ctypes.byref(table)) != 0:
+        raise OSError("Network interface counters unavailable.")
+    try:
+        if not table or table.contents.count > 4096:
+            raise ValueError("Invalid network interface table.")
+        base = ctypes.addressof(table.contents) + Table.first.offset
+        for index in range(table.contents.count):
+            row = Row.from_address(base + index * ctypes.sizeof(Row))
+            if row.state == 1 and row.flags & 1 and not row.flags & 2 and row.type != 24:
+                yield str(row.luid), tuple(getattr(row, field) for field in NETWORK_FIELDS)
+    finally:
+        api.FreeMibTable(table)
+
+
+def network_counters():
+    try:
+        read_interfaces = windows_network_interfaces if sys.platform == "win32" else linux_network_interfaces
+        interfaces = dict(read_interfaces())
+        if not interfaces or any(value < 0 for counters in interfaces.values() for value in counters):
+            return None
+        scope = sha256(",".join(sorted(interfaces)).encode("ascii")).hexdigest()
+        totals = map(sum, zip(*interfaces.values(), strict=True))
+        return {"interface_set": scope, **dict(zip(NETWORK_FIELDS, totals, strict=True))}
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None

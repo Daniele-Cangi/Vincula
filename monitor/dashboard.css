@@ -23,12 +23,14 @@ button { cursor: pointer; }
 .summary span { color: var(--muted); display: block; }
 .summary strong { font-size: 28px; font-weight: 650; color: var(--accent); }
 .panel { margin: 14px 0; }
-.detail-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 14px; }
+.detail-panels { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 14px; }
+@media (max-width: 900px) { .detail-panels { grid-template-columns: minmax(0, 1fr); } }
 .detail-panels .panel { margin: 0; min-width: 0; }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th, td { padding: 9px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { color: var(--muted); font-weight: 500; }
+.network-panel th { white-space: normal; }
 tr:last-child td { border-bottom: 0; }
 td[data-state="fresh"] { color: var(--accent); }
 td[data-state="stale"], td[data-state="unreachable"] { color: var(--warning); }

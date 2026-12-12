@@ -27,6 +27,16 @@ contiene il database Core. Lo storico può tracciare lo spazio utilizzato.
 Il dato viaggia nella risposta risorse già usata dal Monitor. I worker
 precedenti possono ometterlo. Il volume è letto dopo la transazione
 del database e la misura non entra nelle decisioni di ammissione.
+
+Per la rete, il Core legge i byte ricevuti e inviati e gli errori riportati
+dalle interfacce hardware operative. Su Linux usa i contatori del kernel.
+Su Windows usa la [tabella delle interfacce Win32](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getiftable2).
+Il collector ricava le velocità da due letture consecutive e le rende
+disponibili nella scheda e nello storico. Le misure riguardano il traffico
+complessivo del nodo. Un campione mancante, un cambio delle interfacce
+osservate o una diminuzione dei contatori aggregati lascia vuoto
+l'intervallo. Prometheus conserva serie per UUID del nodo.
+
 La sezione Calcolo distribuito mostra i lavori in attesa, in esecuzione,
 completati e falliti per nodo, oltre a slot, CPU e memoria prenotati.
 Le prenotazioni sono dichiarazioni registrate dallo scheduler. L’utilizzo

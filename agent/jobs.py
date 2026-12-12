@@ -478,6 +478,9 @@ def _dispatch_resources(payload):
     with transaction(read_only=True) as db:
         status = dict(resource_policy.status(db), mode=mode(db),
                       native_execution_enabled=direct_execution.support(db)["enabled"])
+    network = worker_resources.network_counters()
+    if network is not None:
+        status["network_counters"] = network
     try:
         usage = shutil.disk_usage(ROOT)
     except OSError:
