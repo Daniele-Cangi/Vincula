@@ -47,6 +47,30 @@ class FileAccessTests(unittest.TestCase):
         with jobs.transaction() as db:
             jobs.set_mode(db, "full")
 
+    @unittest.skipUnless(os.name == "nt", "Windows publication owner and inherited DACL")
+    def test_published_file_uses_token_user_and_inherits_destination_dacl(self):
+        from transfer_storage import _windows_account
+
+        self.full()
+        expected = {"size": 5, "sha256": sha256(b"hello").hexdigest()}
+        key = self.request("import", "published.txt")["id"]
+        payload = Path(jobs.dispatch("files", operation="stage", request_id=key)["path"])
+        payload.write_bytes(b"hello")
+        self.assertEqual(jobs.dispatch("files", operation="commit", request_id=key, expected=expected), expected)
+        security, sid = _windows_account()
+        flags = security.OWNER_SECURITY_INFORMATION | security.DACL_SECURITY_INFORMATION
+
+        def metadata(path):
+            return security.GetNamedSecurityInfo(str(path), security.SE_FILE_OBJECT, flags)
+
+        def dacl(descriptor):
+            return security.ConvertSecurityDescriptorToStringSecurityDescriptor(
+                descriptor, security.SDDL_REVISION_1, security.DACL_SECURITY_INFORMATION)
+
+        published = metadata(self.share / "published.txt")
+        self.assertEqual(security.ConvertSidToStringSid(published.GetSecurityDescriptorOwner()), sid)
+        self.assertEqual(dacl(published), dacl(metadata(self.share / "message.txt")))
+
     def test_scoped_approval_and_snapshot(self):
         key = str(uuid4())
         pending = self.request("read", "message.txt", key)

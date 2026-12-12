@@ -123,6 +123,37 @@ checksum is verified before publication, and an existing destination file
 is protected against overwrite. A paired SSH key exchanges bounded blocks
 using those request IDs. SFTP remains available at legacy endpoints.
 
+### Windows file ownership
+
+Ordinary imports on Windows create the publication inode with the SID of
+the authenticated account as owner. Windows still inherits the DACL of
+the destination directory. This keeps inherited `OWNER RIGHTS` entries
+usable when the publishing SSH process uses an elevated token and the
+worker uses the limited token of the same account. The SHA-256 check,
+atomic publication and overwrite protection use the existing request.
+[Windows file security and access rights](https://learn.microsoft.com/en-us/windows/desktop/FileIO/file-security-and-access-rights).
+
+On the physical Lenovo, an MCP job created a fixture under the existing
+QA grant. The previous and candidate commit functions each published the
+same 262,185-byte payload using isolated request databases and the real
+elevated SSH process. The files had identical DACLs. The previous file
+was owned by the Administrators group, and the original limited worker
+received `PermissionError`. The candidate file was owned by the account,
+and the same worker read its SHA-256
+`5590106aa6b6d0b9c612451e927e35ba98dc724f38df86eca625e93b3d39e801`.
+Worker receipt `cbd245d3-c652-4be8-8ff1-7c50ff8baf85` exited with code 0.
+The 33 targeted Windows tests passed and the fixture was removed. The
+candidate helpers were exercised in isolation from the installed runtime.
+
+Release `80854ec` was then activated on the Lenovo while its worker was
+idle. The installed helper digests matched the release manifest. From
+Ubuntu, the ordinary MCP route published a 262,178-byte file into a fresh
+folder created by the limited Windows worker, with its normal inherited
+permissions. The worker read the matching SHA-256, and calling
+`transfer_file` again with the same UUID returned the original receipt.
+Both test folders were removed. The new Lenovo MCP sessions exposed 50
+tools and reached the three PCs. [Activation and transfer receipts](collaudi/2026-12-12-windows-publication-rollout.json).
+
 On Kali, two isolated Core profiles used a real OpenSSH listener on loopback
 with a pinned host key and a managed controller key. The 4,194,311-byte
 upload waited for import approval and the 4,194,314-byte download waited

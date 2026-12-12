@@ -136,7 +136,7 @@ def _make_directory(path):
         path.mkdir(mode=0o700)
 
 
-def _descriptor(path, flags, *, write, create, dir_fd=None):
+def _descriptor(path, flags, *, write, create, dir_fd=None, attributes=None):
     if os.name != "nt":
         return os.open(path, flags, 0o600, dir_fd=dir_fd)
     import msvcrt
@@ -145,7 +145,8 @@ def _descriptor(path, flags, *, write, create, dir_fd=None):
     access = win32con.GENERIC_READ | (win32con.GENERIC_WRITE if write else 0)
     handle = win32file.CreateFile(str(path), access,
         win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE,
-        _windows_attributes() if create else None, win32con.CREATE_NEW if create else win32con.OPEN_EXISTING,
+        (attributes if attributes is not None else _windows_attributes()) if create else None,
+        win32con.CREATE_NEW if create else win32con.OPEN_EXISTING,
         0x00200000, None)  # FILE_FLAG_OPEN_REPARSE_POINT: inspect, never follow.
     try:
         descriptor = msvcrt.open_osfhandle(int(handle), os.O_BINARY | (os.O_RDWR if write else os.O_RDONLY))
@@ -153,6 +154,26 @@ def _descriptor(path, flags, *, write, create, dir_fd=None):
         return descriptor
     except BaseException:
         handle.Close()
+        raise
+
+
+def open_windows_publication(path):
+    """Exclusively create the final-file inode with the account as owner."""
+    import pywintypes
+
+    security, account = _windows_account()
+    attributes = pywintypes.SECURITY_ATTRIBUTES()
+    attributes.bInheritHandle = False
+    # An elevated token can default to Administrators as owner. Use its user
+    # SID for OWNER RIGHTS and retain the destination directory's DACL inheritance.
+    attributes.SECURITY_DESCRIPTOR = security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+        f"O:{account}", security.SDDL_REVISION_1)
+    descriptor = _descriptor(path, 0, write=True, create=True, attributes=attributes)
+    try:
+        return os.fdopen(descriptor, "wb")
+    except BaseException:
+        os.close(descriptor)
+        path.unlink()
         raise
 
 

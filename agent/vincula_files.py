@@ -16,7 +16,7 @@ from pathlib import Path, PureWindowsPath
 import stat
 from tempfile import NamedTemporaryFile
 import time
-from uuid import UUID
+from uuid import UUID, uuid4
 
 FILE_LIMIT = 64 * 1024 * 1024
 READ_SIZE = 8 * 1024
@@ -346,6 +346,23 @@ def stage_block(db, home, operation, request_id, offset, expected, *, payload=b"
     return {"size": size}, b"" if writing else data
 
 
+@contextmanager
+def publication_file(directory):
+    if os.name == "nt":
+        from transfer_storage import open_windows_publication
+
+        scratch = directory / (STAGE_PREFIX + uuid4().hex + ".tmp")
+        output = open_windows_publication(scratch)
+    else:
+        output = NamedTemporaryFile(dir=directory, prefix=STAGE_PREFIX, delete=False)
+        scratch = Path(output.name)
+    try:
+        with output:
+            yield scratch, output
+    finally:
+        scratch.unlink(missing_ok=True)
+
+
 def commit(db, home, key, expected):
     row = get_request(db, key)
     if row["operation"] != "import" or row["state"] not in {"approved", "completed"}:
@@ -365,27 +382,19 @@ def commit(db, home, key, expected):
             raise ValueError("The published file no longer matches the expected checksum.")
     else:
         payload = stage_path(home, key)
-        with NamedTemporaryFile(dir=target.parent, prefix=STAGE_PREFIX, delete=False) as output:
-            scratch = Path(output.name)
-            try:
-                actual = copy_limited(payload, output)
-                if actual != expected:
-                    raise ValueError("Transfer checksum or size does not match.")
-                output.flush()
-                os.fsync(output.fileno())
-            except BaseException:
-                output.close()
-                scratch.unlink(missing_ok=True)
-                raise
-        try:
+        with publication_file(target.parent) as (scratch, output):
+            actual = copy_limited(payload, output)
+            if actual != expected:
+                raise ValueError("Transfer checksum or size does not match.")
+            output.flush()
+            os.fsync(output.fileno())
+            output.close()
             try:
                 os.link(scratch, pending_link)
             except FileExistsError:
                 if copy_limited(pending_link, None) != expected:
                     raise ValueError("The existing staging file does not match the checksum.")
             os.link(pending_link, target)
-        finally:
-            scratch.unlink(missing_ok=True)
     db.execute("UPDATE file_requests SET state='completed',result=? WHERE id=?", (json.dumps(expected), key))
     return expected
 

@@ -1,0 +1,82 @@
+{
+  "date": "2026-12-12",
+  "artifact_sha256": "63d1719b8471783f04e1bebae320ce71268ea05e12f928dbd4d40e786da88db1",
+  "source_commit": "80854ecdce6c70f71cd799f9f9a8fa31426b8fab",
+  "operation_id": "e4d6beec-64ff-40dc-a6d4-9bd4fdc33bc1",
+  "windows_worker_generation": "d5dcd693-43ea-4fc1-967c-fc42cc565115",
+  "state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+  "changed_helpers": [
+    "vincula_files.py",
+    "transfer_storage.py"
+  ],
+  "admission_reopened": true,
+  "proof": {
+    "expected": {
+      "size": 262178,
+      "sha256": "a1613e0d3f64c984eb4f68208f589efe31ccf7543c0b383d5efcd25df2ce2903"
+    },
+    "jobs": [
+      {
+        "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+        "job_id": "c94e15d2-7797-4395-a191-c0d33f9a246d",
+        "expected_state_id": "b7aac8bb-b59f-819c-fa09-44b3c66abca9",
+        "label": "ASUS TUF",
+        "state": "completed",
+        "exit_code": 0,
+        "elapsed_s": 0.7539562120000483
+      },
+      {
+        "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+        "job_id": "af8e9f05-9913-485a-91b0-e448a361d7f2",
+        "expected_state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+        "label": "Lenovo",
+        "state": "completed",
+        "exit_code": 0,
+        "elapsed_s": 1.795244638999975
+      },
+      {
+        "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+        "job_id": "252683f8-bbbb-4bb0-b314-1b0bc50ce938",
+        "expected_state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+        "label": "Lenovo",
+        "state": "completed",
+        "exit_code": 0,
+        "elapsed_s": 1.8932296459997815
+      },
+      {
+        "node_id": "0d97d16f-1624-4467-b834-f0592a4d29ab",
+        "job_id": "dcb1ac5a-c00a-4e8e-8ad5-b5dd12de98a3",
+        "expected_state_id": "b7aac8bb-b59f-819c-fa09-44b3c66abca9",
+        "label": "ASUS TUF",
+        "state": "completed",
+        "exit_code": 0,
+        "elapsed_s": 0.734899666000274
+      },
+      {
+        "node_id": "a197f389-14b2-4716-86a2-70314e2ee4e2",
+        "job_id": "d76dd1ed-688e-402c-8bd1-ab8c4c9e046a",
+        "expected_state_id": "368451e9-11be-9a49-ab11-0d1f1a91a379",
+        "label": "Lenovo",
+        "state": "completed",
+        "exit_code": 0,
+        "elapsed_s": 1.850967035999929
+      }
+    ],
+    "transfer_id": "6afbc08d-9c32-422e-aa76-30edab18d565",
+    "transfer_seconds": 7.056936745999337,
+    "receipt": {
+      "id": "40200c79-fb5a-5b27-9dce-5ca88a3e57d0",
+      "state": "completed",
+      "result": {
+        "size": 262178,
+        "sha256": "a1613e0d3f64c984eb4f68208f589efe31ccf7543c0b383d5efcd25df2ce2903"
+      }
+    },
+    "worker_read": {
+      "size": 262178,
+      "sha256": "a1613e0d3f64c984eb4f68208f589efe31ccf7543c0b383d5efcd25df2ce2903"
+    },
+    "same_receipt_on_retry": true,
+    "cleaned": true
+  }
+}
