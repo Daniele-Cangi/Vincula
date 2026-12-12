@@ -23,10 +23,6 @@ import transfer_storage as storage
 
 PROPERTIES = ("LoadState", "ActiveState", "SubState", "MainPID", "InvocationID", "ControlGroup", "ControlPID",
               "NeedDaemonReload", "Result", "ExecMainStatus", "Type", "Restart", "RemainAfterExit", "Job")
-SELECTOR_FILES = frozenset({
-    "core_release_selector.py", "linux_install.py", "core_service.py", "openssh_install.py", "professional.py",
-    "local_process.py", "node_enrollment.py", "node_setup.py", "node_probe.py",
-})
 
 
 class WorkerStartFailed(ValueError):
@@ -88,7 +84,7 @@ class SystemdWorker:
         return commands[0][1]
 
     def _baseline(self, command):
-        if len(command) != 6 or Path(command[3]).name != "core_release_selector.py":
+        if len(command) != 6 or Path(command[3]).name != core_service.RELEASE_SELECTOR:
             return None
         interpreter, isolated, no_cache, script, option, baseline = command
         require([interpreter, isolated, no_cache, option] == [self.original["argv"][0], "-I", "-B", "--baseline-job"],
@@ -205,9 +201,9 @@ class SystemdWorker:
         require(self.baseline is None and not self.uses_installed_helpers()
                 and self.original["argv"][1:-2] == ["-I", "-B"],
                 "The preview requires the direct versioned Core worker invoked with -I -B.")
-        missing = {f"agent/{name}" for name in SELECTOR_FILES}.difference(manifest["files"])
+        missing = {f"agent/{name}" for name in core_service.SELECTOR_FILES}.difference(manifest["files"])
         require(not missing, "The pinned release lacks systemd selector files: " + ", ".join(sorted(missing)))
-        name = "agent/core_release_selector.py"
+        name = f"agent/{core_service.RELEASE_SELECTOR}"
         launcher = source / name
         expected = Path(core_release_selector.__file__).read_bytes()
         with storage._open(launcher) as stream:

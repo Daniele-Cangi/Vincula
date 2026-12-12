@@ -7,6 +7,7 @@ import ast
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -248,6 +249,47 @@ direct_execution=SimpleNamespace(support=support,set_enabled=set_enabled)
         installer = core.Installer(replace(self.settings, owner="root"), account=root)
         with self.assertRaisesRegex(ValueError, "OS-protected"):
             installer.plan()
+
+    def add_release_selector(self):
+        for name in core.SELECTOR_FILES:
+            raw = Path(core.__file__).with_name(name).read_bytes()
+            (self.release / "agent" / name).write_bytes(raw)
+            self.manifest["files"]["agent/" + name] = {"sha256": core.sha(raw), "bytes": len(raw)}
+        raw = json.dumps(self.manifest, indent=2).encode()
+        (self.release / "_release-manifest.json").write_bytes(raw)
+        self.make_installer(manifest_sha256=core.sha(raw))
+
+    def test_fresh_setup_uses_a_pinned_selector_without_changing_worker_readiness_argv(self):
+        self.add_release_selector()
+        plan = self.installer.plan()
+        unit = plan["payloads"][self.installer.unit_file].decode()
+        selector = self.release / "agent" / core.RELEASE_SELECTOR
+        command = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+        self.assertEqual(shlex.split(command.split("=", 1)[1])[-3:],
+                         [str(selector), "--baseline-job", str(self.installer.job)])
+        self.assertEqual(self.installer.worker_argv()[-2:], (str(self.installer.job), "worker"))
+
+    def test_existing_direct_unit_keeps_its_original_definition(self):
+        self.add_release_selector()
+        installer = self.installer
+        installed = installer.payloads("/usr/local/custom tools:/usr/bin")[installer.unit_file]
+        installer.unit_file.parent.mkdir()
+        installer.unit_file.write_bytes(installed)
+        installer.unit_file.chmod(0o644)
+        self.assertEqual(installer.plan()["payloads"][installer.unit_file], installed)
+
+    def test_new_selector_rejects_modified_dependencies_and_existing_release_state(self):
+        self.add_release_selector()
+        selector = self.release / "agent" / core.RELEASE_SELECTOR
+        raw = selector.read_bytes()
+        selector.write_bytes(raw + b"\n")
+        with self.assertRaisesRegex(ValueError, "selector helper differs"):
+            self.installer.plan()
+        selector.write_bytes(raw)
+        (self.state / "worker-release.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "release reference"):
+            self.installer.plan()
+        self.assertFalse(self.installer.unit_file.exists())
 
     def test_root_path_readonly_validation_allows_os_python_symlink(self):
         core.root_owned(Path("/usr/bin/python3"), interpreter=True)
