@@ -106,7 +106,8 @@ successivo. Il socket Ethernet era ancora aperto sul TUF.
 
 Sul Lenovo, MCP ha avviato la console di installazione tramite la
 richiesta amministrativa prevista da Windows. Il controllo successivo
-riportava ancora assente l'[attività pianificata per il Wi-Fi](windows-wifi-firewall.md).
+riportava ancora assenti l'[attività pianificata per il Wi-Fi](windows-wifi-firewall.md)
+e la directory protetta dell'installazione.
 Il test TCP dal TUF alla porta SSH del Lenovo via Wi-Fi è scaduto.
 La disponibilità MCP del Lenovo è stata verificata dal solo percorso
 Kali→Lenovo durante questa prova.
@@ -115,3 +116,7 @@ Per qualificare il recupero restano da verificare la prima esecuzione
 dell'attività Windows, l'autenticazione SSH TUF↔Lenovo con le identità host
 già registrate e l'avvio del gruppo Desktop. La prova su una seconda rete
 Wi-Fi resta aperta. Nessun sistema è stato riavviato.
+
+Su Ubuntu sono passati 95 test mirati, con due test saltati, per il
+listener Wi-Fi, il trasporto SSH Desktop, l'associazione dei nodi e il
+coordinatore del gruppo. La prova applicativa sui tre PC resta distinta.
