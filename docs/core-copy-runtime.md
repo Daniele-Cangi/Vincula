@@ -307,6 +307,25 @@ prenotazioni di entrambi gli endpoint. La misura di **38,771
 secondi** include entrambi i riavvii del worker di prova.
 [Ricevuta del collaudo](collaudi/2026-12-12-physical-copy-cleanup-recovery.json).
 
+### Copia autonoma con destinazione Lenovo
+
+Il 12 dicembre un worker Core isolato su Ubuntu ha pubblicato
+**67.109.121 byte** in 17 blocchi sul Lenovo. Il collegamento SSH
+autenticato portava le richieste a un dispatcher temporaneo, che
+consegnava ogni frame al launcher Windows del pacchetto della PR
+#69. Il launcher e il worker Windows hanno usato un catalogo e
+una cartella di prova. Il dispatcher apparteneva al collaudo.
+
+Dopo la chiusura del client MCP, il run
+`3b8ee9e8-dc0a-4b47-b671-e26125c2dad2` ha completato la copia in
+**140,569 secondi** dalla preparazione del piano. Su Windows
+c'era un solo job di pubblicazione e lo SHA-256 del file coincideva
+con quello calcolato su Ubuntu. Entrambi gli endpoint hanno
+rilasciato le prenotazioni. Un nuovo client ha riletto lo stesso
+run concluso. Il collaudo del ricevente Windows operativo dal
+proprio ingresso SSH associato è ancora da eseguire.
+[Ricevuta del collaudo](collaudi/2026-12-12-lenovo-autonomous-copy.json).
+
 ## Qualificazione locale
 
 La [ricevuta del collaudo](collaudi/2026-11-28-core-copy-local.json) registra i
