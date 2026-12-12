@@ -15,6 +15,8 @@ import sys
 from tempfile import NamedTemporaryFile, TemporaryFile
 from uuid import UUID, uuid4
 
+from transfer_wire import packet_input
+
 WINDOWS = sys.platform == "win32"
 EMPTY_CONFIG = "NUL" if WINDOWS else "/dev/null"
 PROBE_TIMEOUT = 12
@@ -223,9 +225,7 @@ def json_command(route, command, *, input_data=None, output_limit=256 * 1024, ti
         output = cleanup.enter_context(TemporaryFile())
         source = None
         if input_data is not None:
-            source = cleanup.enter_context(TemporaryFile())
-            source.write(input_data)
-            source.seek(0)
+            source = cleanup.enter_context(packet_input(input_data, None, WINDOWS))
         flags = ("-T",) if source is not None else ("-nT",)
         run(route, "ssh", flags, (command,), output, timeout=timeout, stdin=source)
         output.seek(0)
@@ -272,9 +272,7 @@ def withdraw_core_route(route, node_id, controller):
         raise ValueError("Withdraw requires a revoked Discovery association.")
     request = {"node_id": node_id, "controller_id": controller, "state_id": route.core_state_id}
     packet = wire_framing.pack(json.dumps(request).encode("ascii"), 4096)
-    with TemporaryFile() as source, TemporaryFile() as output:
-        source.write(packet)
-        source.seek(0)
+    with packet_input(packet, None, WINDOWS) as source, TemporaryFile() as output:
         _run(route, "ssh", ("-T",), (CORE_WITHDRAW_COMMAND,), output, timeout=PROBE_TIMEOUT, stdin=source)
         output.seek(0)
         raw = output.read(4097)
