@@ -59,12 +59,13 @@ def account_name():
     return pwd.getpwuid(os.getuid()).pw_name
 
 
-def forced_command(catalog, state_id, binding=None, *, binary=True, stream=True, transfer_in_core=False):
+def forced_command(catalog, state_id, binding=None, *, binary=True, stream=True, transfer_in_core=False,
+                   compact_literals=False):
     if jobs.WINDOWS:
         import windows_receiver
 
         return windows_receiver.forced_command(catalog, state_id, binding, binary=binary, stream=stream,
-                                               transfer_in_core=transfer_in_core)
+                                               transfer_in_core=transfer_in_core, compact_literals=compact_literals)
     arguments = ["/usr/bin/env", "HOME=" + str(Path.home()), sys.executable, "-I", "-B",
                  str(jobs.ROOT / "jobs.py"), "core-stdin", "--catalog", str(catalog), "--state-id", state_id]
     if binding:
@@ -76,7 +77,13 @@ def key_entry(catalog, state_id, key, binding, **options):
     command = forced_command(catalog, state_id, binding, **options)
     require(command.isprintable(), "Use worker and catalog paths without control characters.")
     quoted = command.replace('"', '\\"')
-    return jobs.node_ssh.ManagedKey(f'restrict,command="{quoted}"'.encode("utf-8"), key, binding)
+    entry = jobs.node_ssh.ManagedKey(f'restrict,command="{quoted}"'.encode("utf-8"), key, binding)
+    # A canonical UUID has the same length as the controller marker. The
+    # final byte of line() is its separator and is excluded by OpenSSH.
+    if (jobs.WINDOWS and not options
+            and len(entry.line(state_id)) > jobs.node_ssh.AUTHORIZED_KEY_LINE_LIMIT):
+        return key_entry(catalog, state_id, key, binding, compact_literals=True)
+    return entry
 
 
 def _current_entry(catalog, state_id, existing):
@@ -85,7 +92,8 @@ def _current_entry(catalog, state_id, existing):
     if existing == current:
         return current
     if jobs.WINDOWS:
-        for options in ({"transfer_in_core": True}, {"stream": False}, {"binary": False}):
+        for options in ({"compact_literals": False}, {"compact_literals": True},
+                        {"transfer_in_core": True}, {"stream": False}, {"binary": False}):
             if existing == key_entry(catalog, state_id, key, binding, **options):
                 return current
     return None

@@ -43,6 +43,14 @@ def _literal(value):
     return f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'))"
 
 
+def _compact_literal(value):
+    # ASCII quotes use PowerShell's literal escaping. Keep the encoded form
+    # for Unicode, which can include other characters parsed as quote marks.
+    if value.isascii() and value.isprintable():
+        return "'" + value.replace("'", "''") + "'"
+    return _literal(value)
+
+
 def _launch_arguments(catalog, state_id, binding):
     import win32api
 
@@ -56,7 +64,8 @@ def _launch_arguments(catalog, state_id, binding):
     return shell, arguments
 
 
-def forced_command(catalog, state_id, binding=None, *, binary=True, stream=True, transfer_in_core=False):
+def forced_command(catalog, state_id, binding=None, *, binary=True, stream=True, transfer_in_core=False,
+                   compact_literals=False):
     """Use a raw stdio relay for the installed Core's bounded frame parsers."""
     if not binary or not stream:
         return _framed_command(catalog, state_id, binding, binary=binary)
@@ -84,12 +93,13 @@ if ($env:SSH_ORIGINAL_COMMAND -ceq '{node_ssh.CORE_TRANSFER_COMMAND}') {{
 }}
 """
     incoming_setup = "    $incoming = [Console]::OpenStandardInput()\n" if transfer_in_core else ""
+    literal = _compact_literal if compact_literals else _literal
     script = f"""$ErrorActionPreference = 'Stop'
 if ($env:SSH_ORIGINAL_COMMAND -cnotin @({allowed})) {{ exit 19 }}
 {binary_input}$start = [Diagnostics.ProcessStartInfo]::new()
-$start.FileName = {_literal(sys.executable)}
-$start.Arguments = {_literal(subprocess.list2cmdline(arguments))}
-$start.EnvironmentVariables['LOCALAPPDATA'] = {_literal(str(jobs.ROOT.parent))}
+$start.FileName = {literal(sys.executable)}
+$start.Arguments = {literal(subprocess.list2cmdline(arguments))}
+$start.EnvironmentVariables['LOCALAPPDATA'] = {literal(str(jobs.ROOT.parent))}
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.RedirectStandardInput = $true
@@ -122,6 +132,8 @@ try {{
     exit $process.ExitCode
 }} finally {{ $process.Dispose() }}
 """
+    if compact_literals:
+        script = "\n".join(line.strip() for line in script.splitlines())
     return _encode(shell, script)
 
 

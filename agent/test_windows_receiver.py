@@ -25,7 +25,7 @@ class WindowsReceiverTests(unittest.TestCase):
 
         with TemporaryDirectory(prefix="Vincula Core Receiver ") as directory:
             root = Path(directory).resolve()
-            worker = root / "Local & files" / "Vincula-Jobs"
+            worker = root / "Local & owner's files" / "Vincula-Jobs"
             worker.mkdir(parents=True)
             catalog = root / "node & status.json"
             state_id = str(uuid4())
@@ -60,6 +60,7 @@ class WindowsReceiverTests(unittest.TestCase):
                 command = windows_receiver.forced_command(catalog, state_id)
                 binding = str(uuid4())
                 bound = windows_receiver.forced_command(catalog, state_id, binding)
+                compact = windows_receiver.forced_command(catalog, state_id, binding, compact_literals=True)
                 legacy = windows_receiver.forced_command(catalog, state_id, binding, binary=False)
                 framed = windows_receiver.forced_command(catalog, state_id, binding, stream=False)
                 first_stream = windows_receiver.forced_command(catalog, state_id, binding, transfer_in_core=True)
@@ -74,7 +75,9 @@ class WindowsReceiverTests(unittest.TestCase):
                     (legacy, "vincula-core-json-v1", 0, packet),
                     (legacy, "vincula-core-transfer-v1", 19, b""),
                     (framed, "vincula-core-desktop-v1", 19, b""),
-                    (bound, "echo outside-core", 19, b"")):
+                    (bound, "echo outside-core", 19, b""),
+                    (compact, "vincula-core-json-v1", 0, packet),
+                    (compact, "echo outside-core", 19, b"")):
                 with self.subTest(requested=requested):
                     self.assertLess(len(launcher), 8192)
                     result = subprocess.run([str(shell), "/D", "/S", "/C", launcher], input=packet,
@@ -84,7 +87,7 @@ class WindowsReceiverTests(unittest.TestCase):
             data = bytes(range(256)) * (transfer_wire.BLOCK_BYTES // 256)
             frame = transfer_wire.pack({"action": "large-files", "expected_core_state_id": state_id}, data)
             packet = transfer_wire.transport_packet(frame, "windows", core_bound=True)
-            for launcher, flag in ((bound, "0"), (framed, "0"), (first_stream, "1")):
+            for launcher, flag in ((bound, "0"), (compact, "0"), (framed, "0"), (first_stream, "1")):
                 result = subprocess.run([str(shell), "/D", "/S", "/C", launcher], input=packet,
                     capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW,
                     env={**os.environ, "SSH_ORIGINAL_COMMAND": "vincula-core-transfer-v1", "TEST_TRANSFER_IN_CORE": flag})
@@ -113,6 +116,20 @@ class WindowsReceiverTests(unittest.TestCase):
                         if process.poll() is None:
                             process.kill()
                             process.wait(timeout=5)
+
+    def test_long_receiver_paths_choose_an_accepted_compact_authorization(self):
+        base = Path.cwd() / ("receiver " + "x" * 100) / ("owner's folder " + "y" * 55)
+        controller, state_id, binding = (str(uuid4()) for _ in range(3))
+        public = base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + bytes(32)).decode()
+        with patch.object(windows_receiver.jobs, "ROOT", base / "Vincula-Jobs"):
+            catalog = base / "nodes.json"
+            default = receiver_bootstrap.key_entry(catalog, state_id, public, binding, compact_literals=False)
+            limit = windows_receiver.node_ssh.AUTHORIZED_KEY_LINE_LIMIT
+            self.assertGreater(len(default.line(controller)), limit)
+            short = receiver_bootstrap.key_entry(catalog, state_id, public, binding)
+            self.assertLessEqual(len(short.line(controller)), limit)
+            self.assertEqual(short, receiver_bootstrap.key_entry(catalog, state_id, public, binding, compact_literals=True))
+            self.assertEqual(receiver_bootstrap._current_entry(catalog, state_id, short), short)
 
     def test_refresh_updates_known_launchers_without_replacing_keys_or_unknown_entries(self):
         storage = windows_receiver.transfer_storage
