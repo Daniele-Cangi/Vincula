@@ -113,6 +113,24 @@ function Assert-LegacyTask($task) {
     }
 }
 
+function Retire-LegacyTask($legacy, $replacement) {
+    $enabled = $legacy.Settings.Enabled
+    $running = $legacy.State -eq 'Running'
+    try {
+        if ($enabled) { Disable-ScheduledTask -InputObject $legacy | Out-Null }
+        if ($running) { Stop-ScheduledTask -InputObject $legacy }
+    } catch {
+        $retirementError = $_
+        # Leave the replacement registered if restoring the prior task fails.
+        if ($enabled) {
+            Enable-ScheduledTask -TaskPath $legacy.TaskPath -TaskName $legacy.TaskName | Out-Null
+            if ($running) { Start-ScheduledTask -TaskPath $legacy.TaskPath -TaskName $legacy.TaskName }
+        }
+        Unregister-ScheduledTask -InputObject $replacement -Confirm:$false
+        throw $retirementError
+    }
+}
+
 $scriptBytes = Read-PinnedFile $source $ScriptSha256 32768
 $policyBytes = Read-PinnedFile $PolicyPath $PolicySha256 16384
 $xml = Task-Xml
@@ -154,25 +172,8 @@ if ($Apply -and $PSCmdlet.ShouldProcess($taskName, 'Install the protected Wi-Fi 
     }
     $registered = Register-ScheduledTask -TaskPath '\' -TaskName $taskName -Xml $definition.XmlText
     if ($legacy) {
-        try {
-            # Keep the old task definition for rollback. Its existing rules are
-            # managed independently of the already applied paired rules.
-            if ($legacy.Settings.Enabled) {
-                Disable-ScheduledTask -InputObject $legacy | Out-Null
-            }
-            if ($legacy.State -eq 'Running') {
-                Stop-ScheduledTask -InputObject $legacy
-            }
-        } catch {
-            if ($legacy.Settings.Enabled) {
-                Enable-ScheduledTask -TaskPath '\' -TaskName $legacyName | Out-Null
-                if ($legacy.State -eq 'Running') {
-                    Start-ScheduledTask -TaskPath '\' -TaskName $legacyName
-                }
-            }
-            Unregister-ScheduledTask -InputObject $registered -Confirm:$false
-            throw
-        }
+        # Keep the legacy definition and its independently managed rules.
+        Retire-LegacyTask $legacy $registered
     }
     [pscustomobject]@{task=$taskName; state='registered'; path=$root; legacy_migrated=[bool]$legacy} | ConvertTo-Json -Compress
 } else {

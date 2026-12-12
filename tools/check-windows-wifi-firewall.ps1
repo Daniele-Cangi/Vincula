@@ -101,3 +101,44 @@ try {
     if ($_.Exception.Message -notmatch 'supported legacy') { throw }
 }
 Write-Output 'Legacy Wi-Fi migration target validation passed.'
+
+$retire = $source.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Retire-LegacyTask'
+}, $false)
+. ([scriptblock]::Create($retire.Extent.Text))
+$oldTask = @{TaskName='Vincula Wi-Fi Firewall'; TaskPath='\'; Settings=@{Enabled=$true}; State='Running'}
+$newTask = @{TaskName='Vincula Paired Wi-Fi'}
+$script:failStop = $false
+function Disable-ScheduledTask($InputObject) {
+    $script:log += "disable $($InputObject.TaskName)"
+    $InputObject.Settings.Enabled = $false
+}
+function Stop-ScheduledTask($InputObject) {
+    $script:log += "stop $($InputObject.TaskName)"
+    if ($script:failStop) { throw 'Simulated stop failure.' }
+}
+function Enable-ScheduledTask($TaskName, $TaskPath) { $script:log += "enable $TaskName" }
+function Start-ScheduledTask($TaskName, $TaskPath) { $script:log += "start $TaskName" }
+function Unregister-ScheduledTask($InputObject, [switch]$Confirm) {
+    $script:log += "unregister $($InputObject.TaskName)"
+}
+$script:log = @()
+Retire-LegacyTask $oldTask $newTask
+if (($script:log -join '|') -ne 'disable Vincula Wi-Fi Firewall|stop Vincula Wi-Fi Firewall') {
+    throw 'Successful migration must retain the previous task definition.'
+}
+$oldTask.Settings.Enabled = $true
+$script:log = @()
+$script:failStop = $true
+try {
+    Retire-LegacyTask $oldTask $newTask
+    throw 'Unexpected success'
+} catch {
+    if ($_.Exception.Message -notmatch 'Simulated stop failure') { throw }
+}
+if (($script:log -join '|') -ne ('disable Vincula Wi-Fi Firewall|stop Vincula Wi-Fi Firewall|' +
+    'enable Vincula Wi-Fi Firewall|start Vincula Wi-Fi Firewall|unregister Vincula Paired Wi-Fi')) {
+    throw 'Failed retirement must restore the prior task before removing the replacement.'
+}
+Write-Output 'Legacy Wi-Fi migration rollback passed.'
