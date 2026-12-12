@@ -898,19 +898,20 @@ class ExecutionPlanReport(BaseModel):
 
 async def execution_manifest(plan_id, authority):
     """Find the original plan without turning absence on a peer into creation."""
-    authority_reachable = False
-    try:
-        record = await asyncio.to_thread(destination_request, authority,
-            {"action": "plan", "operation": "get", "kind": "execution", "plan_id": str(plan_id)})
-        authority_reachable = True
-    except ToolError:
-        record = None
-    local = await asyncio.to_thread(jobs.dispatch, "plan", operation="get", kind="execution", plan_id=str(plan_id))
-    replicas = await find_plan_manifest("execution", plan_id)
-    rows = [record, local]
-    if replicas is not None:
-        rows.append(jobs.plan_journal.package(replicas))
-    saved = execution_plans.select_replica(str(plan_id), rows)
+    request = {"action": "plan", "operation": "get", "kind": "execution", "plan_id": str(plan_id)}
+
+    async def read(node_id):
+        try:
+            return True, await asyncio.to_thread(destination_request, node_id, request)
+        except ToolError:
+            return False, None
+
+    # Keep the authority first so a successful empty read remains distinct
+    # from an unreachable authority. Read every registered replica once.
+    peers = dict.fromkeys((authority, *(node.node_id for node in registry().nodes)))
+    observations = await asyncio.gather(*(read(node_id) for node_id in peers))
+    authority_reachable = observations[0][0]
+    saved = execution_plans.select_replica(str(plan_id), [record for _, record in observations])
     if saved is not None and saved["origin"] != authority:
         raise ValueError("This plan UUID belongs to a different authority; preserve the original plan handle.")
     return saved, authority_reachable

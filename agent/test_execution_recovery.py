@@ -261,6 +261,8 @@ class ExecutionRecoveryTests(unittest.TestCase):
         self.assertEqual(read.manifest, first.manifest)
         self.assertTrue(all(request.get("operation") in {"get", "read", None}
                             for _, request in self.network.calls))
+        self.assertCountEqual([node for node, request in self.network.calls
+                               if request["action"] == "plan" and request["operation"] == "get"], self.nodes)
         stopped = self.report("stop_execution_plan")
         self.assert_success(stopped)
         self.assertEqual([part.job.state for part in stopped.parts], ["cancelled", "cancelled"])
