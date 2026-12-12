@@ -110,6 +110,21 @@ class ProfessionalTests(TestCase):
             "bind": "192.168.10.2", "compatible": True,
         }]})
 
+    def test_device_search_stops_before_starting_another_batch(self):
+        from types import SimpleNamespace
+        interfaces = [{"name": f"Link {index}", "address": f"192.168.{index}.1"}
+                      for index in range(local_process.BATCH_LIMIT + 1)]
+        batches = []
+
+        def discover_links(names):
+            batches.append(names)
+            return [{"schema_version": 1, "candidates": []} for _ in names]
+
+        discovery = SimpleNamespace(call=lambda _: {"interfaces": interfaces}, discover_links=discover_links)
+        result = nearby_devices(discovery, stopped=lambda: bool(batches))
+        self.assertEqual(batches, [[row["name"] for row in interfaces[:-1]]])
+        self.assertEqual(result["inspected"], local_process.BATCH_LIMIT)
+
     def test_batch_runs_two_queries_at_the_same_time_and_keeps_partial_results(self):
         source = ("from pathlib import Path; import sys, time\n"
                   "mine, other = map(Path, sys.argv[1:]); mine.touch()\n"

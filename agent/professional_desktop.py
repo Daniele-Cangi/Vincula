@@ -62,18 +62,20 @@ def selectable_networks(discovery):
     return list(addresses.values())
 
 
+def nearby_link_results(discovery, stopped):
+    links = [link for link in selectable_networks(discovery) if not IPv4Address(link["address"]).is_link_local]
+    for offset in range(0, len(links), local_process.BATCH_LIMIT):
+        if stopped():
+            return
+        batch = links[offset:offset + local_process.BATCH_LIMIT]
+        results = discovery.discover_links([link["name"] for link in batch])
+        yield from zip(batch, results, strict=True)
+
+
 def nearby_devices(discovery, *, stopped=lambda: False):
     """Browse the local IPv4 links using the provider's Vincula-only service probe."""
     devices, inspected, failed, addresses = [], 0, [], set()
-    links = [link for link in selectable_networks(discovery) if not IPv4Address(link["address"]).is_link_local]
-    responses = []
-    for offset in range(0, len(links), local_process.BATCH_LIMIT):
-        if stopped():
-            break
-        batch = links[offset:offset + local_process.BATCH_LIMIT]
-        results = discovery.discover_links([link["name"] for link in batch])
-        responses.extend(zip(batch, results, strict=True))
-    for link, result in responses:
+    for link, result in nearby_link_results(discovery, stopped):
         candidates = result.get("candidates") if isinstance(result, dict) else None
         if (not isinstance(candidates, list) or len(candidates) > 128
                 or type(result.get("schema_version")) is not int or result["schema_version"] != 1):
