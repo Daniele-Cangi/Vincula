@@ -132,6 +132,8 @@ try {{
     exit $process.ExitCode
 }} finally {{ $process.Dispose() }}
 """
+    if compact_literals:
+        script = "\n".join(line.strip() for line in script.splitlines())
     return _encode(shell, script)
 
 
