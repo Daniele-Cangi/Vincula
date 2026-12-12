@@ -89,6 +89,20 @@ class ProtocolTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 bridge.scoped_reply({"ok": True, "session": dict(status, desktop_ready_remaining=invalid)}, binding)
 
+    def test_scoped_failure_diagnostics_expose_only_enrolled_peer_and_fixed_reasons(self):
+        binding = self.binding()
+        peer = str(uuid4())
+        status = {"instance": binding["instance"], "session_id": binding["session_id"],
+                  "revision": binding["revision"], "local_id": binding["node_id"],
+                  "primary": binding["node_id"], "members": [binding["node_id"], peer],
+                  "state": "failed", "desktop_ready": False, "lease_remaining": None}
+        for reason in ("expired", "failed: engine_peer_unavailable:" + peer, "failed: engine_revoked"):
+            scoped = bridge.scoped_reply({"ok": True, "session": dict(status, reason=reason)}, binding)["session"]
+            self.assertEqual(scoped["reason"], reason)
+        for private in ("failed: engine_peer_unavailable:" + str(uuid4()), "failed: /private/path", {"secret": "value"}):
+            scoped = bridge.scoped_reply({"ok": True, "session": dict(status, reason=private)}, binding)["session"]
+            self.assertNotIn("reason", scoped)
+
     def binding(self, emergency=False):
         return {"protocol": 1, "mode": "stop" if emergency else "control", "node_id": str(uuid4()),
                 "session_id": str(uuid4()), "revision": "a" * 64, "helper_sha256": "b" * 64,

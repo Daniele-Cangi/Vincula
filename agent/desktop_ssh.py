@@ -25,6 +25,7 @@ from uuid import UUID
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import desktop_supervisor
+import desktop_managed
 import desktop_security
 import node_ssh
 import node_registry
@@ -200,6 +201,12 @@ def scoped_reply(reply, binding):
         if type(remaining) not in (int, float) or not 0 <= remaining <= 2:
             raise ValueError("Invalid scoped desktop readiness lifetime.")
         result["session"]["desktop_ready_remaining"] = remaining
+    reason = status.get("reason")
+    if reason in ("expired", "failed: managed component lost readiness"):
+        result["session"]["reason"] = reason
+    elif isinstance(reason, str) and reason.startswith("failed: ") and not status["desktop_ready"]:
+        if desktop_managed.session_failure(reason.removeprefix("failed: "), status["members"]):
+            result["session"]["reason"] = reason
     encode(result, MAX_REPLY)
     return result
 

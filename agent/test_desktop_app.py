@@ -274,6 +274,21 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(complete)
                 self.assertTrue(any(event[0] == "ready" for event in self.output.events))
 
+    def test_group_prefers_reported_peer_loss_over_a_later_control_failure(self):
+        failed, primary, peer = self.ids
+        for node, name in zip(self.document["nodes"], ("Ubuntu", "Lenovo", "Kali")):
+            node["label"] = name
+        report = {"members": self.ids, "nodes": {
+            failed: {"error": {"kind": "timeout"}, "status": None},
+            primary: {"error": {"kind": "inactive"},
+                      "status": {"reason": "failed: engine_peer_unavailable:" + peer}},
+            peer: {"error": None, "status": {"reason": "stopped"}},
+        }}
+        message = app.group_failure_message(app.registry(self.document), report)
+        self.assertIn("Lenovo", message)
+        self.assertIn("Kali", message)
+        self.assertNotIn("Ubuntu", message)
+
     async def test_stop_is_independent_of_pending_heartbeat_and_waits_for_terminal_cleanup(self):
         with ExitStack() as stack:
             self.patches(stack, block_heartbeat=True, delay_terminal=True)
