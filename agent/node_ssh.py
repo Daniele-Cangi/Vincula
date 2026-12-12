@@ -319,7 +319,8 @@ def core_json(route, request, *, output_limit=256 * 1024, on_path=None):
     request = bound_core_request(route, request)
     raw = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     packet = wire_framing.pack(raw, wire_framing.MAX_WIRE_BYTES)
-    return json_command(route, CORE_RPC_COMMAND, input_data=packet, output_limit=output_limit, on_path=on_path)
+    options = {"on_path": on_path} if on_path is not None else {}
+    return json_command(route, CORE_RPC_COMMAND, input_data=packet, output_limit=output_limit, **options)
 
 
 def core_node_info(route, node_id, family, *, on_path=None):
