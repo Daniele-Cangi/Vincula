@@ -136,3 +136,17 @@ Wi-Fi resta aperta. Nessun sistema è stato riavviato.
 Su Ubuntu sono passati 95 test mirati, con due test saltati, per il
 listener Wi-Fi, il trasporto SSH Desktop, l'associazione dei nodi e il
 coordinatore del gruppo. La prova applicativa sui tre PC resta distinta.
+
+Il supporto Desktop è poi stato attivato sui tre PC con il gruppo fermo.
+Sul Lenovo la GUI conserva un proprio catalogo, così il profilo MCP
+precedente continua a leggere il proprio. Il primo avvio della GUI
+aggiornata si è fermato prima della richiesta GNOME, perché il coordinatore
+del pacchetto caricava una versione precedente del supporto e otteneva
+impronte diverse tra Lenovo e i client Linux.
+
+La build corretta ha verificato l'impronta di tutti e tre i nodi nel
+precontrollo del gruppo ed è stata aperta dalla stessa icona del Lenovo.
+Il precontrollo conferma il canale di controllo. La prova del canale
+Deskflow, del consenso Wayland e dell'uso di mouse e appunti resta aperta.
+Al nuovo controllo, Windows non rilevava ancora l'adattatore Ethernet
+USB della docking.
