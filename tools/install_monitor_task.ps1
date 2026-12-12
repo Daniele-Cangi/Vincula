@@ -15,14 +15,14 @@ $script = Join-Path $Runtime 'agent\vincula_monitor.py'
 $assets = Join-Path $Runtime 'monitor'
 $prometheus = Join-Path $assets 'prometheus\prometheus.exe'
 foreach ($required in @($script,(Join-Path $CoreAgent 'server.py'),(Join-Path $assets 'index.html'))) {
-    if (!(Test-Path -LiteralPath $required -PathType Leaf)) { throw "Required Monitor file missing: $required" }
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Required Monitor file missing: $required" }
 }
-if ($History -and !(Test-Path -LiteralPath $prometheus -PathType Leaf)) { throw 'Prometheus is missing from the offline Monitor assets.' }
+if ($History -and -not (Test-Path -LiteralPath $prometheus -PathType Leaf)) { throw 'Prometheus is missing from the offline Monitor assets.' }
 
 if ($Run) {
     $arguments = @('-IB', ('"{0}"' -f $script), '--core-agent', ('"{0}"' -f $CoreAgent),
         '--assets', ('"{0}"' -f $assets))
-    if ($History) { $arguments += @('--prometheus', ('"{0}"' -f $prometheus)) }
+    if ($History) { $arguments += '--history' }
     $process = Start-Process -FilePath $Python -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -WorkingDirectory $Runtime
     exit $process.ExitCode
 }

@@ -5,18 +5,20 @@
 import argparse
 import asyncio
 from base64 import b64encode
+from hashlib import sha256
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
 from threading import Event, Lock, Thread
 from time import monotonic, time
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
@@ -35,8 +37,15 @@ MEASUREMENTS = {
 }
 INTERVALS = {"15m": 900, "1h": 3600, "6h": 21600, "24h": 86400}
 SCRAPE_INSTANCE = "vincula-monitor"
+LOOPBACK = "127.0.0.1"
+PROMETHEUS_SHA256 = "4713ba0da649481215bce0da364c947d480c24bd11f89c7ca4319c0181e83896"
 JOB_STATES = ("pending", "queued", "running", "completed", "failed", "cancelled", "stopping", "unconfirmed")
 LOG = logging.getLogger(__name__)
+
+
+def local_origin(port):
+    # Both servers are loopback-only and authenticate requests with local credentials.
+    return urlunsplit(("http", f"{LOOPBACK}:{port}", "", "", ""))
 
 
 class Snapshot:
@@ -87,23 +96,26 @@ async def collect(core):
                 status = await core.node_resources(node.node_id)
             except (core.ToolError, OSError, ValueError):
                 return row
-        worker = status.worker
-        row.update(rtt=status.request_round_trip_seconds, jobs=status.job_counts,
-                   reserved=status.declared_consumption.get("jobs"), max_jobs=status.policy.max_jobs,
-                   state="worker_unavailable")
-        if worker and worker.fresh:
-            row["state"] = "stale"
-            sample = worker.observation
-            if sample and worker.observation_fresh:
-                ram = sample.memory_total_bytes
-                available = sample.memory_available_bytes
-                row.update(state="fresh", observed_at=sample.observed_at, cpu=sample.cpu_percent,
-                           gpu=gpu_summary(sample.gpus),
-                           memory_total=ram, memory_used=ram - available
-                           if ram is not None and available is not None else None)
-        return row
+        return {**row, **resource_fields(status)}
 
     return await asyncio.gather(*(observe(node) for node in catalog.nodes))
+
+
+def resource_fields(status):
+    worker = status.worker
+    fields = {"rtt": status.request_round_trip_seconds, "jobs": status.job_counts,
+              "reserved": status.declared_consumption.get("jobs"), "max_jobs": status.policy.max_jobs,
+              "state": "worker_unavailable"}
+    if not worker or not worker.fresh:
+        return fields
+    sample = worker.observation
+    if not sample or not worker.observation_fresh:
+        return {**fields, "state": "stale"}
+    ram = sample.memory_total_bytes
+    available = sample.memory_available_bytes
+    return {**fields, "state": "fresh", "observed_at": sample.observed_at, "cpu": sample.cpu_percent,
+            "gpu": gpu_summary(sample.gpus), "memory_total": ram,
+            "memory_used": ram - available if ram is not None and available is not None else None}
 
 
 def poll(core, snapshots, stop):
@@ -124,22 +136,23 @@ def sample_lines(snapshot):
         yield f"vincula_node_reachable{{{label}}} {int(row['state'] not in {'unreachable', 'not_configured'})}"
         yield f"vincula_node_sample_fresh{{{label}}} {int(ready)}"
         if ready:
-            for name, value in (("cpu_percent", row.get("cpu")), ("memory_used_bytes", row.get("memory_used")),
-                                ("memory_total_bytes", row.get("memory_total"))):
-                if value is not None:
-                    yield f"vincula_node_{name}{{{label}}} {value}"
-            gpu = row.get("gpu")
-            if gpu is not None:
-                yield f"vincula_node_gpu_observed_devices{{{label}}} {gpu['observed_devices']}"
-                for name in ("vram_used", "vram_total"):
-                    if gpu[name] is not None:
-                        yield f"vincula_node_{name}_bytes{{{label}}} {gpu[name]}"
+            yield from hardware_sample_lines(row, label)
         if row.get("rtt") is not None:
             yield f"vincula_node_core_round_trip_seconds{{{label}}} {row['rtt']}"
-        if row["state"] in {"fresh", "worker_unavailable"}:
+        jobs = row.get("jobs")
+        if row["state"] in {"fresh", "worker_unavailable"} and jobs is not None:
             for state in JOB_STATES:
-                if "jobs" in row:
-                    yield f'vincula_job_count{{{label},state="{state}"}} {row["jobs"].get(state, 0)}'
+                yield f'vincula_job_count{{{label},state="{state}"}} {jobs.get(state, 0)}'
+
+
+def hardware_sample_lines(row, label):
+    gpu = row.get("gpu") or {}
+    metrics = {"cpu_percent": row.get("cpu"), "memory_used_bytes": row.get("memory_used"),
+               "memory_total_bytes": row.get("memory_total"), "gpu_observed_devices": gpu.get("observed_devices"),
+               "vram_used_bytes": gpu.get("vram_used"), "vram_total_bytes": gpu.get("vram_total")}
+    for metric, value in metrics.items():
+        if value is not None:
+            yield f"vincula_node_{metric}{{{label}}} {value}"
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -163,7 +176,7 @@ class History:
         query = urlencode({"query": series, "start": end - interval,
                            "end": end, "step": step})
         try:
-            request = Request(f"http://127.0.0.1:{self.port}/api/v1/query_range?{query}",
+            request = Request(f"{local_origin(self.port)}/api/v1/query_range?{query}",
                               headers={"Authorization": self.credential})
             with self.http.open(request, timeout=3) as reply:
                 raw = reply.read(2_000_001)
@@ -178,7 +191,7 @@ class History:
 class MonitorServer(ThreadingHTTPServer):
     def __init__(self, port, assets, snapshots, history, token):
         self.assets, self.snapshots, self.history, self.token = assets, snapshots, history, token
-        super().__init__(("127.0.0.1", port), Handler)
+        super().__init__((LOOPBACK, port), Handler)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -187,7 +200,8 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(4)
 
     def log_message(self, _format, *_args):
-        pass
+        # Request logging could include the dashboard route or private query data.
+        return None
 
     def reply(self, body, content_type="application/json", status=200):
         self.send_response(status)
@@ -203,8 +217,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        host = f"127.0.0.1:{self.server.server_port}"
-        if self.headers.get("Host") != host or self.headers.get("Origin") not in (None, f"http://{host}"):
+        port = self.server.server_port
+        if self.headers.get("Host") != f"{LOOPBACK}:{port}" or self.headers.get("Origin") not in (None, local_origin(port)):
             self.reply(b"{}", status=403)
             return
         target = urlsplit(self.path)
@@ -267,27 +281,61 @@ def own_windows_child(child):
         raise
 
 
-def main():
-    default_home = (Path(os.environ["LOCALAPPDATA"]) / "Vincula-Monitor" if os.name == "nt"
-                    else Path.home() / ".local/share/vincula-monitor")
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--state-dir", type=Path, default=default_home)
-    parser.add_argument("--assets", type=Path, default=Path(__file__).resolve().parents[1] / "monitor")
-    parser.add_argument("--core-agent", type=Path, default=Path(__file__).resolve().parent)
-    parser.add_argument("--interval", type=int, default=15)
-    parser.add_argument("--prometheus", type=Path)
-    parser.add_argument("--prometheus-port", type=int, default=9090)
-    parser.add_argument("--retention-size", default="512MB")
-    args = parser.parse_args()
-    if not 10 <= args.interval <= 300:
-        parser.error("Choose an interval of 10 to 300 seconds.")
-    if not 1024 <= args.prometheus_port <= 65535:
-        parser.error("Choose a non-privileged Prometheus port.")
-    sys.path.insert(0, str(args.core_agent.resolve()))
-    import server as core
-    import transfer_storage as storage
-    from desktop_supervisor import owner_lock
+def start_history(assets, state, storage, history, token, server_port, args):
+    executable = assets / "prometheus" / "prometheus.exe"
+    if executable.is_symlink() or executable.resolve() != executable:
+        raise ValueError("The Prometheus executable must be the installed Monitor asset.")
+    digest = sha256()
+    with executable.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    if digest.hexdigest() != PROMETHEUS_SHA256:
+        raise ValueError("The Prometheus executable differs from the offline Monitor package.")
+    import bcrypt
 
+    configuration = state / "prometheus.json"
+    web_config = state / "prometheus-web.json"
+    credential = state / "scrape.token"
+    password = secrets.token_urlsafe(32).encode("ascii")
+    hashed_password = bcrypt.hashpw(password, bcrypt.gensalt()).decode("ascii")
+    write_owner_file(storage, web_config, json.dumps({"basic_auth_users": {"vincula": hashed_password}}))
+    write_owner_file(storage, credential, token)
+    write_owner_file(storage, configuration, json.dumps({"scrape_configs": [{
+        "job_name": "vincula", "scrape_interval": f"{args.interval}s", "scrape_timeout": "4s",
+        "sample_limit": 4096, "authorization": {"credentials_file": str(credential)},
+        "static_configs": [{"targets": [f"{LOOPBACK}:{server_port}"], "labels": {"instance": SCRAPE_INSTANCE}}],
+    }]}))
+    history.credential = "Basic " + b64encode(b"vincula:" + password).decode("ascii")
+    process = subprocess.Popen([str(executable), f"--config.file={configuration}",
+        f"--web.config.file={web_config}", f"--storage.tsdb.path={state / 'history'}",
+        "--storage.tsdb.retention.time=15d", f"--storage.tsdb.retention.size={args.retention_size}",
+        f"--web.listen-address={LOOPBACK}:{args.prometheus_port}"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    try:
+        job = own_windows_child(process) if os.name == "nt" else None
+    except Exception:
+        stop_history(process, None)
+        raise OSError("Unable to own the Prometheus process.") from None
+    history.process, history.port = process, args.prometheus_port
+    return job
+
+
+def stop_history(process, job):
+    try:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+    finally:
+        if job is not None:
+            job.Close()
+
+
+def serve(args, core, storage, owner_lock):
     state = storage._directory(args.state_dir, private=True, create=True)
     assets = args.assets.resolve()
     history = History()
@@ -296,44 +344,13 @@ def main():
     token = secrets.token_urlsafe(32)
     with owner_lock(state), MonitorServer(0, assets, snapshots, history, token) as http:
         endpoint = state / "endpoint.json"
-        configuration = state / "prometheus.json"
-        web_config = state / "prometheus-web.json"
-        credential = state / "scrape.token"
-        prom = None
         prom_job = None
         try:
-            try:
-                if args.prometheus:
-                    import bcrypt
-
-                    password = secrets.token_urlsafe(32).encode("ascii")
-                    digest = bcrypt.hashpw(password, bcrypt.gensalt()).decode("ascii")
-                    write_owner_file(storage, web_config, json.dumps({"basic_auth_users": {"vincula": digest}}))
-                    write_owner_file(storage, credential, token)
-                    write_owner_file(storage, configuration, json.dumps({"scrape_configs": [{
-                        "job_name": "vincula", "scrape_interval": f"{args.interval}s", "scrape_timeout": "4s",
-                        "sample_limit": 4096, "authorization": {"credentials_file": str(credential)},
-                        "static_configs": [{"targets": [f"127.0.0.1:{http.server_port}"],
-                                            "labels": {"instance": SCRAPE_INSTANCE}}],
-                    }]}))
-                    history.credential = "Basic " + b64encode(b"vincula:" + password).decode("ascii")
-                    prom = subprocess.Popen([str(args.prometheus.resolve()), f"--config.file={configuration}",
-                        f"--web.config.file={web_config}",
-                        f"--storage.tsdb.path={state / 'history'}", "--storage.tsdb.retention.time=15d",
-                        f"--storage.tsdb.retention.size={args.retention_size}",
-                        f"--web.listen-address=127.0.0.1:{args.prometheus_port}"],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-                    if os.name == "nt":
-                        try:
-                            prom_job = own_windows_child(prom)
-                        except Exception:
-                            prom.terminate()
-                            prom.wait()
-                            raise OSError("Unable to own the Prometheus process.") from None
-                    history.process, history.port = prom, args.prometheus_port
-            except (OSError, ImportError) as error:
-                LOG.warning("Prometheus could not start (%s).", type(error).__name__)
+            if args.history:
+                try:
+                    prom_job = start_history(assets, state, storage, history, token, http.server_port, args)
+                except (OSError, ImportError, ValueError) as error:
+                    LOG.warning("Prometheus could not start (%s).", type(error).__name__)
             write_owner_file(storage, endpoint, json.dumps({"port": http.server_port, "token": token}))
             Thread(target=poll, args=(core, snapshots, stop), daemon=True).start()
             http.serve_forever()
@@ -341,17 +358,35 @@ def main():
             pass
         finally:
             stop.set()
-            if prom is not None and prom.poll() is None:
-                prom.terminate()
-                try:
-                    prom.wait(5)
-                except subprocess.TimeoutExpired:
-                    prom.kill()
-                    prom.wait()
-            if prom_job is not None:
-                prom_job.Close()
+            stop_history(history.process, prom_job)
             if endpoint.exists() and json.loads(endpoint.read_bytes()).get("token") == token:
                 endpoint.unlink()
+
+
+def main():
+    default_home = (Path(os.environ["LOCALAPPDATA"]) / "Vincula-Monitor" if os.name == "nt"
+                    else Path.home() / ".local/share/vincula-monitor")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state-dir", type=Path, default=default_home)
+    parser.add_argument("--assets", type=Path, default=Path(__file__).resolve().parents[1] / "monitor")
+    parser.add_argument("--core-agent", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--interval", type=int, default=15)
+    parser.add_argument("--history", action="store_true", help="Start the packaged Prometheus executable.")
+    parser.add_argument("--prometheus-port", type=int, default=9090)
+    parser.add_argument("--retention-size", default="512MB")
+    args = parser.parse_args()
+    if not 10 <= args.interval <= 300:
+        parser.error("Choose an interval of 10 to 300 seconds.")
+    if not 1024 <= args.prometheus_port <= 65535:
+        parser.error("Choose a non-privileged Prometheus port.")
+    if not re.fullmatch(r"[1-9][0-9]{0,5}(?:MB|GB)", args.retention_size):
+        parser.error("Choose a positive retention size in MB or GB.")
+    sys.path.insert(0, str(args.core_agent.resolve()))
+    import server as core
+    import transfer_storage as storage
+    from desktop_supervisor import owner_lock
+
+    serve(args, core, storage, owner_lock)
 
 
 if __name__ == "__main__":

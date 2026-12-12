@@ -69,9 +69,10 @@ function render(snapshot) {
   byId('nodes').replaceChildren(...rows.map(rowFor));
   byId('gpu-nodes').replaceChildren(...rows.map(gpuRow));
   byId('network-nodes').replaceChildren(...rows.map(networkRow));
-  byId('refresh').textContent = snapshot.collection_error ? 'Raccolta temporaneamente indisponibile'
-    : snapshot.updated_at ? 'Ultima lettura ' + new Date(snapshot.updated_at * 1000).toLocaleTimeString('it-IT')
-      : 'Attendo i dati dal Core…';
+  let freshness = 'Attendo i dati dal Core…';
+  if (snapshot.collection_error) freshness = 'Raccolta temporaneamente indisponibile';
+  else if (snapshot.updated_at) freshness = 'Ultima lettura ' + new Date(snapshot.updated_at * 1000).toLocaleTimeString('it-IT');
+  byId('refresh').textContent = freshness;
   const select = byId('node');
   const selection = select.value;
   labels.clear();
@@ -127,6 +128,7 @@ async function refreshHistory(forced = false) {
       color: ['#60e1d0', '#80a9ff', '#f3bb6f', '#dc91df', '#8cd18a'],
       textStyle: { color: '#b8c8d8' },
       tooltip: { trigger: 'axis', renderMode: 'richText' },
+      aria: { enabled: true },
       legend: { show: series.length > 1, textStyle: { color: '#b8c8d8' } },
       grid: { top: 35, bottom: 30, left: 52, right: 24 },
       xAxis: { type: 'time', axisLabel: { color: '#9eb1c5' }, axisLine: { lineStyle: { color: '#405367' } } },
@@ -145,9 +147,10 @@ async function refreshHistory(forced = false) {
 for (const id of ['metric', 'span', 'node']) byId(id).addEventListener('change', () => refreshHistory(true));
 window.addEventListener('resize', () => chart?.resize());
 byId('fullscreen').addEventListener('click', () => {
-  if (document.fullscreenElement) document.exitFullscreen();
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   else document.documentElement.requestFullscreen().catch(() => {});
 });
-refreshCurrent().then(() => refreshHistory());
+await refreshCurrent();
+await refreshHistory();
 setInterval(refreshCurrent, 5000);
 setInterval(refreshHistory, 15000);

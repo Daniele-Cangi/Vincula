@@ -1,15 +1,27 @@
 import asyncio
 from http.client import HTTPConnection
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Thread
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import vincula_monitor as monitor
 
 
 class MonitorTests(unittest.TestCase):
+    def test_history_rejects_an_unverified_executable_before_starting_it(self):
+        with TemporaryDirectory() as temporary, patch.object(monitor.subprocess, "Popen") as start:
+            assets = Path(temporary).resolve()
+            executable = assets / "prometheus" / "prometheus.exe"
+            executable.parent.mkdir()
+            executable.write_bytes(b"Unverified executable")
+            with self.assertRaisesRegex(ValueError, "differs from the offline Monitor package"):
+                monitor.start_history(assets, None, None, monitor.History(), "test", 12345, None)
+            start.assert_not_called()
+
     def test_history_queries_the_stable_instance(self):
         history = monitor.History()
         history.port = 19090

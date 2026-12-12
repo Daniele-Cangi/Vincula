@@ -40,7 +40,7 @@ locale. Per un'installazione offline, includerlo nell'ambiente Python
 prima della distribuzione.
 
 ```powershell
-<python-core> -I -B agent\vincula_monitor.py --core-agent <agent-del-core-installato> --assets monitor --prometheus monitor\prometheus\prometheus.exe
+<python-core> -I -B agent\vincula_monitor.py --core-agent <agent-del-core-installato> --assets monitor --history
 ```
 
 Il collector è separato dalla GUI: può essere avviato da un'attività
@@ -59,7 +59,7 @@ interrogazioni PromQL predefinite. Prometheus conserva fino a 15 giorni
 con un limite iniziale di 512 MB per i blocchi. Intervallo, porta locale
 di Prometheus e limite disco sono parametri del collector.
 
-Omettendo `--prometheus` rimane disponibile lo stato corrente. Se
+Omettendo `--history` rimane disponibile lo stato corrente. Se
 Prometheus termina, il collector continua a osservare il Core e la GUI
 segnala che lo storico è indisponibile. Il servizio di raccolta non
 interviene sui job, sulle autorizzazioni Ask/Full o sulla configurazione
@@ -82,6 +82,13 @@ In un ciclo di raccolta della nuova build dal Lenovo, tutti e tre i PC
 hanno fornito il tempo di risposta. Il worker ASUS TUF ha rilevato una GPU
 con 6 GiB di VRAM. I worker di Lenovo e Kali non esponevano la misura della
 VRAM durante la prova. Il collector pilota è rimasto attivo durante il test.
+
+Su una finestra di 36,64 secondi con il pilota operativo, il collector
+ha usato 0,094 secondi di CPU e Prometheus 0,125. I working set alla fine
+erano rispettivamente 19,8 MiB e 21,4 MiB. La directory dello storico è
+cresciuta di 943 byte e occupava circa 256,4 MiB. La misura riguarda
+i due processi principali. I contatori I/O di processo includono
+più tipi di I/O e non attribuiscono il traffico SSH ai singoli nodi.
 
 ## Sviluppo dopo il checkpoint
 
