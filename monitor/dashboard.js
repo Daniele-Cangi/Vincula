@@ -2,11 +2,13 @@
 
 const byId = id => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get('token');
-const labels = new Map();
+let nodesById = new Map();
 const states = {
   fresh: 'Aggiornato', stale: 'Dato obsoleto', unreachable: 'Irraggiungibile',
   not_configured: 'Da configurare', worker_unavailable: 'Worker non disponibile'
 };
+const platforms = { linux: 'Linux', windows: 'Windows', android: 'Android' };
+const accessModes = { ask: 'Ask · Su approvazione', full: 'Full · Accesso completo' };
 const historyUnits = {
   cpu: { scale: 1, unit: '%', max: 100 },
   memory: { scale: 2 ** 30, unit: ' GiB' },
@@ -42,9 +44,9 @@ function tableRow(values, state) {
 }
 
 function rowFor(item) {
-  const date = item.observed_at ? new Date(item.observed_at * 1000).toLocaleTimeString('it-IT') : '—';
   return tableRow([item.label, states[item.state] || 'Sconosciuto',
-    item.cpu == null ? '—' : item.cpu.toLocaleString('it') + '%', bytes(item.memory_used), date], item.state);
+    item.cpu == null ? '—' : item.cpu.toLocaleString('it') + '%',
+    bytes(item.memory_used), observationTime(item.observed_at)], item.state);
 }
 
 function gpuRow(item) {
@@ -70,6 +72,29 @@ function workloadRow(item) {
     slots, cpu, bytes(item.reserved_memory_bytes)]);
 }
 
+function observationTime(timestamp) {
+  return timestamp == null ? '—' : new Date(timestamp * 1000).toLocaleTimeString('it-IT');
+}
+
+function renderNodeDetails() {
+  const node = nodesById.get(byId('detail-node').value) ?? {};
+  const workerStates = { true: 'Disponibile', false: 'Non disponibile' };
+  const executionStates = { true: 'Abilitata', false: 'Disabilitata' };
+  byId('detail-system').textContent = platforms[node.os] ?? '—';
+  byId('detail-sample').textContent = states[node.state] ?? '—';
+  byId('detail-observed').textContent = observationTime(node.observed_at);
+  byId('detail-worker').textContent = workerStates[node.worker_fresh] ?? '—';
+  byId('detail-mode').textContent = accessModes[node.access_mode] ?? '—';
+  byId('detail-native').textContent = executionStates[node.native_execution] ?? '—';
+}
+
+function replaceNodes(select, rows, includeAll) {
+  const selection = select.value;
+  const first = includeAll ? [new Option('Tutti', '')] : [];
+  select.replaceChildren(...first, ...rows.map(row => new Option(row.label, row.id)));
+  if (nodesById.has(selection)) select.value = selection;
+}
+
 function render(snapshot) {
   const rows = snapshot.nodes;
   const accessible = rows.filter(node => !['unreachable', 'not_configured'].includes(node.state));
@@ -88,12 +113,13 @@ function render(snapshot) {
   if (snapshot.collection_error) freshness = 'Raccolta temporaneamente indisponibile';
   else if (snapshot.updated_at) freshness = 'Ultima lettura ' + new Date(snapshot.updated_at * 1000).toLocaleTimeString('it-IT');
   byId('refresh').textContent = freshness;
-  const select = byId('node');
-  const selection = select.value;
-  labels.clear();
-  for (const row of rows) labels.set(row.id, row.label);
-  select.replaceChildren(new Option('Tutti', ''), ...rows.map(row => new Option(row.label, row.id)));
-  select.value = labels.has(selection) ? selection : '';
+  const catalogChanged = rows.length !== nodesById.size || rows.some(row => nodesById.get(row.id)?.label !== row.label);
+  nodesById = new Map(rows.map(row => [row.id, row]));
+  if (catalogChanged) {
+    replaceNodes(byId('node'), rows, true);
+    replaceNodes(byId('detail-node'), rows, false);
+  }
+  renderNodeDetails();
 }
 
 async function refreshCurrent() {
@@ -135,7 +161,7 @@ async function refreshHistory(forced = false) {
           Number.isFinite(number) ? number / scale : null]);
         last = timestamp;
       }
-      return { name: labels.get(id) || id, type: 'line', showSymbol: false, connectNulls: false,
+      return { name: nodesById.get(id)?.label || id, type: 'line', showSymbol: false, connectNulls: false,
         data: points };
     });
     status.textContent = series.length ? '' : 'Nessun campione nell’intervallo selezionato.';
@@ -160,6 +186,7 @@ async function refreshHistory(forced = false) {
 }
 
 for (const id of ['metric', 'span', 'node']) byId(id).addEventListener('change', () => refreshHistory(true));
+byId('detail-node').addEventListener('change', renderNodeDetails);
 window.addEventListener('resize', () => chart?.resize());
 byId('fullscreen').addEventListener('click', () => {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});

@@ -70,6 +70,7 @@ class Snapshot:
             return {"updated_at": self.updated, "interval": self.interval, "collection_error": self.error,
                     "nodes": [{**node, "state": "stale", "cpu": None, "memory_total": None,
                                "memory_used": None, "gpu": None, "rtt": None, "storage": None, "jobs": None,
+                               "access_mode": None, "native_execution": None, "worker_fresh": None,
                                "reserved": None, "reserved_cpu_millis": None, "reserved_memory_bytes": None}
                               if old and node["state"] in {"fresh", "worker_unavailable", "stale"}
                               else node for node in self.nodes]}
@@ -108,6 +109,8 @@ def resource_fields(status):
     worker = status.worker
     usage = status.declared_consumption
     fields = {"rtt": status.request_round_trip_seconds, "jobs": status.job_counts,
+              "access_mode": status.mode, "native_execution": status.native_execution_enabled,
+              "worker_fresh": bool(worker and worker.fresh),
               "reserved": usage.get("jobs"), "max_jobs": status.policy.max_jobs,
               "reserved_cpu_millis": usage.get("cpu_millis"), "reserved_memory_bytes": usage.get("memory_bytes"),
               "storage": status.core_storage.model_dump() if status.core_storage else None,

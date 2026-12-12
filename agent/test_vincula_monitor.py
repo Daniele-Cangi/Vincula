@@ -42,6 +42,7 @@ class MonitorTests(unittest.TestCase):
     def test_reads_existing_core_once_and_distinguishes_zero_stale_and_unreachable(self):
         state = SimpleNamespace(
             request_round_trip_seconds=0.1, job_counts={"running": 2},
+            mode="full", native_execution_enabled=True,
             declared_consumption={"jobs": 3, "cpu_millis": 1250, "memory_bytes": 2048},
             policy=SimpleNamespace(max_jobs=4),
             core_storage=SimpleNamespace(model_dump=lambda: {"total_bytes": 2048, "free_bytes": 512, "used_bytes": 1024}),
@@ -74,6 +75,10 @@ class MonitorTests(unittest.TestCase):
         current = asyncio.run(monitor.collect(core))
         self.assertCountEqual(seen, ids)
         self.assertEqual([row["state"] for row in current], ["fresh", "stale", "unreachable"])
+        self.assertEqual(current[0]["access_mode"], "full")
+        self.assertTrue(current[0]["native_execution"])
+        self.assertTrue(current[1]["worker_fresh"])
+        self.assertNotIn("worker_fresh", current[2])
         lines = list(monitor.sample_lines({"nodes": current}))
         self.assertIn('vincula_node_cpu_percent{node_id="fresh"} 0', lines)
         self.assertIn('vincula_node_memory_used_bytes{node_id="fresh"} 512', lines)
@@ -93,7 +98,8 @@ class MonitorTests(unittest.TestCase):
         cache.publish(current)
         cache.publish([], error=True)
         aged = cache.read()
-        for field in ("cpu", "gpu", "rtt", "storage", "jobs", "reserved"):
+        for field in ("cpu", "gpu", "rtt", "storage", "jobs", "reserved", "worker_fresh",
+                      "access_mode", "native_execution"):
             self.assertIsNone(aged["nodes"][0][field])
         self.assertFalse(any("vram_" in line or "round_trip" in line or "reserved_" in line
                              for line in monitor.sample_lines(aged)))

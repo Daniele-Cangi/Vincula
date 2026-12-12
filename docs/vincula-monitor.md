@@ -27,6 +27,10 @@ completati e falliti per nodo, oltre a slot, CPU e memoria prenotati.
 Le prenotazioni sono dichiarazioni registrate dallo scheduler. L’utilizzo
 effettivo delle risorse è mostrato nelle sezioni dedicate. Lo storico
 può tracciare il numero di slot prenotati per nodo.
+Il dettaglio del nodo mostra anche il sistema operativo, la freschezza
+del campione, la disponibilità del worker e le modalità Ask o Full
+osservate. Il pannello permette di consultare queste informazioni
+senza cambiare le autorizzazioni.
 
 ## Preparazione del pacchetto Windows
 

@@ -34,5 +34,8 @@ td[data-state="fresh"] { color: var(--accent); }
 td[data-state="stale"], td[data-state="unreachable"] { color: var(--warning); }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .filters label { color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+.node-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 18px; margin: 4px 0 0; }
+.node-facts dt { color: var(--muted); }
+.node-facts dd { margin: 0; }
 #chart { height: min(42vh, 360px); min-height: 230px; }
 #history-status { min-height: 1.5em; }
