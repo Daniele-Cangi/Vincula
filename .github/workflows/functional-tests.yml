@@ -98,6 +98,10 @@ jobs:
       - name: Validate Monitor dashboard JavaScript
         if: runner.os == 'Linux'
         run: node --check monitor/dashboard.js
+      - name: Check Windows Wi-Fi firewall reconciliation
+        if: runner.os == 'Windows' && !inputs.windows_terminal_only && !inputs.windows_background_only && !inputs.windows_receiver_only
+        shell: powershell
+        run: .\tools\check-windows-wifi-firewall.ps1
       - name: Build Windows desktop application
         if: runner.os == 'Windows' && !inputs.windows_terminal_only && !inputs.windows_background_only && !inputs.windows_receiver_only
         shell: powershell
