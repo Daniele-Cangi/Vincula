@@ -54,6 +54,19 @@ def unavailable_catalog(path):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_provisioning_and_data_route_are_covered_by_the_release_pin(self):
+        with TemporaryDirectory() as temporary:
+            fixture = Path(temporary)
+            for name in set(bridge.BUNDLE_FILES) | {"desktop_node.py", "desktop_deskflow.py"}:
+                (fixture / name).write_bytes(b"fixture")
+            initial = bridge.implementation_digest(fixture)
+            for name in ("desktop_node.py", "desktop_deskflow.py"):
+                with self.subTest(name=name):
+                    path = fixture / name
+                    path.write_bytes(b"changed")
+                    self.assertNotEqual(bridge.implementation_digest(fixture), initial)
+                    path.write_bytes(b"fixture")
+
     def test_emergency_catalog_location_ignores_a_broken_operator_selection(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

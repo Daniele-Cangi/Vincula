@@ -92,6 +92,37 @@ class NodeTests(unittest.TestCase):
             self.assertEqual(node.paired_layout(self.request["desktop"], registry, pairing, self.local), "192.0.2.3")
             route.assert_called_once_with(registry, self.peer)
 
+    def test_verified_alternate_keeps_the_desktop_data_channel_on_wifi(self):
+        document = deepcopy(self.before["registry"])
+        document["desktop"] = self.request["desktop"]
+        entry = document["nodes"][1]
+        entry["ssh"] = {
+            "host": "192.0.2.3", "user": "peer", "port": 22, "network": "Ethernet", "bind_address": "192.0.2.4",
+            "identity_file": str(Path.cwd() / "known-key"), "known_hosts_file": str(Path.cwd() / "known-host"),
+            "alternate": {"host": "198.51.100.3", "network": "Wi-Fi", "port": 2222},
+        }
+        registry = node.node_registry.from_service_document(document, "linux", node.node_ssh.EMPTY_CONFIG)
+        primary = registry.get(self.peer)
+        paired = node.PairedOrigin(str(uuid4()), self.peer, Path("core-nodes.json"))
+        for address in ("198.51.100.3", "198.51.100.9"):
+            with self.subTest(address=address), \
+                    patch.dict(os.environ, {"SSH_CONNECTION": f"{address} 45678 198.51.100.4 22"}), \
+                    patch.object(node.node_registry.Route, "configured", return_value=True), \
+                    patch.object(node.node_ssh, "run") as verify, \
+                    patch.object(node, "route_address", return_value="192.0.2.3"):
+                self.assertEqual(node.observed_primary_address(entry, primary, self.local), address)
+                self.assertEqual(node.paired_layout(self.request["desktop"], registry, paired, self.local,
+                                                    document=document), address)
+                candidate = verify.call_args.args[0]
+                self.assertEqual(candidate.destination, address)
+                self.assertEqual(candidate.required_files, primary.route.required_files)
+                self.assertIn("Port=2222", candidate.options)
+                self.assertNotIn("BindAddress=192.0.2.4", candidate.options)
+                verify.side_effect = subprocess.CalledProcessError(255, "ssh")
+                self.assertIsNone(node.observed_primary_address(entry, primary, self.local))
+                self.assertEqual(node.paired_layout(self.request["desktop"], registry, paired, self.local,
+                                                    document=document), "192.0.2.3")
+
     def test_primary_address_rejects_missing_malformed_and_unsupported_source(self):
         for connection in ("", "192.0.2.9", "invalid 1 192.0.2.4 22", "224.1.1.1 1 192.0.2.4 22",
                            "0.0.0.0 1 192.0.2.4 22", "2001:db8::1 1 192.0.2.4 22"):
@@ -108,13 +139,13 @@ class NodeTests(unittest.TestCase):
         with patch.dict(os.environ, {"SSH_CONNECTION": "192.0.2.90 45678 192.0.2.4 22"}), \
                 patch.object(node.node_registry.Route, "configured", return_value=True), \
                 patch.object(node.node_ssh, "run") as verify:
-            self.assertEqual(node.observed_legacy_primary(document, registry, self.local), "192.0.2.90")
+            self.assertEqual(node.observed_primary_address(document["nodes"][1], registry.get(self.peer), self.local), "192.0.2.90")
             candidate, program, flags, argv, _ = verify.call_args.args
             self.assertEqual((program, flags, argv), ("ssh", ("-nT",), ("exit 0",)))
             self.assertEqual(candidate.options, saved.options)
             self.assertEqual(candidate.required_files, saved.required_files)
             verify.side_effect = subprocess.CalledProcessError(255, "ssh")
-            self.assertIsNone(node.observed_legacy_primary(document, registry, self.local))
+            self.assertIsNone(node.observed_primary_address(document["nodes"][1], registry.get(self.peer), self.local))
         self.assertEqual(document["nodes"][1]["ssh"]["host"], "192.0.2.3")
 
     def test_paired_command_is_scoped_to_session_node_revision_and_grant(self):

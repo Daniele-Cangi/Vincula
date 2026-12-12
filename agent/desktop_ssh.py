@@ -39,7 +39,8 @@ MAX_REPLY = 65536
 DIGEST = re.compile(r"[0-9a-f]{64}")
 BUNDLE_FILES = ("desktop_ssh.py", "desktop_supervisor.py", "desktop_security.py",
                 "desktop_process.py", "node_ssh.py", "nodes.py", "node_registry.py",
-                "desktop_layout.py", "wire_framing.py", "desktop_managed.py", "desktop_backend.py")
+                "desktop_layout.py", "wire_framing.py", "desktop_managed.py", "desktop_backend.py",
+                "desktop_node.py", "desktop_deskflow.py")
 SESSION_FIELDS = {"instance", "session_id", "revision", "local_id", "primary", "members",
                   "state", "desktop_ready", "lease_remaining"}
 BIND_FIELDS = {"protocol", "mode", "node_id", "session_id", "revision", "helper_sha256", "instance"}

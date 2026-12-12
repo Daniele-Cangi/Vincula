@@ -184,7 +184,7 @@ def authenticated_primary_address(connection):
     return str(address)
 
 
-def paired_layout(layout, registry, pairing, node_id):
+def paired_layout(layout, registry, pairing, node_id, *, document=None):
     group = node_registry.desktop_from_config(layout, None)
     if group is None or node_id not in {member.node_id for member in group.members}:
         raise ValueError("The destination must belong to the selected group.")
@@ -202,31 +202,51 @@ def paired_layout(layout, registry, pairing, node_id):
     if group.primary == node_id:
         return None
     if primary is not None and primary.route is not None and primary.route.configured():
+        if document is not None and pairing.node_id == group.primary:
+            entry = nodes.selected_node(document, group.primary)
+            if "alternate" in entry.get("ssh", {}):
+                observed = observed_primary_address(entry, primary, node_id)
+                if observed is not None:
+                    return observed
         return route_address(registry, group.primary)
     if pairing.node_id != group.primary:
         raise ValueError("The client needs a configured route to the primary.")
     return authenticated_primary_address(os.environ.get("SSH_CONNECTION", ""))
 
 
-def observed_legacy_primary(document, registry, node_id):
-    """Verify a changed Desktop primary on its current SSH source address."""
-    primary = registry.desktop.primary
-    if node_id == primary or not os.environ.get("SSH_CONNECTION"):
+def observed_primary_route(entry, route, address):
+    ssh = entry["ssh"]
+    if "alternate" not in ssh:
+        return replace(route, destination=address)
+    # Retain the source bind and port of the leg on which the primary was
+    # observed. Only an unbound Wi-Fi leg may be renumbered.
+    alternate = node_registry.alternate_ssh(ssh)
+    if address == alternate["host"]:
+        chosen = alternate
+    else:
+        chosen = next((candidate for candidate in (ssh, alternate)
+                       if candidate.get("bind_address") is None
+                       and candidate["network"].strip().casefold() in {"wi-fi", "wifi"}), None)
+    if chosen is None:
         return None
-    entry = nodes.selected_node(document, primary)
-    if "ssh" not in entry:
-        return None
-    peer = registry.get(primary)
-    route = peer.route
-    if route is None or not route.configured():
+    return node_registry.ssh_route({**chosen, "host": address}, node_ssh.EMPTY_CONFIG, entry["id"])
+
+
+def observed_primary_address(entry, primary, node_id):
+    """Use a changed primary address only after verifying the saved identity there."""
+    connection = os.environ.get("SSH_CONNECTION")
+    route = primary.route
+    if node_id == primary.node_id or not connection or "ssh" not in entry or route is None or not route.configured():
         return None
     try:
-        address = authenticated_primary_address(os.environ["SSH_CONNECTION"])
+        address = authenticated_primary_address(connection)
         if IPv4Address(address).is_loopback or address == route.destination:
             return None
-        candidate = replace(route, destination=address)
+        candidate = observed_primary_route(entry, route, address)
+        if candidate is None:
+            return None
         if candidate.core_state_id is not None:
-            node_ssh.core_node_info(candidate, primary, peer.family)
+            node_ssh.core_node_info(candidate, primary.node_id, primary.family)
         else:
             node_ssh.run(candidate, "ssh", ("-nT",), ("exit 0",), subprocess.DEVNULL, timeout=3)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -249,9 +269,11 @@ def provision(request, *, pairing=None):
                         "The destination must belong to the selected group.")
         managed.require(registry.get(registry.desktop.primary).family == "windows",
                         "This managed desktop build currently requires a Windows primary.")
-        address = observed_legacy_primary(candidate, registry, node_id)
+        primary = registry.get(registry.desktop.primary)
+        address = observed_primary_address(nodes.selected_node(candidate, primary.node_id), primary, node_id)
     else:
-        address = paired_layout(request["desktop"], nodes.validate(before["registry"]), pairing, node_id)
+        document = before["registry"]
+        address = paired_layout(request["desktop"], nodes.validate(document), pairing, node_id, document=document)
     config, artifact, engine = deployment()
     port = session_port(config, request)
     status = supervisor.request(desktop_ssh.default_directory(), {"action": "status"})
