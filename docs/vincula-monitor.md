@@ -59,6 +59,8 @@ prima della distribuzione.
 
 Il collector è separato dalla GUI: può essere avviato da un'attività
 Windows dell'utente dopo l'accesso e continua mentre la scheda è chiusa.
+Fermando l'attività Windows, il collector chiude l'endpoint locale
+e arresta il suo processo Prometheus.
 Per predisporre l'attività Windows del solo utente Lenovo:
 
 ```powershell

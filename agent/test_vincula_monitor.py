@@ -1,8 +1,10 @@
 import asyncio
 from http.client import HTTPConnection
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -12,6 +14,23 @@ import vincula_monitor as monitor
 
 
 class MonitorTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "requires a Windows process handle")
+    def test_owner_exit_shuts_down_only_after_the_launcher_exits(self):
+        stop, shutdown = Event(), Event()
+        command = [sys.executable, "-IB", "-c", "import sys; sys.stdin.buffer.read(1)"]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as parent:
+            watcher = Thread(target=monitor.watch_windows_owner, args=(parent.pid, stop, shutdown.set))
+            watcher.start()
+            try:
+                self.assertFalse(shutdown.wait(.3))
+                parent.stdin.close()
+                self.assertEqual(parent.wait(6), 0)
+                self.assertTrue(shutdown.wait(6))
+            finally:
+                stop.set()
+                watcher.join(6)
+            self.assertFalse(watcher.is_alive())
+
     def test_history_rejects_an_unverified_executable_before_starting_it(self):
         with TemporaryDirectory() as temporary, patch.object(monitor.subprocess, "Popen") as start:
             assets = Path(temporary).resolve()

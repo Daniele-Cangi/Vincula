@@ -356,6 +356,26 @@ def stop_history(process, job):
             job.Close()
 
 
+def watch_windows_owner(pid, stop, shutdown):
+    import pywintypes
+    import win32api
+    import win32con
+    import win32event
+
+    try:
+        owner = win32api.OpenProcess(win32con.SYNCHRONIZE, False, pid)
+    except pywintypes.error:
+        shutdown()
+        return
+    try:
+        while not stop.is_set():
+            if win32event.WaitForSingleObject(owner, 250) == win32event.WAIT_OBJECT_0:
+                shutdown()
+                return
+    finally:
+        owner.Close()
+
+
 def serve(args, core, storage, owner_lock):
     state = storage._directory(args.state_dir, private=True, create=True)
     assets = args.assets.resolve()
@@ -374,6 +394,8 @@ def serve(args, core, storage, owner_lock):
                     LOG.warning("Prometheus could not start (%s).", type(error).__name__)
             write_owner_file(storage, endpoint, json.dumps({"port": http.server_port, "token": token}))
             Thread(target=poll, args=(core, snapshots, stop), daemon=True).start()
+            if args.owner_pid is not None:
+                Thread(target=watch_windows_owner, args=(args.owner_pid, stop, http.shutdown), daemon=True).start()
             http.serve_forever()
         except KeyboardInterrupt:
             pass
@@ -395,7 +417,10 @@ def main():
     parser.add_argument("--history", action="store_true", help="Start the packaged Prometheus executable.")
     parser.add_argument("--prometheus-port", type=int, default=9090)
     parser.add_argument("--retention-size", default="512MB")
+    parser.add_argument("--owner-pid", type=int, help="Stop with the Windows task launcher.")
     args = parser.parse_args()
+    if args.owner_pid is not None and (os.name != "nt" or not 1 <= args.owner_pid <= 0xFFFFFFFF):
+        parser.error("Choose a valid Windows task launcher PID.")
     if not 10 <= args.interval <= 300:
         parser.error("Choose an interval of 10 to 300 seconds.")
     if not 1024 <= args.prometheus_port <= 65535:
