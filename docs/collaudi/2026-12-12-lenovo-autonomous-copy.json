@@ -1,0 +1,80 @@
+{
+  "date": "2026-12-12",
+  "authority_release": "839b040485a35fbddfd4ebc8e1b07d6acc282476",
+  "run": [
+    {
+      "phase": "receiver_binary_ingress_validated",
+      "protocol": 2
+    },
+    {
+      "phase": "receiver_binary_ingress_validated",
+      "protocol": 2
+    },
+    {
+      "phase": "queued",
+      "purpose": "enrollment",
+      "unresolved": 0
+    },
+    {
+      "phase": "running",
+      "purpose": "enrollment",
+      "unresolved": 1
+    },
+    {
+      "phase": "finished",
+      "purpose": "enrollment",
+      "unresolved": 0
+    },
+    {
+      "phase": "mcp_disconnected",
+      "run_id": "3b8ee9e8-dc0a-4b47-b671-e26125c2dad2",
+      "copy_state": "running"
+    },
+    {
+      "phase": "running",
+      "purpose": "copy",
+      "unresolved": 0
+    },
+    {
+      "phase": "running",
+      "purpose": "copy",
+      "unresolved": 1
+    },
+    {
+      "phase": "running",
+      "purpose": "copy",
+      "unresolved": 0
+    },
+    {
+      "phase": "running",
+      "purpose": "copy",
+      "unresolved": 1
+    },
+    {
+      "phase": "finished",
+      "purpose": "copy",
+      "unresolved": 0
+    },
+    {
+      "phase": "autonomous_copy_verified",
+      "size": 67109121,
+      "sha256": "bfae186f2da857c27b3f090a596f569f595661f8fa85c9dd55e92ca57652d6e5",
+      "run_id": "3b8ee9e8-dc0a-4b47-b671-e26125c2dad2",
+      "blocks": 17,
+      "elapsed_s": 140.569,
+      "no_mcp_until_complete": true,
+      "reservations_released": true,
+      "io_slot_released": true,
+      "guardian_cleanup": "guardian-tree-quiescent"
+    }
+  ],
+  "receiver": {
+    "size": 67109121,
+    "sha256": "bfae186f2da857c27b3f090a596f569f595661f8fa85c9dd55e92ca57652d6e5",
+    "open_claims": 0,
+    "commit_jobs": 1
+  },
+  "release": "465f232b7774a1dab3cd4e4fb4f2f42dccb4c906",
+  "artifact": "d726282d4e73ac38aeb1995fdc750dc1002bf306373bda80f40f72a299e5d55f",
+  "scope": "Real Windows worker and packaged Windows launcher via pinned management SSH, with a temporary test dispatcher."
+}
