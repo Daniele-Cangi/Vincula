@@ -198,6 +198,7 @@ class ManagedEvents:
                 emit(value)
             except OSError:
                 self.failed.set()
+                desktop_managed.guardian_diagnostic("guardian could not send events to the supervisor")
                 return
             finally:
                 self.queue.task_done()
@@ -206,7 +207,9 @@ class ManagedEvents:
         try:
             self.queue.put_nowait(value)
         except Full:
-            self.failed.set()
+            if not self.failed.is_set():
+                self.failed.set()
+                desktop_managed.guardian_diagnostic("guardian event queue filled")
 
     def finish(self):
         deadline = monotonic() + 0.5
@@ -303,6 +306,7 @@ def run():
                     if report["failure"] is not None or events.failed.is_set():
                         reason = desktop_managed.session_failure(report["failure"], managed.expected["members"])
                         reason = reason or "engine_channel_failed"
+                        desktop_managed.guardian_diagnostic("managed engine stopped: " + reason.partition(":")[0])
                         break
                     snapshot = report["snapshot"]
                     if snapshot is not None and snapshot["sequence"] != sequence:
@@ -311,6 +315,7 @@ def run():
                 if child_exited(child):
                     if managed is not None:
                         reason = "engine_channel_failed"
+                        desktop_managed.guardian_diagnostic("managed engine exited before revocation")
                     break
                 if stopped.wait(0.03):
                     reason = "control_closed"
