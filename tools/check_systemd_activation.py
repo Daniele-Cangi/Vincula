@@ -13,6 +13,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -48,7 +49,7 @@ def prepare(home, fail, *, migrate=False):
     package = source / "agent"
     package.mkdir(parents=True)
     files = {}
-    for name in sorted(linux_install.REQUIRED | core_systemd.SELECTOR_FILES):
+    for name in sorted(linux_install.REQUIRED | core_service.SELECTOR_FILES):
         baseline = (AGENT / name).read_bytes()
         if jobs.WINDOWS and name == "jobs.py":
             baseline = f"import os\nos.environ['LOCALAPPDATA'] = {str(home)!r}\n".encode() + baseline
@@ -110,7 +111,7 @@ def wait_worker(database):
 def versioned_baseline(home, root, *, previously_selected):
     baseline = storage._directory(home / "old release 100%" / "agent", create=True, private=True)
     entries = {}
-    for name in sorted(linux_install.REQUIRED):
+    for name in sorted(linux_install.REQUIRED | core_service.SELECTOR_FILES):
         data = ((root if name in jobs.HELPERS else AGENT) / name).read_bytes()
         write(baseline / name, data)
         entries["agent/" + name] = {"sha256": sha256(data).hexdigest(), "bytes": len(data)}
@@ -276,7 +277,11 @@ def check(home, fail, *, versioned=False, previously_selected=False, interruptio
     previous = None
     if versioned:
         baseline, previous = versioned_baseline(home, root, previously_selected=previously_selected)
-        command_line[-2:] = [str(AGENT / "core_release_selector.py"), "--baseline-job", str(baseline)]
+        settings = core_service.Settings("receiver", baseline.parents[1], "0" * 64, "ask", "enable",
+                                         Path(sys.executable))
+        owner = SimpleNamespace(pw_name=settings.owner, pw_dir=str(home), pw_uid=os.getuid())
+        installer = core_service.Installer(settings, account=owner)
+        command_line = installer.worker_unit_argv(selector=True)
         restart = ["--property=Restart=on-failure", "--property=RestartSec=200ms",
                    "--property=StartLimitBurst=3", "--property=StartLimitIntervalSec=15s"]
     try:

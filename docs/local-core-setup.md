@@ -138,7 +138,13 @@ sudo dalla console locale.
 `python -B tools/check_systemd_activation.py` collauda successo e
 ripristino con unità utente transitorie e database isolati.
 
-Per le unità che puntano direttamente a un rilascio versionato,
+Una nuova unità di sistema Linux creata da un pacchetto completo
+usa già il selettore del rilascio. Il primo avvio usa il `jobs.py`
+del pacchetto verificato. Il percorso al selettore resta stabile per
+gli aggiornamenti successivi e l'installazione verifica anche le sue
+dipendenze contro il manifest.
+
+Per le unità esistenti che puntano direttamente a un rilascio versionato,
 `--render-selector` produce l’anteprima di un override con il solo
 `ExecStart`. Impiega il selettore del rilascio verificato e conserva la
 versione in esecuzione come riferimento iniziale. Si fornisce il percorso

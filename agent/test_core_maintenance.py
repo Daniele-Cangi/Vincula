@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import core_maintenance as maintenance
 import core_publication as publication
+import core_service
 import core_systemd
 import core_task_scheduler
 import core_upgrade
@@ -58,7 +59,7 @@ class SystemdAuthorizationTests(unittest.TestCase):
         manager = core_systemd.SystemdWorker(Path("fixture"), "system", "vincula-core-fixture.service")
         manager.baseline = None
         manager.original = {"argv": ["/usr/bin/python3", "-I", "-B", "/old/core/jobs.py", "worker"]}
-        incomplete = {"files": {f"agent/{name}": {} for name in core_systemd.SELECTOR_FILES - {"linux_install.py"}}}
+        incomplete = {"files": {f"agent/{name}": {} for name in core_service.SELECTOR_FILES - {"linux_install.py"}}}
         with self.assertRaisesRegex(ValueError, "lacks systemd selector files: agent/linux_install.py"):
             manager.selector_unit_preview(Path("/candidate/core"), incomplete)
 

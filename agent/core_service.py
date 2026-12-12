@@ -32,6 +32,11 @@ HELPERS = ("jobs.py", "direct_execution.py", "plan_journal.py", "vincula_capabil
            "copy_endpoint_bindings.py", "copy_endpoint_runtime.py", "node_ssh.py",
            "copy_io_state.py", "copy_io_exchange.py", "copy_transport.py", "copy_flow.py",
            "copy_controller.py", "copy_io_worker.py", "copy_runtime_api.py")
+RELEASE_SELECTOR = "core_release_selector.py"
+SELECTOR_FILES = frozenset({
+    RELEASE_SELECTOR, "linux_install.py", "core_service.py", "openssh_install.py", "professional.py",
+    "local_process.py", "node_enrollment.py", "node_setup.py", "node_probe.py",
+})
 UNIT = "vincula-core-worker.service"
 OLD_UNIT = "vincula-agent-worker.service"
 ACTIVE = ("pending", "queued", "running", "stopping")
@@ -544,14 +549,21 @@ class Installer:
     def worker_argv(self):
         return (str(self.settings.python), "-I", "-B", str(self.job), "worker")
 
-    def payloads(self, worker_path):
+    def worker_unit_argv(self, *, selector=False):
+        command = self.worker_argv()
+        if selector:
+            return (*command[:-2], str(self.job.with_name(RELEASE_SELECTOR)), "--baseline-job", str(self.job))
+        return command
+
+    def payloads(self, worker_path, *, selector=False):
         cfg = self.settings
+        command = self.worker_unit_argv(selector=selector)
         lines = ["[Unit]", "Description=Vincula Core receiver worker", "After=local-fs.target",
                  "RequiresMountsFor=" + word(str(self.state)) + " " + word(str(cfg.release)),
                  "", "[Service]", "Type=exec", "User=" + cfg.owner, "SetLoginEnvironment=yes",
                  "WorkingDirectory=" + scalar_path(str(self.state)), "Environment=" + word("PATH=" + worker_path),
                  "UnsetEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK",
-                 "ExecStart=" + " ".join(word(s, True) for s in self.worker_argv()),
+                 "ExecStart=" + " ".join(word(s, True) for s in command),
                  "Restart=on-failure", "RestartSec=5s", "KillMode=control-group", "TimeoutStopSec=30s",
                  "UMask=0077", "StandardInput=null", "StandardOutput=journal", "StandardError=journal",
                  "", "[Install]", "WantedBy=multi-user.target", ""]
@@ -582,6 +594,25 @@ class Installer:
             for path in (cfg.release / "agent" / name, self.state / name):
                 require(sha(read_file(path, {0, self.account.pw_uid})[0]) == wanted, "Release/installed helper mismatch")
         return manifest
+
+    def _setup_payloads(self, worker_path, manifest):
+        direct = self.payloads(worker_path)
+        if self.account.pw_uid == 0 or f"agent/{RELEASE_SELECTOR}" not in manifest["files"]:
+            return direct
+        if os.path.lexists(self.unit_file):
+            installed, _ = read_file(self.unit_file, {self.paths.admin_uid})
+            if installed == direct[self.unit_file]:
+                return direct
+        else:
+            require(not os.path.lexists(self.state / "worker-release.json"),
+                    "An existing Core release reference requires separate review before setup.")
+        for name in sorted(SELECTOR_FILES):
+            entry = manifest["files"].get("agent/" + name)
+            require(entry is not None, "The release selector is missing " + name)
+            raw, _ = read_file(self.settings.release / "agent" / name, {0, self.account.pw_uid})
+            require(len(raw) == entry["bytes"] and sha(raw) == entry["sha256"],
+                    "The release selector helper differs from the pinned manifest: " + name)
+        return self.payloads(worker_path, selector=True)
 
     def _check_payloads(self, payloads):
         for path, data in payloads.items():
@@ -616,7 +647,7 @@ class Installer:
         require(state["active"] == 0, "Existing active work prevents setup")
         self._file_io_idle()
         worker_path = valid_worker_path(cfg.worker_path if cfg.worker_path is not None else state["worker_path"])
-        payloads = self.payloads(worker_path)
+        payloads = self._setup_payloads(worker_path, manifest)
         self._check_payloads(payloads)
         old, old_bytes = self._legacy_worker()
         return {"source_commit": manifest["source_commit"], "owner": cfg.owner, "home": str(self.home),
