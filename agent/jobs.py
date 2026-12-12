@@ -475,7 +475,7 @@ def dispatch_capability(operation, capability_id=None, job_id=None, revision=Non
 def _dispatch_resources(payload):
     if payload:
         raise ValueError("Resource status is read-only and accepts no parameters.")
-    with transaction() as db:
+    with transaction(read_only=True) as db:
         status = dict(resource_policy.status(db), mode=mode(db),
                       native_execution_enabled=direct_execution.support(db)["enabled"])
     try:
