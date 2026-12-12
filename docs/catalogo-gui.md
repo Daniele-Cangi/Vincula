@@ -90,7 +90,10 @@ attuale, poi l'alternativo. Dopo una verifica SSH riuscita, il catalogo
 promuove il percorso funzionante e conserva l'altro. Se l'indirizzo Wi-Fi
 è cambiato, Discovery può fornire candidati per il percorso etichettato
 `Wi-Fi` senza un indirizzo sorgente fisso. Un percorso con un vincolo
-sull'indirizzo sorgente conserva quel vincolo.
+sull'indirizzo sorgente conserva quel vincolo. In fase di avvio, un client
+Deskflow può usare il nuovo indirizzo del computer principale osservato
+sulla connessione SSH dopo aver verificato anche su quell'indirizzo
+l'identità già registrata. La scelta vale per la sessione desktop.
 
 In questa fase il secondo percorso viene predisposto nel catalogo.
 Occorre che i servizi e le regole del nodo destinatario ammettano già

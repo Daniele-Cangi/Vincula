@@ -191,7 +191,7 @@ def _recovery_candidates(ssh, addresses):
     for route in (ssh, alternate):
         # Discovery can readdress either Wi-Fi route. An explicitly bound route
         # can only use its saved endpoint and its configured source.
-        if route.get("bind_address") is not None or route["network"].casefold() not in {"wi-fi", "wifi"}:
+        if route.get("bind_address") is not None or route["network"].strip().casefold() not in {"wi-fi", "wifi"}:
             continue
         for host in addresses:
             if host != route["host"]:
@@ -350,7 +350,7 @@ def reconcile_wifi(catalog, stopped=lambda: False):
         ssh = entry.get("ssh", {})
         routes = [ssh, ssh["alternate"]] if "alternate" in ssh else [ssh]
         if "discovery" in ssh or not any(
-            (route.get("network") or "").casefold() in {"wi-fi", "wifi"} and route.get("bind_address") is None
+            (route.get("network") or "").strip().casefold() in {"wi-fi", "wifi"} and route.get("bind_address") is None
             for route in routes
         ):
             continue
